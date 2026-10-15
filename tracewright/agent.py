@@ -23,6 +23,7 @@ OPERATORS = {"|", "||", "&&", ";", "&", "|&", ";;"}
 STEER_HEAD = ("[The user sent this while you were working. Take it into account from here on; if it changes "
               "the plan, update the agenda.]\n\n")
 # Claude Code's own to-do tools: the agenda tool replaces them, so the user sees one checklist.
+MAX_MESSAGE_BYTES = 64 * 1024 * 1024   # the largest single message the CLI may send (pictures in tool results)
 NOT_TOOLS = ["TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet"]
 DANGEROUS = re.compile(r"\b(sudo|rm\s+-rf?\s+[/~]|mkfs|dd\s+if=|shutdown|reboot|chmod\s+-R\s+777|curl[^|]*\|\s*(ba)?sh|"
                        r"wget[^|]*\|\s*(ba)?sh|:\(\)\s*\{)", re.I)
@@ -418,6 +419,9 @@ class AgentManager:
             resume=resume,
             env=env,
             stderr=lambda line: self.app.log(f"[claude] {line}"),
+            # one message from the CLI can carry a picture (a data sheet page rendered to read its drawing, a render
+            # of the board): the SDK's 1 MB default ended the turn with a JSON buffer error
+            max_buffer_size=MAX_MESSAGE_BYTES,
         )
         try:
             opts.effort = s.get("effort") or None

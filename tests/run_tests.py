@@ -1790,6 +1790,7 @@ def agent_agenda_tool_and_options():
             assert bad.get("is_error")
             opts = a._options(None)
             assert set(NOT_TOOLS) <= set(opts.disallowed_tools) and "replay-user-messages" in opts.extra_args
+            assert opts.max_buffer_size >= 32 * 1024 * 1024, opts.max_buffer_size     # a page picture is bigger than 1 MB
             from tracewright import prompts
             sp = prompts.system_append(rt.p)
             assert "agenda" in sp and "JLC turnkey" in sp
