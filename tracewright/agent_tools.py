@@ -505,12 +505,19 @@ def tool_list(rt, app):
             return _text(f"suggested {len(moves)} moves for the user to take (connections {r['cost_before']:.0f} -> "
                          f"{r['cost_after']:.0f} mm by the solver's measure)")
         ops = [{k: v for k, v in m.items() if k != "why"} for m in moves]
+        b_before = await run(rt.board)
+        back = [{"op": "move", "ref": f.ref, "x": f.x, "y": f.y, "rot": f.angle} for f in (b_before.fp_list if b_before else [])
+                if f.ref in {m["ref"] for m in moves}]
         res = await _apply(ops, f"placed {len(ops)} parts")
         if not res.get("ok"):
             return _text(f"placement failed: {_json(res.get('results', res))}", error=True)
+        after = await run(scored)
+        if before is not None and after is not None and after < before:      # never worse than it was: put it back
+            await _apply(back, "placement put back")
+            return _text(f"The solver's placement scored {after}, below the board as it was ({before}): every part is back "
+                         "where it was. Place by hand where the score's parts say it falls short (board what=placement).")
         await run(placeplan.set_why, tw_, {m["ref"]: m["why"] for m in moves}, None, "solver")
         hub.emit("placement.changed")
-        after = await run(scored)
         po = r.get("plan_over")
         return _text(f"placed {len(moves)} parts ({r['parts']['main']} main, {r['parts']['support']} support, "
                      f"{r['parts']['fixed']} left as they were); placement score {before} -> {after}"

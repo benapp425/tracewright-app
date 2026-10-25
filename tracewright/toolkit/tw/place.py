@@ -113,7 +113,10 @@ def _supports(parts, nets_all, plan, nl=None):
         num = str(q.pads[k][3])
         typ = (nl.pin_type(ref, num) if nl is not None else "") or ""
         cap = r[:1].upper() == "C"
-        return (1 if q.fixed else 0, 0 if ref[:1].upper() == "U" else 1, 0 if (not cap or typ == "power_in") else 1)
+        # chips before connectors; then the pins of the rail shared out (a regulator's output gets its capacitor as
+        # well as the chip it feeds); then supply pins (in or out) before signal pins
+        return (1 if q.fixed else 0, 0 if ref[:1].upper() == "U" else 1, used[(ref, k)],
+                0 if (not cap or typ in ("power_in", "power_out")) else 1)
     near = {}
     for c in plan.get("constraints") or []:
         if c.get("kind") == "near" and c.get("ref") and c.get("to"):
@@ -137,7 +140,7 @@ def _supports(parts, nets_all, plan, nl=None):
             for net in {pd[2] for pd in p.pads if pd[2] and not GROUND.match(pd[2].rsplit("/", 1)[-1])}:
                 for ref, k in nets_all.get(net, []):
                     if ref in mains and ref != r:
-                        cand.append(rank(ref, k, r) + (1 + used[(ref, k)], ref, k))
+                        cand.append(rank(ref, k, r) + (ref, k))
         if cand:
             ref, k = min(cand)[-2:]
             used[(ref, k)] += 1
