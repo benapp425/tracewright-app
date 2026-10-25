@@ -311,7 +311,8 @@ class Plan:
             total = float(oe.sum() + on.sum() + ov.sum())
             if best is None or total < best[0]:
                 best = (total, {n: p for n, p in self.paths.items()}, self.use_e.copy(), self.use_n.copy(), self.use_v.copy())
-            if total == 0 or time.time() - t0 > budget_s:
+            halt = getattr(getattr(self.g, "Rt", None), "_halt", None)      # the route out of time or stopped
+            if total == 0 or time.time() - t0 > budget_s or (halt is not None and halt()):
                 break
             self.hist_e += HIST_K * oe
             self.hist_n += HIST_K * on

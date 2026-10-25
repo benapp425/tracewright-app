@@ -1615,6 +1615,14 @@ async def routing_panel_modes_and_reasons(t):
         await t.page.wait(f"{row('I2C_SDA')} && {row('I2C_SDA')}.querySelector('option[value=rule]')", 10)
         await t.page.js(pick("I2C_SDA", "rule"))
         await t.page.wait("!document.querySelector('.rt-gh[data-mode=hand]')", 10)
+        # the time limit: a set number of minutes, then back to the board's size
+        limit = "[...document.querySelectorAll('.rt-head')].find((h) => h.textContent.includes('Time limit')).querySelector('select')"
+        check((await t.page.js(f"{limit}.options[0].textContent")).startswith("Automatic ("), "time limit")
+        await t.page.js(f"(() => {{ const s = {limit}; s.value = '10'; s.dispatchEvent(new Event('change')); return 1; }})()")
+        await t.page.wait("[...document.querySelectorAll('.toast')].some((x) => x.textContent.includes('after 10 min'))", 10)
+        await t.page.wait(f"!!document.querySelector('.rt-net') && {limit}.value === '10'", 10)
+        await t.page.js(f"(() => {{ const s = {limit}; s.value = ''; s.dispatchEvent(new Event('change')); return 1; }})()")
+        await t.page.wait("[...document.querySelectorAll('.toast')].some((x) => x.textContent.includes(\"board's size\"))", 10)
     finally:
         await t.page.js(f"{BV} && {BV}.setPanel('layers'); 1")
 

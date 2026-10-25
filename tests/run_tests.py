@@ -6515,6 +6515,138 @@ def board_reader_pad_angles_offsets_margins_and_loose_outlines():
     assert escape.grid(hotrod) is None
 
 
+OLD_BOARD = """(kicad_pcb (version 20240108) (generator "test")
+  (general (thickness 1.6))
+  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user) (45 "Margin" user))
+  (setup (pad_to_mask_clearance 0))
+  (net 0 "") (net 1 "A") (net 2 "B")
+  (footprint "T:JMP" (layer "F.Cu") (at 3 3)
+    (property "Reference" "J1")
+    (fp_line (start -0.3 0) (end 0.3 0) (stroke (width 0.2) (type solid)) (layer "F.Cu"))
+    (pad "1" smd rect (at -0.3 0) (size 0.4 0.2) (layers "F.Cu" "F.Mask") (net 1 "A"))
+    (pad "2" smd rect (at 0.3 0) (size 0.4 0.2) (layers "F.Cu" "F.Mask") (net 2 "B")))
+  (footprint "T:EXT" (layer "F.Cu") (at 15 15)
+    (property "Reference" "TP1")
+    (fp_line (start 0 0) (end 2 0) (stroke (width 0.3) (type solid)) (layer "F.Cu"))
+    (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 1 "A")))
+  (footprint "T:IN" (layer "F.Cu") (at 10 10)
+    (property "Reference" "TP2")
+    (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 2 "B")))
+  (gr_rect (start 0 0) (end 20 20) (stroke (width 0.1) (type solid)) (fill no) (layer "Edge.Cuts"))
+  (gr_circle (center 10 10) (end 15 10) (stroke (width 0.2) (type solid)) (fill no) (layer "Margin"))
+)
+"""
+
+
+@test()
+def router_reads_old_boards_as_their_designers_meant():
+    """What made public boards unroutable: a Margin circle drawn through a round board's middle (pads on both sides)
+    is no wall; a shorting jumper's copper line leaves its pads reachable, and a pad's own copper extension belongs to
+    its net; vias and tracks are never smaller than the board's own minimums; and an old board's 0.254 mm solder-mask
+    margin does not close the channel between a grid of test pads that a track passes at clearance."""
+    import numpy as np
+    from tw.board import Board
+    from tw.route import driver, router as R
+    b = Board.parse(OLD_BOARD)
+    d = driver.dump_for_router(b)
+    assert d["margin_skipped"] == 1 and not any(c.get("extra") == 0.1 for c in d["copper"]), d["copper"]
+    jumper = [c for c in d["copper"] if c["kind"] == "seg" and abs(c["geom"][1] - 3) < 0.01]
+    assert not jumper, jumper
+    ext = [c for c in d["copper"] if c["kind"] == "seg" and abs(c["geom"][1] - 15) < 0.01]
+    assert ext and all(c.get("net") == "A" for c in ext), ext
+
+    class Pro:
+        rules = {"min_through_hole_diameter": 0.3, "min_via_diameter": 0.5, "min_via_annular_width": 0.1,
+                 "min_track_width": 0.15}
+        def rule(self, k, default=None):
+            return self.rules.get(k, default)
+        def cls(self, name):
+            return {"track_width": 0.1, "clearance": 0.15, "via_diameter": 0.4, "via_drill": 0.2}
+    profs, _ = driver.profiles_for(Pro(), {}, ["A"], necks=True, neck_via=(0.3, 0.15))
+    d_ = profs["Default"]
+    assert d_.via_drill >= 0.3 and d_.via_d >= 0.5 and d_.w >= 0.15, (d_.w, d_.via_d, d_.via_drill)
+    nk = profs["Default~neck"]                           # the fan-out via as the fab makes it (the board's minimums
+    assert (nk.via_d, nk.via_drill) == (0.3, 0.15), (nk.via_d, nk.via_drill)       # are lowered to it where it is used)
+
+    sq = lambda x, y, s: [(x - s / 2, y - s / 2), (x + s / 2, y - s / 2), (x + s / 2, y + s / 2), (x - s / 2, y + s / 2)]
+    pads = [{"ref": f"P{i}{j}", "num": "1", "net": f"N{i}{j}", "pos": (2.54 * i, 2.54 * j), "layers": ["F.Cu"],
+             "shape": {"F.Cu": [{"outline": sq(2.54 * i, 2.54 * j, 1.9)}]}, "drill": 0.0, "size": (1.9, 1.9),
+             "orient": 0.0, "npth": False, "mask": 0.254, "clearance": 0.0} for i in range(3) for j in range(3)]
+    dump = {"outline": [{"outline": sq(2.54, 2.54, 12.0), "holes": []}], "pads": pads, "rules": [], "tracks": [],
+            "vias": [], "footprints": []}
+    B = R.Board(dump, {"Default": R.Profile("Default", 0.1778, 0.1778, 0.6, 0.3)}, {"Default": 0.1778}, {},
+                layers=("F.Cu", "B.Cu"))
+    def channel(B):                                      # the centre pad's net gets out of the grid of pads
+        T = B.T["Default"][0]
+        ok = (T == -1) | (T == B.netcode["N11"])
+        seen = np.zeros_like(ok)
+        seen[B.cell(2.54, 2.54)] = True
+        while True:
+            grow = seen.copy()
+            grow[1:] |= seen[:-1]; grow[:-1] |= seen[1:]; grow[:, 1:] |= seen[:, :-1]; grow[:, :-1] |= seen[:, 1:]
+            grow &= ok
+            if (grow == seen).all():
+                return bool(seen[B.cell(-2.5, 2.54)])
+            seen = grow
+    B.stamp_pads()
+    assert channel(B)
+    B2 = R.Board(dump, {"Default": R.Profile("Default", 0.1778, 0.1778, 0.6, 0.3)}, {"Default": 0.1778}, {},
+                 layers=("F.Cu", "B.Cu"))
+    B2._mask_caps = lambda: [None] * len(pads)          # the whole margin kept off: the channel closes
+    B2.stamp_pads()
+    assert not channel(B2)
+
+
+@test(needs=("kicad", "kpy"))
+def final_check_takes_out_a_route_that_touches_another_net():
+    """Before anything is written, the route's copper is checked against every other net's copper, pads and copper
+    text: a clean route passes untouched; a track laid across another net's pad (a slip of the grid) is taken out and
+    its net named open with why. Copper text of several lines is kept clear of whole, not as its first line."""
+    from tw.route import driver
+    from tw.board import Board
+    p = fixture_copy("audit")
+    g = driver.GridRoute(p, clear=True, log=lambda m: None).setup()
+    summary, segs, vias = g.run()
+    assert not summary["failed"] and g.audited == [], (summary["failed"], g.audited)
+    rec = next(r for r in g.Rt.routes if not r.get("fixed") and r["segments"])
+    pad = next(q for q in g.dump["pads"] if q["net"] and q["net"] != rec["net"] and "F.Cu" in q["shape"])
+    x, y = pad["pos"]
+    rec["segments"].append(("F.Cu", (x - 0.05, y), (x + 0.05, y), 0.2))     # on the pad, and nothing else
+    failed = {}
+    out = g.audit(failed)
+    assert out == {rec["net"]} and "taken out: too close to" in failed[rec["net"]], (out, failed)
+    assert not any(r["net"] == rec["net"] for r in g.Rt.routes if not r.get("fixed"))
+    b = Board.parse(OLD_BOARD.replace('(gr_rect', '(gr_text "Design\\nLayout\\nBy" (at 10 17) (layer "F.Cu") '
+                                      '(effects (font (size 1 1) (thickness 0.15))))\n  (gr_rect'))
+    box = next(c["geom"] for c in driver.dump_for_router(b)["copper"] if c["kind"] == "poly")
+    assert max(q[1] for q in box) - min(q[1] for q in box) > 6, box
+
+
+@test(needs=("kicad", "kpy"))
+def route_ends_by_its_time_limit_and_says_what_would_help():
+    """A route never runs on: past its time limit no search starts, every pass winds down and the nets left open say
+    the limit came first, with what would help; stopped by the user, it ends at once and writes nothing. Without a
+    limit set, it is the board's size (5 to 30 min)."""
+    import threading
+    from tw.route import driver
+    assert driver.time_limit(None, 0) == 300 and driver.time_limit(None, 1000) == 1800
+    assert driver.time_limit(type("P", (), {"cfg": {"route": {"minutes": 12}}})(), 50) == 720
+    p = fixture_copy("limit")
+    before = open(p.pcb).read()
+    t0 = time.time()
+    res = driver.route(p, clear=True, apply=False, live=False, log=lambda m: None, minutes=0.0005)
+    s = res["summary"]
+    assert time.time() - t0 < 60, time.time() - t0
+    assert s["halted"] == "time" and s["failed"], s
+    assert all("the time limit came first" in str(w) for w in s["failed"].values()), s["failed"]
+    assert s["advice"] and "time limit" in s["advice"][0], s["advice"]
+    stop = threading.Event()
+    stop.set()
+    res = driver.route(p, clear=True, apply=True, live=False, log=lambda m: None, stop=stop)
+    assert res["summary"]["halted"] == "stopped" and "apply" not in res, res["summary"]
+    assert open(p.pcb).read() == before
+
+
 @test(needs=("kicad", "kpy"))
 def route_plan_buses_tidy_and_claim_counts():
     """The demo routed with the route plan, buses and the tidy pass forced on: every net planned within its channels'

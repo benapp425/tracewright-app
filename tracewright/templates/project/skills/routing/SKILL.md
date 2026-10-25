@@ -49,6 +49,12 @@ description: Route the board like a person - supplies first and wide, pairs coup
    router streams every net live; watch for nets it reports failed and give them room or route them by hand. Its
    reply names the nets left for hand routing; build/route-report.json has each net's length, vias and notes (a via
    on a line meant to have none).
+   Every route ends by its time limit (Board > Routing > Time limit; automatic is 5 to 30 min by the board's size;
+   `route` minutes for one run) with what it has: the nets left open, why, and "What would help" (the time limit,
+   a pad walled in, too little room between named parts, too few layers). Do not run the same route again and
+   again: act on that list (move the parts it names, give the area a layer, route the open nets alone or by hand,
+   or a longer limit), and tell the user plainly what is still open and what it would take. A turn the user stops
+   stops the route too, and nothing is written.
 7. Freerouting (`route` with engine freerouting) for a dense remainder -- then review its result: it ignores
    style (angles, via count), and on a crowded BGA board it can stop with nothing routed.
 8. Pairs and length groups are tuned after the route (meanders to within their budget; `./tw tune` again after

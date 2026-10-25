@@ -257,7 +257,8 @@ def run(root, engine="grid", budget=None, log=lambda *a: None, opts=None, tag=No
                  and sum(1 for f2 in b0.fp_list for q in f2.pads if q.net == pd.net) >= 2})
     t1 = time.time()
     try:
-        res = driver.route(p, engine=engine, clear=False, apply=True, live=False, log=log, budget_s=budget)
+        res = driver.route(p, engine=engine, clear=False, apply=True, live=False, log=log,
+                           minutes=budget / 60 if budget else None)   # the time limit: the app's unless given
         summ = res.get("summary", {})
     except Exception as e:                       # a board the router cannot take: scored as nothing routed
         summ = {"error": f"{type(e).__name__}: {e}"}

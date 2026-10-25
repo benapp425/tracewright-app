@@ -26,7 +26,7 @@ Style rules, as a person would route:
 Rip-up and reroute: the rasters of the fixed copper (pads, rule areas, hand geometry, pours) are
 kept, so routed nets can be removed and the board re-stamped (Router.rip / Router.rebuild).
 """
-import heapq, json, math, os, ctypes
+import collections, heapq, json, math, os, time, ctypes
 import numpy as np
 
 RES = 0.1
@@ -349,14 +349,53 @@ class Board:
                 self.T[pname][li][(~inside) | (dist_edge < edge_cl + pr.hw)] = -2
                 self.V[pname][li][(~inside) | (dist_edge < edge_cl + pr.vr)] = -2
 
+    def _mask_caps(self):
+        """Per pad, the most of its solder-mask margin a track keeps off: all of it, except where it alone would close
+        the gap to a neighbouring pad that the thinnest track passes at clearance (a grid of test pads at an old
+        board's 0.254 mm margin) -- there no more than leaves that channel a raster cell wide (KiCad then reports a
+        mask bridge)."""
+        w = 2 * min((pr.hw for pr in self.profiles.values() if not pr.fixed_cl), default=0.1)
+        caps = [None] * len(self.d["pads"])
+        boxes = collections.defaultdict(list)                     # outer layer -> [(i, box, net)]
+        for i, p in enumerate(self.d["pads"]):
+            if not p.get("mask"):
+                continue
+            for lname in ("F.Cu", "B.Cu"):
+                pts = [q for poly in p["shape"].get(lname, []) for q in poly["outline"]]
+                if pts:
+                    xs, ys = [q[0] for q in pts], [q[1] for q in pts]
+                    boxes[lname].append((i, (min(xs), min(ys), max(xs), max(ys)), p["net"] or f"__nc{i}"))
+        for items in boxes.values():
+            cell = collections.defaultdict(list)
+            for k, (i, bx, net) in enumerate(items):
+                cell[(int(bx[0] // 3), int(bx[1] // 3))].append(k)
+            for i, (a0, b0, a1, b1), net in items:
+                p = self.d["pads"][i]
+                ccl = self.class_cl.get(self.net_class.get(p["net"], "Default"), 0.15)
+                m = float(p["mask"])
+                cx, cy = int(a0 // 3), int(b0 // 3)
+                for dx in (-1, 0, 1):
+                    for dy in (-1, 0, 1):
+                        for k in cell.get((cx + dx, cy + dy), ()):
+                            j, (c0, d0, c1, d1), other = items[k]
+                            if other == net:
+                                continue
+                            g = math.hypot(max(0.0, max(a0, c0) - min(a1, c1)), max(0.0, max(b0, d0) - min(b1, d1)))
+                            if w + 2 * ccl <= g < w + 2 * max(ccl, m):
+                                cap = max(ccl, (g - w - RES) / 2 - 0.01)     # a raster cell's room left
+                                caps[i] = cap if caps[i] is None else min(caps[i], cap)
+        return caps
+
     def stamp_pads(self):
-        for p in self.d["pads"]:
+        caps = self._mask_caps()
+        for pi, p in enumerate(self.d["pads"]):
             cls = self.net_class.get(p["net"], "Default")
             smd = len(p["layers"]) == 1
             # on an outer layer the pad's solder-mask opening reaches `mask` past its copper: another net's track there
             # would be bare copper beside the pad (KiCad's solder-mask bridge), so it keeps that far off too
             ccl = self.class_cl.get(cls, 0.15)
-            mx = max(0.0, float(p.get("mask") or 0.0) - ccl)
+            m = float(p.get("mask") or 0.0)
+            mx = max(0.0, (m if caps[pi] is None else min(m, caps[pi])) - ccl)
             lc = max(0.0, float(p.get("clearance") or 0.0) - ccl)   # the pad's own clearance, when larger than its class's
             for lname, pl in p["shape"].items():
                 for poly in pl:
@@ -502,6 +541,23 @@ class Router:
         self.use_hist = False
         self.pf = None       # a negotiation's prices: {"hist": [layers * N], "pres": cost of a cell another net holds}
         self._on_occ = {}    # in a light negotiation: the routes counted in occ_t / occ_v, not stamped
+        self.deadline = None     # time.time() past which no search starts: the route's time limit
+        self.stop = None         # a threading.Event: the user stopped the route
+        self.halted = None       # why searches were refused: "time" or "stopped"
+        self.halted_nets = set() # the nets a search was refused for
+
+    def _halt(self, net=None):
+        """True once the route is out of time or stopped: every search from then on fails at once, so each pass of the
+        route (rip-up, negotiation, second look, tidy) winds down in seconds and the route ends with what it has."""
+        if self.stop is not None and self.stop.is_set():
+            self.halted = "stopped"
+        elif self.deadline and time.time() > self.deadline:
+            self.halted = self.halted or "time"
+        else:
+            return False
+        if net:
+            self.halted_nets.add(net)
+        return True
 
     # ------------------------------------------------------------------ A*
     def layer_costs(self, fcu_factor=1.0):
@@ -519,6 +575,8 @@ class Router:
     def astar(self, net, prof, sources, targets, fcu_factor=1.0, allow_vias=True, _legal=None, cell_cost=None,
               margin=None, via_cost_at=None):
         """C search core: [(layer, idx), ...] source -> target, or None. via_cost_at: [N] extra cost of a via there."""
+        if self._halt(net):
+            return None
         if not _lib():
             return self.astar_py(net, prof, sources, targets, fcu_factor, allow_vias, _legal)
         B = self.B; nx = B.nx; N = B.N

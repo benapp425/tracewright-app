@@ -89,17 +89,28 @@ def _rules(project, board):
     from .pro import ProjectSettings
     from .route.driver import neck_values
     try:
-        c = ProjectSettings.load(project.pro).cls("Default") if project.pro else {}
+        ps = ProjectSettings.load(project.pro) if project.pro else None
+        c = ps.cls("Default") if ps else {}
     except Exception:
-        c = {}
+        ps, c = None, {}
+
+    def board_min(k):                     # the board's own setup minimums win over the fab's
+        try:
+            return float(ps.rule(k, 0) or 0) if ps else 0.0
+        except (TypeError, ValueError, AttributeError):
+            return 0.0
     from . import dfm
     w = float(c.get("track_width") or 0.2)
     s = float(c.get("clearance") or 0.2)
     nw, ns = neck_values(board)
     fab = dfm.profile(((getattr(project, "cfg", None) or {}).get("fab") or {}).get("house") or "jlcpcb", len(board.copper))
     vd, vh = float(c.get("via_diameter") or 0.45), float(c.get("via_drill") or 0.2)
-    return {"w": min(w, nw), "s": min(s, ns), "w_class": w, "s_class": s,           # fan-out vias: the fab's smallest
-            "via_d": min(vd, fab["min_via_diameter"]), "via_drill": min(vh, fab["min_via_drill"])}
+    # fan-out vias: the fab's smallest (the route lowers the board's minimum via and hole to it), with the ring the
+    # board asks for
+    vh = min(vh, fab["min_via_drill"])
+    vd = max(min(vd, fab["min_via_diameter"]), vh + 2 * board_min("min_via_annular_width"))
+    return {"w": min(w, nw), "s": min(s, ns), "w_class": w, "s_class": s,
+            "via_d": round(vd, 4), "via_drill": round(vh, 4)}
 
 
 def _signal_layers(project, board):

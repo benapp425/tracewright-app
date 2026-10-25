@@ -87,7 +87,8 @@ def _one(project, v, budget, log):
     t0 = time.time()
     out = {"id": v["id"], "label": v["label"], "why": v["why"]}
     try:
-        res = driver.route(p, engine=v.get("engine", "grid"), apply=True, live=False, log=lambda m: None, budget_s=budget)
+        res = driver.route(p, engine=v.get("engine", "grid"), apply=True, live=False, log=lambda m: None,
+                           minutes=budget / 60 if budget else None)
         s = res.get("summary", {})
         if s.get("error") or s.get("ok") is False:
             out["error"] = s.get("error") or "the router stopped"

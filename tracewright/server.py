@@ -1651,7 +1651,11 @@ def make_app():
             order = {"hand": 0, "guided": 1, "auto": 2}
             rows.sort(key=lambda x: (order[x["mode"]], x["net"]))
             pl = (rep.get("summary") or {}).get("plan") or {}
+            from tw.route import driver as _drv
+            rcfg = (rt.p.cfg.get("route") or {})
             return {"nets": rows, "preset": routeplan.preset(rt.p.tw), "report_at": rep.get("at"),
+                    "minutes": rcfg.get("minutes") or None,
+                    "auto_minutes": round(_drv.time_limit(None, sum(1 for r in rows if r["mode"] != "hand")) / 60),
                     "crowded": [{"at": h["at"], "layer": h["layer"], "over": h["over"], "parts": h.get("parts") or []}
                                 for h in (pl.get("hotspots") or [])[:6]] if pl.get("over_room") else [],
                     "presets": [{"id": k, "label": v["label"], "why": v["why"]} for k, v in routeplan.PRESETS.items()]}
@@ -1659,13 +1663,25 @@ def make_app():
 
     @routes.post("/api/projects/{pid}/routing")
     async def routing_post(request):
-        """{preset} | {net, mode: auto | guided | hand | null (back to the rule)} | {net, layers: [...] | null}."""
+        """{preset} | {minutes: 1-240 | null (by the board's size)} | {net, mode: auto | guided | hand | null (back to the
+        rule)} | {net, layers: [...] | null}."""
         from tw import routeplan
         rt = app.rt(request.match_info["pid"])
         body = await request.json()
         p = rt.p.reload()
         try:
-            if body.get("preset"):
+            if "minutes" in body:
+                m = body.get("minutes")
+                if m is not None and not (isinstance(m, (int, float)) and 1 <= m <= 240):
+                    return err("minutes: 1 to 240, or null for automatic")
+                r_ = p.cfg.setdefault("route", {})
+                if m is None:
+                    r_.pop("minutes", None)
+                else:
+                    r_["minutes"] = m
+                await asyncio.to_thread(p.save)
+                rt.user_changes.append(f"routing: the user set the route time limit to " + (f"{m:g} min" if m else "automatic"))
+            elif body.get("preset"):
                 await asyncio.to_thread(routeplan.set_preset, p, body["preset"])
                 rt.user_changes.append(f"routing: the user chose the {routeplan.PRESETS[body['preset']]['label']} preset")
             elif body.get("net") and "layers" in body:

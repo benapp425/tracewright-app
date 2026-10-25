@@ -1096,6 +1096,11 @@ export class BoardView {
         (R.presets || []).map((p) => h("option", { value: p.id, selected: p.id === R.preset }, p.label))),
       h("button.tbtn", { "data-tip": "Read again", onclick: () => { this.routing = null; this.loadRouting(true); } }, icon("refresh-cw", 12))));
     if (cur) box.appendChild(h("div.rt-why", cur.why));
+    const mins = [5, 10, 20, 30, 60];
+    box.appendChild(h("div.rt-head", h("span", "Time limit"),
+      h("select.rt-preset", { onchange: (e) => this.setRouting({ minutes: e.target.value ? Number(e.target.value) : null }), "data-tip": "A route ends by then with what it has, and says what is left open and what would help" },
+        h("option", { value: "", selected: !R.minutes }, `Automatic (${R.auto_minutes || 5} min)`),
+        mins.map((m) => h("option", { value: m, selected: R.minutes === m }, `${m} min`)))));
     this.densePanel(box, R.escape);
     if ((R.crowded || []).length) {                    // where the last route's plan asked more of a channel than it holds
       box.appendChild(h("div.dn-rb", { "data-verdict": "tight" },
@@ -1371,7 +1376,8 @@ export class BoardView {
   async setRouting(body) {
     try {
       await api(`/api/projects/${encodeURIComponent(this.pid)}/routing`, { body });
-      toast(body.preset ? "Router preset saved: the next route uses it" : "layers" in body ? `${body.net}: ${body.layers ? "on " + body.layers.join(", ") : "any layer"}` : `${body.net}: ${body.mode === "hand" ? "left for you" : body.mode === "guided" ? "routed with its rules" : body.mode === "auto" ? "left to the router" : "back to its rule"}`, "ok", 2600);
+      toast("minutes" in body ? (body.minutes ? `Routes end after ${body.minutes} min at most` : "Time limit set by the board's size") :
+        body.preset ? "Router preset saved: the next route uses it" : "layers" in body ? `${body.net}: ${body.layers ? "on " + body.layers.join(", ") : "any layer"}` : `${body.net}: ${body.mode === "hand" ? "left for you" : body.mode === "guided" ? "routed with its rules" : body.mode === "auto" ? "left to the router" : "back to its rule"}`, "ok", 2600);
     } catch (e) { toast(e.message, "error"); }
     this.routing = null; this.loadRouting(true);
   }

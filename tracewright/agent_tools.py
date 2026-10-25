@@ -817,10 +817,13 @@ def tool_list(rt, app):
          "nets first; engine: grid | freerouting (the whole board only; no nets); finish (with freerouting): keep every "
          "track and via already there and route only what is still open -- the way to complete a dense board the grid "
          "router left nets open on; along: a review flag's id whose route sketch the nets should follow (the router keeps "
-         "to the user's line where it can).",
+         "to the user's line where it can); minutes: the time limit (default: the project's, Board > Routing, else by the "
+         "board's size, 5-30 min). A route always ends by its limit with what it has: the nets left open are named with "
+         "what would help.",
          {"type": "object", "properties": {"nets": {"type": "array", "items": {"type": "string"}}, "clear": {"type": "boolean"},
                                            "engine": {"type": "string", "enum": ["grid", "freerouting"]},
-                                           "finish": {"type": "boolean"}, "along": {"type": "string"}}})
+                                           "finish": {"type": "boolean"}, "along": {"type": "string"},
+                                           "minutes": {"type": "number"}}})
     async def route(args):
         from tw.route import driver
         tw = proj()
@@ -853,6 +856,8 @@ def tool_list(rt, app):
             if mirror:
                 mirror.on(ev)
         rt.mark_self(600)
+        stop = threading.Event()                       # the turn interrupted: the route ends too (and writes nothing)
+        minutes = args.get("minutes") or None
         try:
             if engine == "freerouting" and args.get("finish"):
                 from tw.route import freerouting
@@ -863,6 +868,7 @@ def tool_list(rt, app):
             elif mirror:
                 g = await run(lambda: driver.GridRoute(tw, nets=nets, clear=bool(args.get("clear")), on_progress=progress,
                                                        log=lambda m: hub.emit("route.log", text=m), sketch=sketch).setup())
+                g.minutes, g.stop = minutes, stop
                 if args.get("clear"):
                     await run(link.apply, [{"op": "delete", "nets": nets or [], "all": not nets, "kinds": ["track", "via"]}])
                 summary, segs, vias = await run(g.run)
@@ -871,7 +877,10 @@ def tool_list(rt, app):
                 if g.necks:
                     from tw.pcb import rules
                     rules.ensure_rules(tw, dict([rules.neck_rule(getattr(g, 'neck_rule_cl', g.neck_cl))]), replace=True)
-                    driver.neck_board_rules(tw, g.neck_w, g.neck_cl)
+                    used = {(round(v[1], 3), round(v[2], 3)) for r in g.Rt.routes if not r.get("fixed") for v in r["vias"]}
+                    nvia = getattr(g, "neck_via", None)
+                    driver.neck_board_rules(tw, g.neck_w, g.neck_cl,        # the fan-out via allowed where it was used
+                                            via=nvia if nvia and (round(nvia[0], 3), round(nvia[1], 3)) in used else None)
                     areas = [o for o in g.ops([], []) if o.get("op") == "rule_area"]
                     if areas:
                         await run(pcb.apply, tw, areas)
@@ -900,11 +909,15 @@ def tool_list(rt, app):
                     summary["tuned"] = [x["net"] for x in tr["tuned"]]
                 except Exception:
                     pass
+                summary["advice"] = driver.advice(tw, g, summary)
                 await run(driver._report, tw, g, summary)
                 res = {"summary": summary, "apply": {"via": "live", "ok": True}}
             else:
                 res = await run(driver.route, tw, nets=nets, clear=bool(args.get("clear")), on_progress=progress, live=False,
-                                log=lambda m: hub.emit("route.log", text=m), sketch=sketch)
+                                log=lambda m: hub.emit("route.log", text=m), sketch=sketch, minutes=minutes, stop=stop)
+        except asyncio.CancelledError:
+            stop.set()
+            raise
         finally:
             rt.mark_self(4)
         hub.emit("board.changed", version=-1, source="tracewright")
@@ -936,7 +949,8 @@ def tool_list(rt, app):
                   "there): " + "; ".join(f"{c['nets']} nets at ({c['at'][0]:.0f}, {c['at'][1]:.0f}) mm on {c['layer']}"
                                          for c in s["contested"][:6]) if failed and s.get("contested") else "")
                + ("\nNets are still open on a dense board: route with engine freerouting and finish true completes them "
-                  "with what is routed held fixed." if failed and not s.get("finished_by") and engine == "grid" else ""))
+                  "with what is routed held fixed." if failed and not s.get("finished_by") and engine == "grid" else "")
+               + ("\nWhat would help:\n" + "\n".join(f"- {a}" for a in s["advice"]) if s.get("advice") else ""))
         if engine == "freerouting":
             txt = f"freerouting: {_json(s)}"
         return _text(txt + "\nNext: run_checks (drc, route.style, power.width, hs.pairs) and render the board.")

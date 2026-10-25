@@ -41,6 +41,22 @@ REPLAN_EVERY = 6           # a planned negotiation: every this many rounds, the 
 TIDY_K = 6.0               # the tidy-up pass: corners this much dearer than when routing
 TIDY_BAND = 1.0            # ... the net redrawn within this many mm of where it runs
 TIDY_MIN_S = 15.0          # ... and given at least this long
+LIMIT_MIN_S = 300.0        # a route's time limit (unless tracewright.json route.minutes): 5 min, 5 s more a net,
+LIMIT_PER_NET_S = 5.0      # 30 min at most; it ends by then with what it has and what is left open named
+LIMIT_MAX_S = 1800.0
+ROUTING_SHARE = 0.85       # ... routing stops at this share of it: the rest is the second look and the tidy pass
+SOFT_SHARE = 0.6           # ... and past this share, no more rip-up (the rest routed where it fits)
+
+
+def time_limit(project, n_nets, minutes=None):
+    """The most one route may take, in seconds: `minutes`, else tracewright.json route.minutes, else by the board's size."""
+    m = minutes or ((getattr(project, "cfg", None) or {}).get("route") or {}).get("minutes")
+    try:
+        if m and float(m) > 0:
+            return float(m) * 60.0
+    except (TypeError, ValueError):
+        pass
+    return min(LIMIT_MAX_S, LIMIT_MIN_S + LIMIT_PER_NET_S * n_nets)
 
 
 def _longest_rising(vals):
@@ -111,16 +127,53 @@ def dump_for_router(b, routing=R.LAYERS):
         pts = sh.polyline()
         return [{"layer": sh.layer, "kind": "seg", "geom": (a[0], a[1], c[0], c[1], max(w / 2, 0.01))}
                 for a, c in zip(pts, pts[1:])]
+    def pads_touched(fp, sh):
+        """The footprint's own pads on the drawing's layer that it touches: [(net, pad outline)]."""
+        pts = list(sh.pts or []) + (sh.polyline() if sh.kind not in ("rect", "poly") else [])
+        return [(p.net or f"__nc_{p.ref}_{p.num}", poly) for p in fp.pads if sh.layer in p.layers for poly in p.polys
+                if any(geom.inside(q, poly) or geom.poly_dist(q, poly) < 0.05 for q in pts)]
+
+    def off_pads(it, touched, gap=0.25):
+        """A segment of a net tie with the ends over its pads cut back `gap` past the pads' edges (or None)."""
+        ax, ay, bx, by, h = it["geom"]
+        n = max(2, int(math.hypot(bx - ax, by - ay) / 0.02))
+        ok = [all(geom.poly_dist(q, pl) > gap + h for _, pl in touched)
+              for q in ((ax + (bx - ax) * k / n, ay + (by - ay) * k / n) for k in range(n + 1))]
+        best, run = (0, -1), None
+        for k, good in enumerate(ok + [False]):
+            if good and run is None:
+                run = k
+            elif not good and run is not None:
+                best = max(best, (run, k - 1), key=lambda r: r[1] - r[0])
+                run = None
+        if best[1] <= best[0]:
+            return None
+        k0, k1 = best
+        return dict(it, geom=(ax + (bx - ax) * k0 / n, ay + (by - ay) * k0 / n, ax + (bx - ax) * k1 / n,
+                              ay + (by - ay) * k1 / n, h))
     for fp in b.fp_list:
         for sh in fp.shapes:
-            d["copper"] += shape_items(sh)
-    # KiCad's Margin layer: lines that copper keeps the board-edge clearance from, as from Edge.Cuts
-    for sh in list(b.shapes) + [s for fp in b.fp_list for s in fp.shapes]:
-        if sh.layer != "Margin":
+            items = shape_items(sh)
+            touched = pads_touched(fp, sh) if items else []
+            nets = {n for n, _ in touched}
+            if len(nets) == 1:               # a pad's own extension: that net's copper
+                items = [dict(it, net=next(iter(nets))) for it in items]
+            elif nets:                       # a net tie or shorting jumper: kept clear of, but its pads stay reachable
+                items = [x for x in (off_pads(it, touched) for it in items if it["kind"] == "seg") if x]
+            d["copper"] += items
+    # KiCad's Margin layer: lines that copper keeps the board-edge clearance from, as from Edge.Cuts. A closed Margin
+    # outline with pads on both sides is a drawing, not a setback (honoured, it would cut the board in two): skipped.
+    margin = [(sh.polyline(), sh.width) for sh in list(b.shapes) + [s for fp in b.fp_list for s in fp.shapes]
+              if sh.layer == "Margin"]
+    loops, _ = geom.chain_loops([p for p, _ in margin])
+    pads_at = [(p.x, p.y) for p in b.pads() if p.kind != "np_thru_hole"]
+    cuts = [lp for lp in loops if len(lp) >= 3 and 0 < sum(geom.inside(q, lp) for q in pads_at) < len(pads_at)]
+    d["margin_skipped"] = len(cuts)
+    for pts, w in margin:
+        if any(all(min(geom.dist(q, r) for r in lp) < 0.05 for q in pts[::max(1, len(pts) // 8)]) for lp in cuts):
             continue
-        pts = sh.polyline()
         for layer in routing:
-            d["copper"] += [{"layer": layer, "kind": "seg", "geom": (a[0], a[1], c[0], c[1], max(sh.width / 2, 0.01)),
+            d["copper"] += [{"layer": layer, "kind": "seg", "geom": (a[0], a[1], c[0], c[1], max(w / 2, 0.01)),
                              "extra": max(0.0, EDGE_CL - 0.2)} for a, c in zip(pts, pts[1:])]
     for sh in b.shapes:
         if not getattr(sh, "owner", None):
@@ -129,8 +182,12 @@ def dump_for_router(b, routing=R.LAYERS):
     for t in texts:
         if t.layer not in routing or t.hidden or not (t.text or "").strip():
             continue
-        L = max(1, len(t.text)) * (t.w or t.h) * 1.05 + t.thickness
-        H = (t.h or 1.0) + t.thickness
+        lines = t.text.split("\n")
+        L = max(1, max(len(x) for x in lines)) * (t.w or t.h) * 1.05 + t.thickness
+        h = (t.h or 1.0) + t.thickness
+        # several lines: the block reaches the line pitch (1.62 x the size) past the anchor each way, which covers the
+        # block centred on its anchor and the block hung from its first line alike
+        H = h + 2 * (len(lines) - 1) * 1.62 * (t.h or 1.0)
         jx = 0.0 if "left" not in (t.justify or "") else L / 2
         jx = -L / 2 if "right" in (t.justify or "") else jx
         box = [(-L / 2 + jx, -H / 2), (L / 2 + jx, -H / 2), (L / 2 + jx, H / 2), (-L / 2 + jx, H / 2)]
@@ -187,24 +244,32 @@ def profiles_for(pro, net_class, nets, necks=False, neck_w=NECK_W, neck_cl=NECK_
     fan-out via used under fine-pitch parts, when smaller than the class's)."""
     used = {net_class.get(n, "Default") for n in nets} | {"Default"}
     profs, clear = {}, {}
-    try:                                   # the board's own minimum annular ring: a class's via is never thinner
-        ann = float(pro.rule("min_via_annular_width", 0) or 0)
-    except (TypeError, ValueError, AttributeError):
-        ann = 0.0
+
+    def rule(k):
+        try:
+            return float(pro.rule(k, 0) or 0)
+        except (TypeError, ValueError, AttributeError):
+            return 0.0
+    # the board's own minimums: no track thinner, no via hole smaller, no via ring thinner or via smaller than they allow
+    # (the neck-down tracks and fan-out vias excepted: the route lowers the board's minimums to those where it uses them)
+    ann, hole, via_min, w_min = (rule("min_via_annular_width"), rule("min_through_hole_diameter"),
+                                 rule("min_via_diameter"), rule("min_track_width"))
+
+    def via(vd, vh):
+        vh = max(vh, hole)
+        return round(max(vd, vh + 2 * ann, via_min), 4), round(vh, 4)
     for name in sorted(used):
         c = pro.cls(name)
-        if ann and float(c["via_diameter"]) < float(c["via_drill"]) + 2 * ann - 1e-6:
-            c = dict(c, via_diameter=round(float(c["via_drill"]) + 2 * ann, 4))
-        w, cl = float(c["track_width"]), float(c["clearance"])
+        w, cl = max(float(c["track_width"]), w_min), float(c["clearance"])
+        cvd, cvh = via(float(c["via_diameter"]), float(c["via_drill"]))
         neck = None
         if necks:                     # every class, its own values the neck's already or not: inside a neck area DRC
             neck = name + "~neck"     # holds everything to the neck clearance, whatever the other net's class says
-            vd, vh = float(c["via_diameter"]), float(c["via_drill"])
-            if neck_via:
-                vd, vh = min(vd, neck_via[0]), min(vh, neck_via[1])
-            vd = max(vd, vh + 2 * ann)
+            vd, vh = cvd, cvh
+            if neck_via:                       # the fan-out via as it is: the route lowers the board's minimums to it
+                vd, vh = (neck_via[0], neck_via[1]) if neck_via[0] < vd else (vd, vh)
             profs[neck] = R.Profile(neck, min(w, neck_w), min(cl, neck_cl), vd, vh, fixed_cl=True)
-        profs[name] = R.Profile(name, w, cl, float(c["via_diameter"]), float(c["via_drill"]), neck=neck)
+        profs[name] = R.Profile(name, w, cl, cvd, cvh, neck=neck)
         clear[name] = cl
     return profs, clear
 
@@ -491,9 +556,9 @@ class GridRoute:
                 ex = max(0.2, B.hole_cl - cl0, float(p.get("clearance") or 0.0) - cl0)
                 B.stamp("", "Default", list(B.layers), "circle", (p["pos"][0], p["pos"][1], p["drill"] / 2), extra=ex,
                         block_all_vias=True)
-        for c in dump.get("copper", []):              # copper drawings and text: no net may touch them
-            if c["layer"] in B.layers:
-                B.stamp("", "Default", [c["layer"]], c["kind"], c["geom"], extra=c.get("extra", 0.0))
+        for c in dump.get("copper", []):              # copper drawings and text: no net may touch them (but the
+            if c["layer"] in B.layers:                # net of the pad a drawing extends)
+                B.stamp(c.get("net") or "", "Default", [c["layer"]], c["kind"], c["geom"], extra=c.get("extra", 0.0))
         for t in dump["tracks"]:
             if t["layer"] in B.layers:
                 B.stamp_track(t["net"], t["layer"], t["a"], t["b"], t["w"])
@@ -715,6 +780,14 @@ class GridRoute:
         for x0, y0, x1, y1 in getattr(self, "fields", ()):      # no via of the router's in a broken-out ball field
             B.via_ok &= ~B._rect(x0, y0, x1, y1)
         jobs = self.jobs()
+        if not getattr(self, "deadline", None):         # the route's time limit: it ends by then, whatever is left open
+            self.limit_s = time_limit(self.p, len(jobs), getattr(self, "minutes", None))
+            self.deadline = t0 + self.limit_s
+        self.end = self.deadline
+        Rt.deadline = t0 + ROUTING_SHARE * (self.deadline - t0)
+        Rt.stop = getattr(self, "stop", None)
+        if not getattr(self, "budget_s", None):         # past this, no more rip-up: the rest routed where it fits
+            self.budget_s = SOFT_SHARE * (self.deadline - t0)
         by_net = {j.net: j for j in jobs}
         self.by_pads = {j.net: j.pads for j in jobs}
         pairs = self.pairs(jobs) if self.couple else {}
@@ -758,6 +831,7 @@ class GridRoute:
                 self.Rt.hurry, self.Rt.max_expand = False, getattr(self, "max_expand0", self.Rt.max_expand)
             done = self.second_chance(by_net, pairs, failed, done, total, max_rips)
         self._finish_run(t0, failed, total)
+        self.audit(failed)
         return self._result(t0, failed, total)
 
     def _buses_first(self, queue, by_net, done, total, within_of=None):
@@ -810,7 +884,8 @@ class GridRoute:
         # the plan takes every net, the pairs and guided ones too, so the room they need is counted
         P = planmod.Plan(self)
         budget = getattr(self, "budget_s", None)
-        P.run({n: by_net[n] for n in queue}, budget_s=min(120.0, (budget or 600.0) / 4), log=self.log)
+        P.run({n: by_net[n] for n in queue}, budget_s=max(5.0, min(120.0, (budget or 600.0) / 4,
+                                                                    0.25 * (self.deadline - time.time()))), log=self.log)
         self.route_plan = P
         self.log(f"  route plan: {len(P.paths)} nets on {P.nx} x {P.ny} tiles of {P.tile:.1f} mm, "
                  f"{P.excess:.0f} tracks over the room ({P.seconds:.0f} s)")
@@ -1171,23 +1246,136 @@ class GridRoute:
 
     def _finish_run(self, t0, failed, total):
         self.failed = failed
+        self.Rt.deadline = getattr(self, "end", None)    # the second look and the tidy pass: up to the limit itself
+        left = lambda: max(0.0, self.end - time.time()) if getattr(self, "end", None) else float("inf")
         if self.do_cleanup and not self.sketch:       # a sketch is the user's way: not straightened into a shorter one
             self._pair_mates = set(self.coupled.values())
             # the second look takes at most as long again as the routing did (20 s at least)
-            n_better = self.refine(budget=max(REFINE_MIN_S, time.time() - t0)) if self.v2 else self.cleanup()
+            n_better = self.refine(budget=min(left(), max(REFINE_MIN_S, time.time() - t0))) if self.v2 else self.cleanup()
             self.straightened = n_better
             if n_better:
                 self.log(f"  {n_better} nets straightened on a second pass")
             if getattr(self, "refine_left", 0):
                 self.log(f"  {self.refine_left} nets left as routed (time)")
             if ((getattr(self.p, "cfg", None) or {}).get("route") or {}).get("tidy", True):
-                n_tidy = self.tidy(budget=max(TIDY_MIN_S, 0.5 * (time.time() - t0)))
+                n_tidy = self.tidy(budget=min(left(), max(TIDY_MIN_S, 0.5 * (time.time() - t0))))
                 self.tidied = n_tidy
                 if n_tidy:
                     self.log(f"  {n_tidy} nets drawn with fewer corners")
         self.n_stitch = self.stitch() if self.planes else 0
         if self.n_stitch:
             self.log(f"  {self.n_stitch} stitching vias")
+
+    def audit(self, failed, share=0.5):
+        """The route's own copper checked against every other net's copper and pads before anything is written: a net
+        whose copper touches another net's, or comes within `share` of the clearance (a slip of the grid), is taken out
+        and named open with why. A short never reaches the board. Returns the nets taken out."""
+        Rt, CELL = self.Rt, 1.0
+        cl_of = lambda n: self.B.class_cl.get(self.net_class.get(n, "Default"), 0.15)
+        boxes = [bx for _, bx in self.necks] + [bx for _, bx, kind, _, _ in getattr(self, "regions", []) if kind == "neck"]
+        in_neck = lambda q: any(x0 - 0.5 <= q[0] <= x1 + 0.5 and y0 - 0.5 <= q[1] <= y1 + 0.5 for x0, y0, x1, y1 in boxes)
+        items = []                       # (net, layer or None for every layer, kind, geometry, half width, route index)
+        for ri, r in enumerate(Rt.routes):
+            if r.get("fixed"):
+                continue
+            items += [(r["net"], l, "seg", (a, b_), w / 2, ri) for l, a, b_, w in r["segments"]]
+            items += [(r["net"], None, "pt", tuple(p_), d / 2, ri) for p_, d, dr in r["vias"] if dr > 0.15]   # (a laser
+            # microvia spans two layers only: left to KiCad's check)
+        mine = len(items)
+        items += [(t["net"], t["layer"], "seg", (tuple(t["a"]), tuple(t["b"])), t["w"] / 2, None) for t in self.dump["tracks"]]
+        items += [(v["net"], None, "pt", tuple(v["pos"]), v["d"] / 2, None) for v in self.dump["vias"]
+                  if v.get("kind", "through") == "through"]
+        items += [(p["net"] or f"__nc_{p['ref']}_{p['num']}", l, "poly", poly["outline"], 0.0, None)
+                  for p in self.dump["pads"] for l, pl in p["shape"].items() for poly in pl]
+        for c in self.dump.get("copper", []):                       # copper drawings and text
+            n_ = c.get("net") or "__copper"
+            if c["kind"] == "seg":
+                ax, ay, bx, by, h_ = c["geom"]
+                items.append((n_, c["layer"], "seg", ((ax, ay), (bx, by)), h_, None))
+            elif c["kind"] == "poly":
+                items.append((n_, c["layer"], "poly", list(c["geom"]), 0.0, None))
+            elif c["kind"] == "circle":
+                cx, cy, r_ = c["geom"]
+                items.append((n_, c["layer"], "pt", (cx, cy), r_, None))
+        grid = collections.defaultdict(list)
+
+        def box(it):
+            g, h = it[3], it[4] + 0.5
+            pts = g if it[2] in ("seg", "poly") else [g]
+            xs, ys = [q[0] for q in pts], [q[1] for q in pts]
+            return (int((min(xs) - h) // CELL), int((min(ys) - h) // CELL), int((max(xs) + h) // CELL), int((max(ys) + h) // CELL))
+        for k, it in enumerate(items):
+            x0, y0, x1, y1 = box(it)
+            for gx in range(x0, x1 + 1):
+                for gy in range(y0, y1 + 1):
+                    grid[(gx, gy)].append(k)
+
+        def gap(a, b):
+            ka, kb = a[2], b[2]
+            if ka == "poly":
+                a, b, ka, kb = b, a, kb, ka
+            if kb == "poly":
+                pl = b[3]
+                if ka == "pt":
+                    if geom.inside(a[3], pl):
+                        return -1.0
+                    return min(geom.seg_point_dist(a[3], pl[i], pl[(i + 1) % len(pl)]) for i in range(len(pl))) - a[4]
+                if geom.inside(a[3][0], pl) or geom.inside(a[3][1], pl):
+                    return -1.0
+                return min(geom.seg_seg_dist(a[3][0], a[3][1], pl[i], pl[(i + 1) % len(pl)]) for i in range(len(pl))) - a[4]
+            if ka == "pt" and kb == "pt":
+                return geom.dist(a[3], b[3]) - a[4] - b[4]
+            if ka == "pt" or kb == "pt":
+                p_, s_ = (a, b) if ka == "pt" else (b, a)
+                return geom.seg_point_dist(p_[3], s_[3][0], s_[3][1]) - p_[4] - s_[4]
+            return geom.seg_seg_dist(a[3][0], a[3][1], b[3][0], b[3][1]) - a[4] - b[4]
+        out, why = set(), {}
+        # first the route's copper against pads and the copper already there (the route is the one at fault), then the
+        # routes left against one another (the later of the two goes)
+        for against_routes in (False, True):
+            for k in range(mine):
+                a = items[k]
+                if a[0] in out:
+                    continue
+                x0, y0, x1, y1 = box(a)
+                seen = set()
+                for gx in range(x0, x1 + 1):
+                    for gy in range(y0, y1 + 1):
+                        for j in grid.get((gx, gy), ()):
+                            if j == k or j in seen:
+                                continue
+                            seen.add(j)
+                            b = items[j]
+                            if (b[5] is not None) != against_routes or b[0] == a[0] or (a[1] and b[1] and a[1] != b[1]) \
+                                    or b[0] in out:
+                                continue
+                            ends = [a[3]] if a[2] == "pt" else list(a[3])
+                            need = share * min(cl_of(a[0]), cl_of(b[0]),
+                                               self.neck_cl if any(in_neck(q) for q in ends) else 9.0)
+                            if gap(a, b) < need:
+                                loser = a[0] if b[5] is None or b[5] < a[5] else b[0]
+                                other = b[0] if loser == a[0] else a[0]
+                                at = a[3] if a[2] == "pt" else a[3][0]
+                                out.add(loser)
+                                name = ("copper text or a copper drawing" if other == "__copper" else
+                                        "pad " + " ".join(other[5:].rsplit("_", 1)) if other.startswith("__nc_") else
+                                        other.rsplit("/", 1)[-1])
+                                why.setdefault(loser, f"({at[0]:.1f}, {at[1]:.1f}) (taken out: too close to {name})")
+                                if loser == a[0]:
+                                    break
+                        if a[0] in out:
+                            break
+                    if a[0] in out:
+                        break
+        if out:
+            Rt.routes = [r for r in Rt.routes if r.get("fixed") or r["net"] not in out]
+            for n in sorted(out):
+                failed[n] = why[n]
+                self._emit("ripped", n, by="the final check")
+            self.log(f"  {len(out)} net{'s' if len(out) > 1 else ''} taken out by the final check (too close to another net): "
+                     + ", ".join(n.rsplit('/', 1)[-1] for n in sorted(out)))
+        self.audited = sorted(out)
+        return out
 
     def _result(self, t0, failed, total):
         Rt, n_esc, n_stitch = self.Rt, self.n_esc, self.n_stitch
@@ -1210,6 +1398,13 @@ class GridRoute:
                    "coupled_pairs": self._coupled_pairs(),
                    "straightened": getattr(self, "straightened", 0), "left_as_routed": getattr(self, "refine_left", 0),
                    "tidied": getattr(self, "tidied", 0)}
+        if Rt.halted:                                   # out of time, or stopped: the nets it never finished say so
+            summary["halted"] = Rt.halted
+            summary["limit_min"] = round(getattr(self, "limit_s", 0) / 60, 1)
+            why = "the time limit came first" if Rt.halted == "time" else "the route was stopped"
+            for n in failed:
+                if n in Rt.halted_nets:
+                    failed[n] = f"{str(failed[n]).split(' (')[0]} ({why})"
         if getattr(self, "contested", None):            # a negotiation's bottlenecks (dense boards)
             summary["contested"] = self.contested
         P = getattr(self, "route_plan", None)
@@ -1678,22 +1873,27 @@ class GridRoute:
 
 
 def route(project=None, nets=None, engine="grid", clear=False, apply=True, on_progress=None, live="auto", log=print, v2=None,
-          sketch=None, tune_after=True, budget_s=None):
+          sketch=None, tune_after=True, budget_s=None, minutes=None, stop=None):
     """Route and (by default) write the copper to the board. Returns {'summary', 'apply'}. v2: pairs routed
     together (the enclosed half first, the other beside it) and a second look at nets with vias or
     detours; the default follows tracewright.json route.v2 (on unless set false). sketch: [{"p": [[x, y], ...],
-    "layer"?}], the user's line of where the nets should run (a review flag's route sketch)."""
+    "layer"?}], the user's line of where the nets should run (a review flag's route sketch). minutes: the time limit
+    (else route.minutes, else by the board's size): the route ends by then with what it has, the nets left open named
+    and what would help in summary["advice"]. stop: a threading.Event; once set, the route ends and writes nothing."""
     project = project or env.project()
     if engine == "freerouting":
         from . import freerouting
-        return freerouting.route(project, on_progress=on_progress, log=log)
+        return freerouting.route(project, on_progress=on_progress, log=log,
+                                 **({"timeout": int(float(minutes) * 60)} if minutes else {}))
     if v2 is None:
         v2 = ((getattr(project, "cfg", None) or {}).get("route") or {}).get("v2", True)
     g = GridRoute(project, nets=nets, clear=clear, on_progress=on_progress, log=log, v2=v2, sketch=sketch).setup()
-    g.budget_s = budget_s
+    g.budget_s, g.minutes, g.stop = budget_s, minutes, stop
     summary, segs, vias = g.run()
     fallback = ((getattr(project, "cfg", None) or {}).get("route") or {}).get("fallback", True)
-    if summary.get("failed") and fallback and not sketch and nets is None:
+    left = g.deadline - time.time()
+    if summary.get("failed") and fallback and not sketch and nets is None and not summary.get("halted") \
+            and left >= max(60.0, 0.25 * g.limit_s):
         # nets left open: the same board routed the other way (with the plan, or without it) from the same start, and
         # the better kept -- one way stalls where the other does not
         planned = g._use_plan(g.jobs())
@@ -1701,7 +1901,8 @@ def route(project=None, nets=None, engine="grid", clear=False, apply=True, on_pr
         alt = GridRoute(project, nets=nets, clear=clear, on_progress=lambda ev: None, log=log, v2=v2, sketch=sketch)
         alt.plan_override = not planned
         alt.setup()
-        alt.budget_s = budget_s
+        alt.deadline, alt.limit_s, alt.stop = g.deadline, g.limit_s, stop      # the time left, not a limit of its own
+        alt.budget_s = SOFT_SHARE * left
         try:
             s2, segs2, vias2 = alt.run()
         except Exception as e:                           # the other way failing leaves the first as it was
@@ -1714,8 +1915,12 @@ def route(project=None, nets=None, engine="grid", clear=False, apply=True, on_pr
             for r in g.Rt.routes:                        # the live view shows the copper kept
                 if not r.get("fixed"):
                     g._emit("routed", r["net"], r)
+    summary["advice"] = advice(project, g, summary)
     out = {"summary": summary}
     _report(project, g, summary)
+    if summary.get("halted") == "stopped":            # stopped by the user: nothing written
+        log("  stopped: nothing written to the board")
+        return out
     if apply and (segs or vias or clear):
         from ..pcb import client, rules
         if g.necks:
@@ -1766,6 +1971,55 @@ def route(project=None, nets=None, engine="grid", clear=False, apply=True, on_pr
             if left:
                 out["summary"]["islands"] = left
     return out
+
+
+def advice(project, g, summary):
+    """What would get the nets left open routed, from how this route ended: [line, ...] (none when all routed)."""
+    import re
+    failed = summary.get("failed") or {}
+    if not failed:
+        return []
+    short = lambda n: n.rsplit("/", 1)[-1]
+    out = []
+    if summary.get("halted") == "time":
+        out.append(f"It stopped at its time limit ({summary.get('limit_min', 0):g} min) with {len(failed)} "
+                   f"net{'s' if len(failed) > 1 else ''} open: give it longer (Board > Routing > Time limit, or minutes "
+                   "when routing), or route the open nets on their own.")
+    walled = [(n, w) for n, w in failed.items() if "no path even on the fixed copper" in str(w)]
+    for n, w in walled[:4]:
+        m = re.match(r"\(([-\d.]+), ([-\d.]+)\)", str(w))
+        at = f" at ({float(m.group(1)):.1f}, {float(m.group(2)):.1f}) mm" if m else ""
+        out.append(f"{short(n)} has no way out{at} even with every other route gone: a keepout, a copper drawing or "
+                   "a part's pads close it in. Move the part or change the rule there.")
+    plan = summary.get("plan") or {}
+    spots = [h for h in plan.get("hotspots") or [] if h.get("parts")] if plan.get("over_room") else []
+    seen = []
+    for h in spots:
+        if len(seen) == 3 or any(set(h["parts"][:4]) <= set(x) for x in seen):
+            continue
+        seen.append(h["parts"][:4])
+        out.append(f"Too little room at ({h['at'][0]:.0f}, {h['at'][1]:.0f}) mm on {h['layer']}, by "
+                   f"{', '.join(h['parts'][:4])}: move them apart, or turn them so their pins face where the nets go.")
+    if not spots:
+        for c in (summary.get("contested") or [])[:3]:
+            out.append(f"{c['nets']} nets compete for the room at ({c['at'][0]:.0f}, {c['at'][1]:.0f}) mm on {c['layer']}: "
+                       "space the parts there further apart, or give the area another layer.")
+    nl = len(getattr(g.B, "layers", ()) or ())
+    if nl == 2 and len(failed) >= max(3, 0.05 * (summary.get("nets") or 0)):
+        out.append("Two layers are short of room here: four (ground and power inside) frees both outer layers for "
+                   "signals. The routability check estimates the room each layer count gives.")
+    if getattr(g, "ports", None) and not hdimod_on(project):
+        out.append("Under the ball grid, vias in the pads (HDI) would free room; it costs more at the fab, so only "
+                   "with the user's OK.")
+    return out
+
+
+def hdimod_on(project):
+    try:
+        from .. import hdi
+        return hdi.on(getattr(project, "cfg", None) or {})
+    except Exception:
+        return False
 
 
 def _report(project, g, summary):
