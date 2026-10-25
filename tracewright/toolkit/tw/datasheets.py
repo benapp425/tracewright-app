@@ -133,3 +133,45 @@ def fetch(project, url, mpn="", lcsc="", _depth=0):
         fh.write(data)
     os.replace(f + ".tmp", f)
     return os.path.relpath(f, project.root)
+
+
+# the sections a person reads before drawing a part's circuit and laying it out
+SECTIONS = {
+    "application": re.compile(r"typical\s+application|application\s+(circuit|schematic|diagram|information)|"
+                              r"reference\s+(design|schematic)|simplified\s+schematic", re.I),
+    "layout": re.compile(r"layout\s+(example|guidelines?|recommendations?|considerations?)|pcb\s+layout|board\s+layout", re.I),
+}
+
+
+def find_pages(path, kinds=("application", "layout"), limit=8):
+    """[{page (1-based), kind, line}] where a data sheet's typical application circuit and layout example are, from its
+    text (headings on a page's first lines first). The pages to read before drawing the part's circuit."""
+    import logging
+    from pypdf import PdfReader
+    logging.getLogger("pypdf").setLevel(logging.ERROR)    # font-encoding notes on stderr say nothing about the text
+    out = []
+    try:
+        r = PdfReader(path)
+    except Exception:
+        return out
+    for i, pg in enumerate(r.pages):
+        try:
+            text = pg.extract_text() or ""
+        except Exception:
+            continue
+        lines = [l.strip() for l in text.splitlines() if l.strip()]
+        for kind in kinds:
+            rx = SECTIONS[kind]
+            hit = next((l for l in lines if rx.search(l) and len(l) < 90 and not re.search(r"\.{4,}", l)
+                        and not re.search(r"\bBOM\b|curves|please refer|refer to|continued", l, re.I)), None)
+            if hit:
+                out.append({"page": i + 1, "kind": kind, "line": hit[:90]})
+    out.sort(key=lambda x: (x["kind"] != "application", x["page"]))
+    seen, res, per = set(), [], {}
+    for x in out:
+        if (x["kind"], x["page"]) in seen or per.get(x["kind"], 0) >= limit // 2:
+            continue
+        seen.add((x["kind"], x["page"]))
+        per[x["kind"]] = per.get(x["kind"], 0) + 1
+        res.append(x)
+    return res

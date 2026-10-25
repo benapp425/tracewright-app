@@ -208,6 +208,15 @@ def cmd_place(a):
     print(json.dumps(res, indent=1))
 
 
+def cmd_arrange(a):
+    """The placement solver (tw/place.py): main chips where their connections pull them, support parts at their pins,
+    nothing overlapping. Without --apply it prints the moves; with it they go onto the board."""
+    from tw import place
+    argv = (["--apply"] if a.apply else []) + (["--refs", ",".join(a.refs)] if a.refs else []) + \
+           (["--scramble"] if a.scramble else [])
+    return place.main(argv)
+
+
 def cmd_sync(a):
     from tw.pcb import client
     res = client.sync(env.project())
@@ -603,6 +612,11 @@ def main(argv=None):
     pc.add_argument("file")
     pl = sub.add_parser("place")
     pl.add_argument("file")
+    ar = sub.add_parser("arrange", help="the placement solver: chips where their connections pull them, decoupling and "
+                                        "pull-ups at their pins, nothing overlapping; --apply puts it on the board")
+    ar.add_argument("--apply", action="store_true")
+    ar.add_argument("--refs", nargs="*")
+    ar.add_argument("--scramble", action="store_true", help="start from nothing (every movable part at the centre)")
     sub.add_parser("sync")
     sub.add_parser("fill")
     sk = sub.add_parser("silk")

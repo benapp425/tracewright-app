@@ -27,7 +27,7 @@ function kindOf(name) {
 const fileUrl = (pid, path) => `/api/projects/${encodeURIComponent(pid)}/file?path=${encodeURIComponent(path)}&raw=1`;
 const stamp = () => new Date().toISOString().slice(0, 19).replace(/[-:]/g, "").replace("T", "-");
 
-export const ICON = { status: "info", design: "list", board: "circuit-board", show: "target", annotate: "map-pin", place: "move", route: "route", copper: "layers",
+export const ICON = { status: "info", design: "list", board: "circuit-board", show: "target", annotate: "map-pin", place: "move", arrange: "move", route: "route", copper: "layers",
   sync_board: "refresh-cw", silk: "pencil", run_checks: "list-checks", render: "image", parts: "microchip", stage: "list-todo", lessons: "book-open",
   snapshot: "bookmark", kicad: "plug", outputs: "package", review: "flag", agenda: "list-todo", stackup: "layers", fanout: "waypoints", region: "square-dashed", routing_plan: "route", board_sim: "activity", blocks: "package", make: "wrench", simulate: "activity",
   evidence: "badge-check", waive: "shield-check", library: "bookmark", nets: "waypoints", canvas: "layout-grid",
@@ -72,6 +72,7 @@ export function stepText(name, inp) {
     case "show": { const w = [...arr(inp.refs), ...arr(inp.nets)]; return [w.length ? `Pointed at ${w.slice(0, 6).join(", ")}${w.length > 6 ? ` +${w.length - 6}` : ""}` : "Pointed at a spot on the board", inp.note]; }
     case "annotate": return ["Pinned notes on the board"];
     case "place": { const m = arr(inp.moves); return [cut ? "Moved parts" : `Moved ${plural(m.length, "part")}`, m.map((x) => x.ref).slice(0, 10).join(", ")]; }
+    case "arrange": return [inp.propose ? "Suggested a placement from the solver" : "Placed parts with the solver", arr(inp.refs).slice(0, 10).join(", ")];
     case "route": return [inp.nets ? `Routed ${inp.nets.slice(0, 4).join(", ")}${inp.nets.length > 4 ? ` +${inp.nets.length - 4}` : ""}` : "Routed the unrouted nets", inp.engine === "freerouting" ? "Freerouting" : ""];
     case "copper": return [`Edited the copper${cut ? "" : ` (${[...new Set(arr(inp.ops).map((o) => o.op))].join(", ")})`}`];
     case "sync_board": return ["Updated the board from the schematic"];
@@ -132,7 +133,7 @@ export function modelLabel(id) {
 
 // Kinds of step, for the one-line summary of a finished burst of work.
 export const KIND = (n) => ({ Bash: "command", Read: "read", Grep: "search", Glob: "search", Write: "file edit", Edit: "file edit", MultiEdit: "file edit",
-  render: "view", run_checks: "check run", place: "board edit", route: "board edit", copper: "board edit", silk: "board edit", sync_board: "board edit",
+  render: "view", run_checks: "check run", place: "board edit", arrange: "board edit", route: "board edit", copper: "board edit", silk: "board edit", sync_board: "board edit",
   parts: "lookup", lessons: "lookup", WebSearch: "lookup", WebFetch: "lookup", board: "query", status: "query" })[n] || "step";
 
 export class Chat {

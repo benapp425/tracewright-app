@@ -459,6 +459,65 @@ def tool_list(rt, app):
         return _text(f"placed {len(ops)} parts ({res.get('via')})" + ("; " + "; ".join(sorted(set(notes))) if notes else
                                                                       "; no courtyard overlaps among them") + tail)
 
+    @reg("arrange", "The placement solver places the parts for you: the main chips where their connections pull them (inside "
+         "their floorplan blocks), each decoupling capacitor, pull-up or series part at the chip pin it serves (the "
+         "placement plan's near constraints first), nothing overlapping, then the moves, quarter turns and swaps of like "
+         "parts that shorten the connections; support parts in a row are lined up. Locked parts, connectors, holes and the "
+         "fixed stage stay where they are. Set the rules first (place with constraints: near, together, away, edge, side): "
+         "the solver keeps them. refs: only these parts; keep: refs to leave as they are; propose: true draws the result as "
+         "ghosts for the user to take (nothing moves); routable (default on boards of four or more layers): the result "
+         "is checked against the route plan, and parts where the channels overflow get more room and are placed again. "
+         "Returns the moves and the placement score before and after.",
+         {"type": "object", "properties": {"refs": {"type": "array", "items": {"type": "string"}},
+                                           "keep": {"type": "array", "items": {"type": "string"}},
+                                           "propose": {"type": "boolean"}, "routable": {"type": "boolean"}}})
+    async def arrange(args):
+        from tw import place as placemod, placeplan
+        tw_ = proj()
+
+        def scored():
+            import glob as _g
+            from tw.netlist import Netlist
+            b_ = Board.load(tw_.pcb)
+            f = sorted(_g.glob(os.path.join(tw_.build, "*.net")))
+            try:
+                nl = Netlist.load(f[0]) if f else None
+            except Exception:
+                nl = None
+            return placeplan.score(b_, nl, placeplan.load(tw_)).get("total")
+        before = await run(scored)
+        b_now = await run(rt.board)
+        routable = args.get("routable", b_now is not None and len(b_now.copper) >= 4)
+        r = await run(placemod.arrange_routable if routable else placemod.arrange, tw_, args.get("refs"), args.get("keep") or ())
+        moves = r["moves"]
+        if not moves:
+            return _text("The solver keeps the placement as it is: nothing it can reach is shorter.")
+        if args.get("propose"):
+            from . import boardedit
+            b0 = await run(rt.board)
+            try:
+                d = await run(boardedit.propose, p, b0, [{k: v for k, v in m.items() if k != "op"} for m in moves], None,
+                              f"The placement solver: {len(moves)} parts, connections {r['cost_before']:.0f} -> "
+                              f"{r['cost_after']:.0f} mm")
+            except ValueError as e:
+                return _text(str(e), error=True)
+            hub.emit("board.proposal", proposal=d)
+            return _text(f"suggested {len(moves)} moves for the user to take (connections {r['cost_before']:.0f} -> "
+                         f"{r['cost_after']:.0f} mm by the solver's measure)")
+        ops = [{k: v for k, v in m.items() if k != "why"} for m in moves]
+        res = await _apply(ops, f"placed {len(ops)} parts")
+        if not res.get("ok"):
+            return _text(f"placement failed: {_json(res.get('results', res))}", error=True)
+        await run(placeplan.set_why, tw_, {m["ref"]: m["why"] for m in moves}, None, "solver")
+        hub.emit("placement.changed")
+        after = await run(scored)
+        po = r.get("plan_over")
+        return _text(f"placed {len(moves)} parts ({r['parts']['main']} main, {r['parts']['support']} support, "
+                     f"{r['parts']['fixed']} left as they were); placement score {before} -> {after}"
+                     + (f"; the route plan finds {po:.0f} tracks more than the channels hold" if po else
+                        "; the route plan fits every channel" if po == 0 else "")
+                     + ". Look at the board and move what you would place otherwise (place); then route.")
+
     @reg("copper", "Board operations (see .claude/tracewright.md): ops [{op: track|tracks|via|vias|delete|zone|rule_area|"
          "outline|cutout|text|fill|lock|value|ref_text, ...}]. cutout: an internal cut-out or milled slot on the outline "
          "layer ({op: cutout, polygon: [[x, y], ...]} or {op: cutout, slot: {a: [x, y], b: [x, y], w: mm}}; drawn again "
@@ -855,6 +914,14 @@ def tool_list(rt, app):
                + (f"\nFinished by Freerouting (everything routed before held fixed); still open: "
                   + (", ".join(n.rsplit('/', 1)[-1] for n in s["still_open"]) or "none") if s.get("finished_by") else "")
                + (f"\nTuned: {', '.join(n.rsplit('/', 1)[-1] for n in s['tuned'])}" if s.get("tuned") else "")
+               + (f"\nPlanned first: {s['plan']['nets']} nets on {s['plan']['tiles'][0]} x {s['plan']['tiles'][1]} tiles of "
+                  f"{s['plan']['tile_mm']} mm" + (f", {s['plan']['over_room']:.0f} tracks more than the channels hold, worst at "
+                  + "; ".join(f"({h['at'][0]:.0f}, {h['at'][1]:.0f}) on {h['layer']}" for h in s['plan']['hotspots'][:3])
+                  if s['plan'].get('over_room') else ", every channel within its room") if s.get("plan") else "")
+               + (f"\nBuses routed side by side: " + "; ".join(f"{b['together']} of {len(b['nets'])} "
+                  f"({', '.join(n.rsplit('/', 1)[-1] for n in b['nets'][:3])}...)" for b in s["buses"][:4]) if s.get("buses") else "")
+               + (f"\n{s['tidied']} nets redrawn with fewer corners" if s.get("tidied") else "")
+               + (f"\nNote: {s['outline']}" if s.get("outline") else "")
                + (f"\nStill contested when the negotiation ended (the board's bottlenecks: room, a layer, or another pin "
                   "there): " + "; ".join(f"{c['nets']} nets at ({c['at'][0]:.0f}, {c['at'][1]:.0f}) mm on {c['layer']}"
                                          for c in s["contested"][:6]) if failed and s.get("contested") else "")
@@ -952,8 +1019,9 @@ def tool_list(rt, app):
          "(query: an LCSC code; mpn: its part number) -- save its data sheet into the project, then read the pages you "
          "need | pins (mpn, query: its LCSC code if it has one, pins: {number: name} from the data sheet's pin table, "
          "source: the table and page) -- record the part's pinout as its data sheet gives it; the pinout check trusts "
-         "it over the parts library's.",
-         {"type": "object", "properties": {"action": {"type": "string", "enum": ["search", "detail", "datasheet", "pins"]},
+         "it over the parts library's | pages (mpn or query: the part) -- where its data sheet shows the typical "
+         "application circuit and the layout example: read those pages before drawing the part's circuit or placing it.",
+         {"type": "object", "properties": {"action": {"type": "string", "enum": ["search", "detail", "datasheet", "pins", "pages"]},
                                            "query": {"type": "string"}, "n": {"type": "integer"}, "mpn": {"type": "string"},
                                            "pins": {"type": "object"}, "source": {"type": "string"}}, "required": ["action"]})
     async def parts(args):
@@ -967,6 +1035,18 @@ def tool_list(rt, app):
                 return _text(str(e), error=True)
             hub.emit("datasheets")
             return _text(f"saved the pin table: {f}. sch.pinout compares the symbol with it from the next checks run.")
+        if args["action"] == "pages":
+            f = await run(datasheets.pdf_for, p.tw, args.get("mpn") or "", args.get("query") or "", "")
+            if not f:
+                return _text("no data sheet saved for that part: save it first (action datasheet)", error=True)
+            f = os.path.join(p.tw.root, f)
+            found = await run(datasheets.find_pages, f)
+            if not found:
+                return _text(f"{os.path.basename(f)}: no page is headed as a typical application or a layout example; look "
+                             "through its first pages and the application section")
+            return _text(f"{os.path.basename(f)}: " + "; ".join(f"page {x['page']} ({x['kind']}): {x['line']}" for x in found)
+                         + ". Read them (Read the PDF with those pages) and draw the circuit from the typical application, "
+                         "with this design's values worked out and the page cited in the part's design note.")
         if args["action"] == "datasheet":
             code = (args.get("query") or "").strip().upper()
             try:
