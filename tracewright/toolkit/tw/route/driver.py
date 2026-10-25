@@ -727,8 +727,10 @@ class GridRoute:
         total = len(jobs)
         planning = self._use_plan(jobs)
         done = 0
-        if not planning:                                # a plan takes the breakout's nets with the rest
-            done, queue = self._on_their_layers(queue, by_net, pairs, total)
+        rcfg = ((getattr(self.p, "cfg", None) or {}).get("route") or {})
+        self.escapes_first = not planning or rcfg.get("escapes_first", True)
+        if self.escapes_first:                          # the breakout's nets along their escapes' layers first; a plan
+            done, queue = self._on_their_layers(queue, by_net, pairs, total)       # then takes the rest round them
         if planning:                                    # the route planned first, each net drawn in its corridor
             done = self._planned(queue, by_net, pairs, rips, failed, done, total, max_rips)
         elif self.ports and self.v2 and not self.sketch:   # a dense board: pairs and guided nets first, the rest negotiated
@@ -808,8 +810,10 @@ class GridRoute:
         bus_nets = [n for n in getattr(self, "bus_nets", ()) if n in P.paths]
         rounds = int(((getattr(self.p, "cfg", None) or {}).get("route") or {}).get("rounds") or 60)
         done = self._pathfinder(planned, by_net, failed, done, total, rounds=rounds,
-                                within_of=lambda n: P.corridor(n, PLAN_GROW, True),
-                                include_routed=False, cost_of=lambda n: P.guide(n),
+                                within_of=lambda n: P.corridor(n, PLAN_GROW, True) if n in P.paths else None,
+                                # nets routed along their escapes take part too: kept, unless another needs their room
+                                include_routed=bool(getattr(self, "escapes_first", False) and self.ports),
+                                cost_of=lambda n: P.guide(n) if n in P.paths else None,
                                 replan=lambda conf: P.replan(conf, by_net), keep=bus_nets,
                                 wide_of=lambda n: P.corridor(n, PLAN_WIDE, True))
         self.log(f"  {len(planned) - len([n for n in planned if n in failed])} of {len(planned)} planned nets routed")

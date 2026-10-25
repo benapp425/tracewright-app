@@ -268,9 +268,10 @@ class Board:
         sub[free] = code
         sub[other] = -2
 
-    def _thresholds(self, cls, extra, bare):
-        """Per profile (in pidx order): the distance under which a track's centre, and a via's, may not be."""
-        key = (cls, round(extra, 6), bare)
+    def _thresholds(self, cls, extra, bare, poly=False):
+        """Per profile (in pidx order): the distance under which a track's centre, and a via's, may not be. poly: the
+        copper is a polygon standing for a round shape (a pad), a hair inside it: a via's hole keeps POLY_EPS more."""
+        key = (cls, round(extra, 6), bare, poly)
         th = self.__dict__.setdefault("_thr", {}).get(key)
         if th is None:
             hc = getattr(self, "hole_cl", 0.0)
@@ -280,7 +281,7 @@ class Board:
                 tt.append(cl + pr.hw - 1e-6)
                 v = cl + pr.vr
                 if hc and not bare:                       # a via's hole keeps the board's hole clearance from it too
-                    v = max(v, hc + pr.via_drill / 2 + extra + POLY_EPS)
+                    v = max(v, hc + pr.via_drill / 2 + extra + (POLY_EPS if poly else 0.0))
                 vv.append(v - 1e-6)
             th = (np.array(tt)[:, None, None], np.array(vv)[:, None, None])
             self._thr[key] = th
@@ -324,7 +325,7 @@ class Board:
             dist = np.maximum(_seg_dist(PX, PY, ax, ay, bx, by) - h, 0)
         else:
             dist = np.maximum(np.hypot(PX - cx, PY - cy) - r, 0)
-        tthr, vthr = self._thresholds(cls, extra, bare)
+        tthr, vthr = self._thresholds(cls, extra, bare, poly=kind == "poly")
         mt = None if via_only else dist[None] < tthr          # every profile at once
         mv = dist[None] < vthr
         vcode = -2 if block_all_vias else code
@@ -405,7 +406,7 @@ class Board:
             dr = drill if drill else d * 0.45
             ls_h = list(self.layers) if layers is None else [l for l in layers if l in self.layers]
             if ls_h:
-                self.stamp(net, cls, ls_h, "circle", (pos[0], pos[1], dr / 2), extra=hc + POLY_EPS, bare=True)
+                self.stamp(net, cls, ls_h, "circle", (pos[0], pos[1], dr / 2), extra=hc, bare=True)
         h2h = getattr(self, "h2h", 0.0)
         if h2h and layers is None:
             dr = drill if drill else d * 0.45
