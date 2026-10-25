@@ -3506,7 +3506,7 @@ def make_app():
         status = {"keep": "kept", "undo": "undone", "approve": "approved", "decline": "declined"}[action]
         if action == "approve" and it["kind"] == "limits":
             rt.p.reload()
-            rt.p.cfg["constraints"] = it.get("proposed") or {}
+            rt.p.cfg[it.get("field") or "constraints"] = it.get("proposed") or {}
             await asyncio.to_thread(rt.p.save)
         it = await asyncio.to_thread(st.set, it["id"], status)
         rt.hub.emit("approvals.changed", items=st.items())

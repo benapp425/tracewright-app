@@ -11,8 +11,10 @@ description: Route the board like a person - supplies first and wide, pairs coup
    layers: each BGA's escape (fine with a layer to spare; tight when it needs every signal layer), the crowded lines
    across the board, the demand against the free area. Tight or impossible: tell the user the fixes it gives (a
    signal layer more, a larger board, parts moved) before routing. `./tw escape` (board what=escape) has the detail.
-   A via that does not fit, or layers the user will not add: offer HDI (vias in pads, microvias; it costs more: the
-   user turns it on in Board > Routing).
+   A via that does not fit, or layers the user will not add: ask the user about HDI before anything depends on it
+   (vias in pads, microvias; say what it costs at the fab and why this part needs it). Through vias come first: a
+   0.8 mm BGA fans out with dog-bones on six or eight layers (NXP's own boards do), so HDI is for what those cannot
+   reach. Only the user turns it on (Board > Routing); a run that turns it on itself is held until they approve.
    On a breakout-style board (free GPIO brought out to connectors), `pins` proposes the pin plan: each free GPIO on
    the connector pin that lies the way it leaves the chip, so they run side by side instead of crossing. Show the
    user the moves and the crossings before and after; apply only with their OK (it changes the schematic and the

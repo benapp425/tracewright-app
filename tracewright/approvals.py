@@ -8,7 +8,7 @@ Gone ahead, confirm later (in the design already; Keep, or Undo: Claude puts it 
               value, footprint or part number they set on the schematic
   rules       design rules made looser than before the run (a clearance, a track width, a via)
 Asked, kept as agreed meanwhile (put back at the end of the run; Approve applies it):
-  limits      the agreed limits (board size, layers, height ...) changed
+  limits      the agreed limits (board size, layers, height ...) changed, or HDI turned on (it costs more)
 After sign-off, every change (signed).
 
 Each kind can be turned off in Settings (approve_parts, approve_floorplan ...). .tracewright/approvals.json:
@@ -283,6 +283,15 @@ def review_run(project, base, head, summary=None, on=None, handmade=None):
             names = {k: (cons.OPTIONS.get(k) or (k,))[0].lower() for k in changed}
             items.append({"kind": "limits", "title": "Change the agreed limits: " + "; ".join(f"{names[k]} {show(la.get(k))} -> {show(lb.get(k))}" for k in changed),
                           "agreed": la, "proposed": lb, "detail": "Kept as agreed until you approve."})
+    # HDI (vias in pads, microvias, blind vias) turned on by Claude: it costs more at the fab, so it is asked, not done
+    from tw import hdi as hdimod
+    if on.get("limits") and not hdimod.on(cfg_a) and hdimod.on(cfg_b):
+        h = hdimod.get(cfg_b)
+        what = ", ".join(t for k, t in (("via_in_pad", "vias in pads"), ("microvias", "laser microvias"), ("blind", "blind vias"))
+                         if h.get(k)) or "HDI"
+        items.append({"kind": "limits", "field": "hdi", "title": f"Turn on HDI ({what})",
+                      "agreed": cfg_a.get("hdi") or {"on": False}, "proposed": cfg_b.get("hdi") or {"on": True},
+                      "detail": "HDI costs more at the fab (filled vias in pads, laser drilling). Kept off until you approve."})
     # signed off before the run: everything it changed
     if on.get("signed") and cfg_a.get("signoff") and not any(i["kind"] != "limits" for i in items):
         what = []
@@ -307,7 +316,7 @@ def hold(project, items):
     for it in items:
         if it["kind"] == "limits" and it.get("agreed") is not None:
             project.reload()
-            project.cfg["constraints"] = it["agreed"]
+            project.cfg[it.get("field") or "constraints"] = it["agreed"]
             project.save()
 
 

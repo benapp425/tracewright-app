@@ -3579,6 +3579,26 @@ def schematic_edits_in_the_app_with_undo():
     asyncio.run(go())
 
 
+@test()
+def hdi_turned_on_by_claude_waits_for_the_users_ok():
+    """HDI costs more at the fab: a run in which Claude turns it on is listed to ask, and held off until the user
+    approves (the project goes back to HDI off; approving would put the run's settings on)."""
+    from tracewright import approvals, history
+    from tracewright.projects import ProjectStore
+    st = ProjectStore()
+    p = st.get(st.import_copy(FIXTURE, "HDI ask").id)
+    history.init(p.root)
+    a = history.snapshot(p.root, "before the run", allow_empty=True)
+    p.cfg["hdi"] = {"on": True, "via_in_pad": True, "microvias": False}
+    p.save()
+    b = history.snapshot(p.root, "Claude's run")
+    items = approvals.review_run(p, a, b, on=dict(approvals.DEFAULTS))
+    hd = [x for x in items if x.get("field") == "hdi"]
+    assert hd and "vias in pads" in hd[0]["title"] and "costs more" in hd[0]["detail"] and hd[0]["proposed"]["on"], items
+    approvals.hold(p, hd)
+    assert not env.Project(p.root).cfg.get("hdi", {}).get("on"), env.Project(p.root).cfg.get("hdi")
+
+
 @test(needs=("kicad",))
 def simulation_and_regulator_heat_as_evidence():
     """Simulation with KiCad's own ngspice, each run in a process of its own: an operating point (a divider), a
