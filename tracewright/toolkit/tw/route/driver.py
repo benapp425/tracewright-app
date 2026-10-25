@@ -1756,7 +1756,8 @@ def _report(project, g, summary):
     os.makedirs(project.build, exist_ok=True)
     with open(os.path.join(project.build, "route-report.json"), "w") as f:
         json.dump({"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "preset": g.preset, "summary": {k: v for k, v in summary.items()
-                   if k in ("nets", "routed", "vias", "length_mm", "seconds")}, "nets": nets}, f, indent=1, default=str)
+                   if k in ("nets", "routed", "vias", "length_mm", "seconds", "plan", "buses", "tidied")}, "nets": nets},
+                  f, indent=1, default=str)
 
 
 def islands_left(project, nets):

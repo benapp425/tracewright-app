@@ -1097,6 +1097,13 @@ export class BoardView {
       h("button.tbtn", { "data-tip": "Read again", onclick: () => { this.routing = null; this.loadRouting(true); } }, icon("refresh-cw", 12))));
     if (cur) box.appendChild(h("div.rt-why", cur.why));
     this.densePanel(box, R.escape);
+    if ((R.crowded || []).length) {                    // where the last route's plan asked more of a channel than it holds
+      box.appendChild(h("div.dn-rb", { "data-verdict": "tight" },
+        h("div.rt-line", icon("triangle-alert", 12), h("b.grow", "Where the last route ran short of room")),
+        h("div.dn-lines", R.crowded.map((c) => h("div", { style: "cursor:pointer", onclick: () => this.flyTo([c.at[0] - 3, c.at[1] - 3, c.at[0] + 3, c.at[1] + 3], 400, 0.6) },
+          `(${c.at[0].toFixed(0)}, ${c.at[1].toFixed(0)}) mm on ${c.layer.replace(".Cu", "")}` + (c.parts.length ? `, by ${c.parts.slice(0, 4).join(", ")}` : "")))),
+        h("div.dn-lines.dn-fix", h("div", "Room there (a part moved, or a layer more) lets the rest of the nets through."))));
+    }
     this.pairsPanel(box, R.pairs || []);
     this.candidatesPanel(box);
     const GROUPS = [["hand", "By hand", "pencil", "The router leaves these for you; each keeps the rules under it"],

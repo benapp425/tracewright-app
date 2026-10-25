@@ -1650,7 +1650,10 @@ def make_app():
                              **({"routed_on": r["layers"]} if r.get("layers") else {})})
             order = {"hand": 0, "guided": 1, "auto": 2}
             rows.sort(key=lambda x: (order[x["mode"]], x["net"]))
+            pl = (rep.get("summary") or {}).get("plan") or {}
             return {"nets": rows, "preset": routeplan.preset(rt.p.tw), "report_at": rep.get("at"),
+                    "crowded": [{"at": h["at"], "layer": h["layer"], "over": h["over"], "parts": h.get("parts") or []}
+                                for h in (pl.get("hotspots") or [])[:6]] if pl.get("over_room") else [],
                     "presets": [{"id": k, "label": v["label"], "why": v["why"]} for k, v in routeplan.PRESETS.items()]}
         return jresp(await asyncio.to_thread(work))
 
