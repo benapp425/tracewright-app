@@ -1566,6 +1566,29 @@ async def routing_panel_room_and_pairs(t):
 
 
 @test
+async def routing_panel_ways_to_route(t):
+    """Board > Routing > Ways to route: copies of the board routed several ways, each row with its open nets, vias,
+    length and a picture of its copper, the best marked; Use this takes one (one undo step)."""
+    try:
+        await t.open_project("board")
+        await t.page.wait(f"!!({BV} && {BV}.ws)", 30)
+        await t.page.js(f"localStorage.setItem('tw.layers.collapsed', '0'); {BV}.setPanel('routing'); 1")
+        await t.page.wait("[...document.querySelectorAll('.pl-h')].some((x) => x.textContent.includes('Ways to route'))", 30)
+        await t.page.js("[...document.querySelectorAll('.pl-h')].find((x) => x.textContent.includes('Ways to route'))"
+                        ".querySelector('button').click(); 1")
+        await t.page.wait("document.querySelectorAll('.cand').length >= 2 && !document.querySelector('.pl-h button[disabled]')", 400)
+        rows = await t.page.js("[...document.querySelectorAll('.cand')].map((c) => c.innerText)")
+        check(any("Planned" in r for r in rows) and any("vias" in r for r in rows), rows)
+        check(await t.page.js("!!document.querySelector('.cand.best')"), "no best way marked")
+        check(await t.page.js("[...document.querySelectorAll('.cand-pic')].every((i) => i.complete && i.naturalWidth > 0)"), "pictures")
+        await t.shot("routing-ways")
+        await t.page.js("document.querySelector('.cand.best button').click(); 1")
+        await t.page.wait("[...document.querySelectorAll('.toast')].some((x) => x.textContent.includes('routing (Undo puts it back)'))", 30)
+    finally:
+        await t.page.js(f"{BV} && {BV}.setPanel('layers'); 1")
+
+
+@test
 async def routing_panel_modes_and_reasons(t):
     """The board's Routing tab: the router preset, the nets grouped by who routes them, each with its reason and rules;
     a net set to hand routing moves to that group with "set by you", and goes back with "As the rule says"."""

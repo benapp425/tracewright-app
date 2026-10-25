@@ -36,6 +36,15 @@ connectors at the edge, constraints kept, hot parts apart): read it after each s
 6. Crystals right at their pins; sensitive analog away from switch nodes; RF parts per their keep-outs.
 7. Everything else by signal flow; refs readable, polarity marks visible.
 
+The placement solver (`arrange`) does steps 4 to 7 for you once the connectors, holes and stack-up are in place:
+the main chips where their connections pull them (inside their floorplan blocks), each decoupling capacitor, pull-up
+and series part at the pin it serves, nothing overlapping, then the moves, turns and swaps that shorten the
+connections. Give it the rules first -- `place` constraints (near a pin, together, away, at an edge, on a side) for
+what matters to this design: the hot loop's parts together, a crystal near its pins, an antenna module at its edge --
+it keeps them. Then look at what it did (`render`, `board` what=placement) and move by hand (`place`) what you
+would place differently; say why. `arrange` with propose shows its result as ghosts when the user wants to choose.
+Use it instead of working out coordinates part by part: it is better at geometry than reasoning about it.
+
 Work a functional group at a time with `place` (it animates live in KiCad and in the app), say what the group
 is and why it sits there, and `show` / `annotate` when you want the user's opinion. After each group run
 `run_checks` with `pcb.placement`, `placement.escape` (every pad has room for a track to leave it),

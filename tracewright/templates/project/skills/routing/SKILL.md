@@ -37,15 +37,21 @@ description: Route the board like a person - supplies first and wide, pairs coup
    name them in `route` nets if the user agrees. Critical copper by hand too: the hot loop, pairs at connectors. The
    layer plan (`routing_plan` action layers): pairs and fast lines on the layers beside a ground plane (the plan
    suggests them); the router keeps a planned net to its layers.
-5. Supplies with `route --nets ...` (wide classes route first), then pairs, then the rest short-first. The grid
+5. On a board with four or more routing layers, a breakout or more than 60 nets, `route` plans before it draws: every
+   net gets a channel and layers on a grid of about a millimetre so that no channel is asked to hold more tracks than
+   fit, then each net is drawn inside its channel, nets that collide sharing a price until they move apart. Its reply
+   says where the plan asked more of a channel than it holds: that is where the board needs room. Signals running
+   between the same two parts go as a bus, side by side at the track pitch; a last pass redraws each net with fewer
+   corners. tracewright.json route.plan (true, false, "auto"), route.buses and route.tidy turn these off.
+6. Supplies with `route --nets ...` (wide classes route first), then pairs, then the rest short-first. The grid
    router streams every net live; watch for nets it reports failed and give them room or route them by hand. Its
    reply names the nets left for hand routing; build/route-report.json has each net's length, vias and notes (a via
    on a line meant to have none).
-6. Freerouting (`route` with engine freerouting) for a dense remainder -- then review its result: it ignores
-   style (angles, via count).
-7. Pairs and length groups are tuned after the route (meanders to within their budget; `./tw tune` again after
+7. Freerouting (`route` with engine freerouting) for a dense remainder -- then review its result: it ignores
+   style (angles, via count), and on a crowded BGA board it can stop with nothing routed.
+8. Pairs and length groups are tuned after the route (meanders to within their budget; `./tw tune` again after
    hand edits). `fill`, then `run_checks`: `drc`, `route.style`, `route.quality` (detours, needless vias, dangling copper),
    `power.width` and `power.drop` (declare `checks.power_paths`), `power.pours` (islands, stitching), `hs.pairs`,
    `si.layer_change` (a ground via beside every fast signal via), `si.stubs`, `si.length_groups`, `si.noise`,
    `hdi.vias` and `hdi.fanout` on dense boards.
-8. `render` the board and look at it the way a reviewer would.
+9. `render` the board and look at it the way a reviewer would.

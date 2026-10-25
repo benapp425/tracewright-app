@@ -4,6 +4,12 @@ description: Draw or change the schematic - generate it with tw.sch for new desi
 ---
 # Schematic capture
 
+**Start each chip from its data sheet's typical application.** Save its data sheet (`parts` action datasheet), ask
+where the typical application circuit and the layout example are (`parts` action pages), read those pages, and draw
+the chip's circuit from them: the same parts in the same places, with this design's values worked out (output
+divider, inductor, input and output capacitance, soft-start) and the page cited in the part's `why=`. Depart from it
+only for a reason, and say the reason there. The layout example is what `place` and `arrange` keep to later.
+
 **New design** -- write `design/schematic.py` and let `tw.sch.auto` lay the sheets out (worked example:
 `tools/tw/examples/auto_demo.py`). Say what connects, grouped by function; place no coordinates:
 - `p = Page(d, sheet, base=100, catalog=CAT)`; `g = p.group("3.3 V REGULATOR")` (one titled block per function);
@@ -26,6 +32,10 @@ description: Draw or change the schematic - generate it with tw.sch for new desi
 - Draw support parts at the pin they serve: `g.pull(u, "EN", "R10k", "+3V3", net="EN", cap="C1u")` for an RC on an
   enable, `decouple` for supply pins, `series` for line parts. Give every connector pin's net its signal's name, and
   every sheet its title.
+- `p.layout()` per page lays the blocks out by signal flow -- a block with an input connector (power, USB, battery,
+  debug) on the left, a block with an output connector on the right, the rest in between by what they share -- in
+  columns when that takes no more room than rows (conventions `layout`: "rows" turns it off). finish() scores how each
+  sheet reads (`readability`: crossings, corners, crowded labels, page fill, flow): fix what a sheet loses points for.
 - `p.layout()` per page, then `d.write(hw)` and `tw.sch.finish(project)`: it reports `connections` ("as asked", or
   what KiCad's netlist does differently -- fix those before anything else), `crowded` (patterns drawn aside
   because there was no room at the pin: give the group more room or split it) and `plot` (the sheets as KiCad

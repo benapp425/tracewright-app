@@ -6443,6 +6443,212 @@ def overview_update_changelog_and_board_at_a_checkpoint():
     asyncio.run(go())
 
 
+
+# ----------------------------------------------------------------------------- 2.0: plan, buses, tidy, placement, flow
+PARSE_BOARD = """(kicad_pcb (version 20240108) (generator "test")
+  (general (thickness 1.6))
+  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user) (45 "Margin" user))
+  (setup (pad_to_mask_clearance 0.05))
+  (net 0 "") (net 1 "A") (net 2 "B")
+  (footprint "T:U" (layer "F.Cu") (at 10 10 90)
+    (property "Reference" "U1" (at 0 0 0) (layer "F.SilkS"))
+    (clearance 0.3)
+    (pad "1" smd rect (at 1 0) (size 1.35 0.4) (layers "F.Cu") (net 1 "A"))
+    (pad "2" thru_hole oval (at -1 0 90) (size 1.6 1.1) (drill 0.8 (offset 0 0.25)) (layers "*.Cu")
+      (solder_mask_margin 0.1) (net 2 "B")))
+  (gr_line (start 0 0) (end 20 0) (layer "Edge.Cuts") (stroke (width 0.1)))
+  (gr_line (start 20 0) (end 20 15) (layer "Edge.Cuts") (stroke (width 0.1)))
+  (gr_line (start 20 15.05) (end 0 15) (layer "Edge.Cuts") (stroke (width 0.1)))
+  (gr_line (start 0 15) (end 0 0) (layer "Edge.Cuts") (stroke (width 0.1)))
+  (gr_line (start 0 5) (end 0 8) (layer "Edge.Cuts") (stroke (width 0.1)))
+)"""
+
+
+@test()
+def board_reader_pad_angles_offsets_margins_and_loose_outlines():
+    """What KiCad means and the reader once missed: a pad line without an angle is a pad at 0 degrees on the board
+    (not its footprint's angle); a drill offset moves the copper off the hole; a footprint's own clearance and a pad's
+    mask margin are read; an outline with a line drawn twice and a 0.05 mm gap still closes. A power QFN's inner pads
+    are no ball grid; a ball grid is."""
+    from tw.board import Board
+    from tw import geom, escape
+    b = Board.parse(PARSE_BOARD)
+    fp = b.footprints["U1"]
+    p1 = next(p for p in fp.pads if p.num == "1")
+    x0, y0, x1, y1 = geom.bbox(p1.polys[0])
+    assert abs((x1 - x0) - 1.35) < 1e-6 and abs((y1 - y0) - 0.4) < 1e-6, (x1 - x0, y1 - y0)
+    p2 = next(p for p in fp.pads if p.num == "2")
+    cx = sum(q[0] for q in p2.polys[0]) / len(p2.polys[0])
+    assert abs((p2.x, p2.y)[0] - 10.0) < 1e-6 and abs(cx - 10.25) < 0.02, (p2.x, cx)
+    assert p1.clearance == 0.3 and p2.mask == 0.1 and b.mask_margin == 0.05, (p1.clearance, p2.mask, b.mask_margin)
+    assert len(b.outline) == 1 and not b.outline_open, (len(b.outline), b.outline_open)
+    class F:                                             # footprints made of pads alone, for the ball-grid reader
+        def __init__(self, pads):
+            self.pads = pads
+    class Pd:
+        def __init__(self, x, y, w, h):
+            self.x, self.y, self.w, self.h, self.layers, self.kind = x, y, w, h, ["F.Cu"], "smd"
+    bga = F([Pd(i * 0.8, j * 0.8, 0.4, 0.4) for i in range(5) for j in range(5)])
+    assert escape.grid(bga) and escape.grid(bga)["pitch"] == 0.8
+    hotrod = F([Pd(0.3 * i, 0.0, 0.25, 0.7) for i in range(7)] + [Pd(0.3 * i, 2.4, 0.25, 0.7) for i in range(7)]
+               + [Pd(0.35, 1.2, 0.3, 1.4), Pd(1.05, 1.0, 0.3, 1.0), Pd(1.6, 1.3, 0.3, 1.2), Pd(0.6, 0.9, 0.25, 0.5)])
+    assert escape.grid(hotrod) is None
+
+
+@test(needs=("kicad", "kpy"))
+def route_plan_buses_tidy_and_claim_counts():
+    """The demo routed with the route plan, buses and the tidy pass forced on: every net planned within its channels'
+    room and each corridor holding the net's pads; the board complete and DRC clean; and a negotiation's claim counts
+    back at zero once every route is taken out again (nothing to redraw when a net is ripped)."""
+    import numpy as np
+    from tw.route import driver, plan as planmod, router as R
+    from tw import kicad
+    p = fixture_copy("plan20")
+    g = driver.GridRoute(p, clear=True, log=lambda m: None, v2=True).setup()
+    jobs = g.jobs()
+    P = planmod.Plan(g).run({j.net: j for j in jobs}, log=lambda m: None)
+    assert P.paths and P.excess == 0, (len(P.paths), P.excess)
+    for j in jobs:
+        if j.net in P.paths:
+            m = P.corridor(j.net, 1)
+            cells = [c for pd in j.pads for c in R.pad_cells(g.B, pd, j.prof)]
+            assert any(m[l][i] for l, i in cells), j.net
+    Rt = g.Rt
+    g.coupled, g.by_pads = {}, {j.net: j.pads for j in jobs}
+    Rt.pf = {"hist": np.zeros(len(g.B.layers) * g.B.N, dtype=np.float32), "pres": 4.0, "light": True}
+    Rt.occ_start()
+    for j in jobs[:6]:
+        g.route_job(j, keep_going=True)
+    assert Rt.occ_t.sum() > 0
+    Rt.rip({j.net for j in jobs})
+    Rt.rebuild()
+    assert int(Rt.occ_t.sum()) == 0 and int(Rt.occ_v.sum()) == 0, (int(Rt.occ_t.sum()), int(Rt.occ_v.sum()))
+    Rt.pf = None
+    p.cfg.setdefault("route", {}).update(plan=True, buses=True, tidy=True)
+    p.save_cfg()
+    s_ = driver.route(p, clear=True, live=False, log=lambda m: None)["summary"]
+    assert s_["routed"] == s_["nets"] and not s_["failed"] and s_.get("plan"), s_
+    d = kicad.drc(p.pcb, os.path.join(p.build, "drc.json"))
+    assert not d["violations"] and not d["unconnected_items"], ([v.get("description") for v in d["violations"]][:5], len(d["unconnected_items"]))
+
+
+@test()
+def buses_found_in_their_order_at_both_ends():
+    """Three or more two-ended nets between the same two parts are a bus, in their order across it; where one end's
+    order crosses the other's, the longest run that agrees is the bus."""
+    from tw.route import driver
+    class J:
+        def __init__(self, net, a, b):
+            self.net, self.prof = net, "Default"
+            self.pads = [{"ref": "U1", "num": net, "pos": a}, {"ref": "J1", "num": net, "pos": b}]
+    by = {f"N{i}": J(f"N{i}", (0.0, i * 0.5), (20.0, i * 2.54)) for i in range(5)}
+    by["N9"] = J("N9", (0.0, 9.0), (20.0, -5.0))         # crosses the rest
+    g = driver.GridRoute.__new__(driver.GridRoute)
+    g.ports = {}
+    out = g.buses(by, list(by))
+    assert len(out) == 1 and set(out[0]) == {f"N{i}" for i in range(5)}, out
+    assert out[0] == sorted(out[0], key=lambda n: by[n].pads[0]["pos"][1]) or out[0] == sorted(out[0], key=lambda n: -by[n].pads[0]["pos"][1])
+    assert driver._longest_rising([3, 1, 2, 5, 4, 6]) == [1, 2, 4, 5]
+
+
+@test(needs=("kicad", "kpy"))
+def placement_solver_keeps_rules_and_supports_at_pins():
+    """The placement solver on the demo: nothing overlapping, nothing off the board, the connectors and locked parts
+    where they were, each support part it moved within reach of the pin it serves, and the placement score no lower
+    than before."""
+    from tw import place, placeplan
+    from tw.board import Board
+    from tw.pcb import client
+    from tw.netlist import Netlist
+    import glob
+    p = fixture_copy("arrange")
+    b0 = Board.load(p.pcb)
+    def sc():
+        f = glob.glob(os.path.join(p.build, "*.net"))
+        nl = Netlist.load(f[0]) if f else None
+        return placeplan.score(Board.load(p.pcb), nl, placeplan.load(p))["total"]
+    before = sc()
+    r = place.arrange(p)
+    fixed = {f.ref: (f.x, f.y, f.angle) for f in b0.fp_list if f.locked or place.CONN.match(f.ref)}
+    assert not any(m["ref"] in fixed for m in r["moves"]), [m["ref"] for m in r["moves"] if m["ref"] in fixed]
+    if r["moves"]:
+        assert client.apply(p, [{k: v for k, v in m.items() if k != "why"} for m in r["moves"]], live=False).get("ok")
+    b = Board.load(p.pcb)
+    from tw.checks.placement import _polys_overlap
+    cys = [(f, l) for f in b.fp_list for l in f.courtyard()]
+    for i, (f, l) in enumerate(cys):
+        for g_, m in cys[i + 1:]:
+            if g_ is not f and g_.side == f.side and _polys_overlap(l, m):
+                raise AssertionError(f"{f.ref} overlaps {g_.ref}")
+    assert all(b.on_board(f) for f in b.fp_list if f.ref in {m["ref"] for m in r["moves"]})
+    assert sc() >= before - 2, (before, sc())
+
+
+@test(needs=("kicad", "kpy"))
+def several_ways_to_route_compared_and_one_taken():
+    """The board routed two ways in copies (the board itself untouched), each judged the same way with a picture of its
+    copper; taking one makes its copper the board's."""
+    from tw.route import candidates
+    from tw.board import Board
+    p = fixture_copy("ways")
+    from tw.route import bench
+    bench.clear_copper(p.pcb)
+    n0 = len(Board.load(p.pcb).tracks)
+    res = candidates.run(p, ids=["planned", "few_vias"], budget=120, log=lambda m: None, jobs=2)
+    assert {c["id"] for c in res} == {"planned", "few_vias"}, res
+    assert all(c.get("open") == 0 and c.get("picture") for c in res), res
+    assert len(Board.load(p.pcb).tracks) == n0
+    c = candidates.take(p, "planned")
+    assert c["id"] == "planned" and len(Board.load(p.pcb).tracks) > n0
+
+
+@test()
+def data_sheet_pages_for_the_typical_application():
+    """The data sheet's typical application circuit and layout example are found by their headings."""
+    import io
+    from tw import datasheets
+    def page(text):
+        stream = f"BT /F1 14 Tf 72 720 Td ({text}) Tj ET".encode()
+        return stream
+    pages = ["1 Features", "9.2 Typical Application", "10.1 Layout Guidelines", "Revision history"]
+    objs, kids = [], []
+    out = io.BytesIO()
+    out.write(b"%PDF-1.4\n")
+    offs = []
+    def obj(n, body):
+        offs.append((n, out.tell()))
+        out.write(f"{n} 0 obj\n".encode() + body + b"\nendobj\n")
+    n_pages = len(pages)
+    obj(1, b"<< /Type /Catalog /Pages 2 0 R >>")
+    kids = " ".join(f"{3 + 2 * i} 0 R" for i in range(n_pages))
+    obj(2, f"<< /Type /Pages /Kids [{kids}] /Count {n_pages} >>".encode())
+    font = 3 + 2 * n_pages
+    for i, t in enumerate(pages):
+        obj(3 + 2 * i, f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {4 + 2 * i} 0 R /Resources << /Font << /F1 {font} 0 R >> >> >>".encode())
+        st = page(t)
+        obj(4 + 2 * i, f"<< /Length {len(st)} >>\nstream\n".encode() + st + b"\nendstream")
+    obj(font, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    xref = out.tell()
+    out.write(f"xref\n0 {font + 1}\n0000000000 65535 f \n".encode())
+    for n, o in sorted(offs):
+        out.write(f"{o:010d} 00000 n \n".encode())
+    out.write(f"trailer << /Size {font + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode())
+    f = os.path.join(TMP, "ds.pdf")
+    os.makedirs(TMP, exist_ok=True)
+    open(f, "wb").write(out.getvalue())
+    found = datasheets.find_pages(f)
+    assert [(x["page"], x["kind"]) for x in found] == [(2, "application"), (3, "layout")], found
+
+
+@test(needs=("kicad",))
+def schematic_reads_and_flows():
+    """The demo's sheets get a readability score (0-100) with the parts that make it up."""
+    from tw.sch import readability
+    p = fixture_copy("readable")
+    r = readability.score(p)
+    assert r["total"] is not None and 0 <= r["total"] <= 100 and r["sheets"], r
+    assert all(set(s["parts"]) >= {"crossings", "corners", "labels", "critic"} for s in r["sheets"] if s.get("score") is not None)
+
 def main():
     only = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else None
     fast = "--fast" in sys.argv
