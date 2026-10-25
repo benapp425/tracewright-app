@@ -94,6 +94,7 @@ def _lib():
 
 PF_VIA = 3.0        # a negotiation's via on a cell another net holds: this many cells' price (it takes every layer)
 POLY_EPS = 0.01     # mm added to hole clearances: a round pad is read as a polygon inside its circle, a hair smaller
+POLY_EPS_TRACK = 0.005   # ... and to a track's clearance from such a pad (a rounded corner is a polygon too)
 
 
 class Profile:
@@ -278,7 +279,7 @@ class Board:
             tt, vv = [], []
             for pname, pr in self.profiles.items():
                 cl = extra if bare else self.clearance(cls, pname) + extra
-                tt.append(cl + pr.hw - 1e-6)
+                tt.append(cl + pr.hw - 1e-6 + (POLY_EPS_TRACK if poly and not bare else 0.0))
                 v = cl + pr.vr
                 if hc and not bare:                       # a via's hole keeps the board's hole clearance from it too
                     v = max(v, hc + pr.via_drill / 2 + extra + (POLY_EPS if poly else 0.0))

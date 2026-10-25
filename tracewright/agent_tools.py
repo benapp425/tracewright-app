@@ -868,7 +868,7 @@ def tool_list(rt, app):
                 # what the file path does after routing: neck-down areas + their DRC rule, pour islands
                 if g.necks:
                     from tw.pcb import rules
-                    rules.ensure_rules(tw, dict([rules.neck_rule(g.neck_cl)]), replace=True)
+                    rules.ensure_rules(tw, dict([rules.neck_rule(getattr(g, 'neck_rule_cl', g.neck_cl))]), replace=True)
                     driver.neck_board_rules(tw, g.neck_w, g.neck_cl)
                     areas = [o for o in g.ops([], []) if o.get("op") == "rule_area"]
                     if areas:

@@ -187,8 +187,14 @@ def profiles_for(pro, net_class, nets, necks=False, neck_w=NECK_W, neck_cl=NECK_
     fan-out via used under fine-pitch parts, when smaller than the class's)."""
     used = {net_class.get(n, "Default") for n in nets} | {"Default"}
     profs, clear = {}, {}
+    try:                                   # the board's own minimum annular ring: a class's via is never thinner
+        ann = float(pro.rule("min_via_annular_width", 0) or 0)
+    except (TypeError, ValueError, AttributeError):
+        ann = 0.0
     for name in sorted(used):
         c = pro.cls(name)
+        if ann and float(c["via_diameter"]) < float(c["via_drill"]) + 2 * ann - 1e-6:
+            c = dict(c, via_diameter=round(float(c["via_drill"]) + 2 * ann, 4))
         w, cl = float(c["track_width"]), float(c["clearance"])
         neck = None
         if necks:                     # every class, its own values the neck's already or not: inside a neck area DRC
@@ -196,6 +202,7 @@ def profiles_for(pro, net_class, nets, necks=False, neck_w=NECK_W, neck_cl=NECK_
             vd, vh = float(c["via_diameter"]), float(c["via_drill"])
             if neck_via:
                 vd, vh = min(vd, neck_via[0]), min(vh, neck_via[1])
+            vd = max(vd, vh + 2 * ann)
             profs[neck] = R.Profile(neck, min(w, neck_w), min(cl, neck_cl), vd, vh, fixed_cl=True)
         profs[name] = R.Profile(name, w, cl, float(c["via_diameter"]), float(c["via_drill"]), neck=neck)
         clear[name] = cl
@@ -452,6 +459,8 @@ class GridRoute:
         self.neck_via = neck_via
         profs, clear = profiles_for(self.pro, self.net_class, nets, necks=bool(self.necks or fine), neck_w=self.neck_w,
                                     neck_cl=self.neck_cl, neck_via=neck_via)
+        # the clearance the fine-pitch areas' DRC rule may ask: no more than any class there was routed at
+        self.neck_rule_cl = min([self.neck_cl] + [float(v) for v in clear.values() if v])
         B = R.Board(dump, profs, clear, self.net_class, necks=[r for _, r in self.necks] + fine, layers=self.routing)
         try:                                             # the board's hole-to-hole and hole clearance minimums (before any
             _r = ((json.load(open(self.p.pro)).get("board") or {}).get("design_settings") or {}).get("rules", {}) \
@@ -1681,7 +1690,7 @@ def route(project=None, nets=None, engine="grid", clear=False, apply=True, on_pr
     if apply and (segs or vias or clear):
         from ..pcb import client, rules
         if g.necks:
-            rules.ensure_rules(project, dict([rules.neck_rule(g.neck_cl)]), replace=True)
+            rules.ensure_rules(project, dict([rules.neck_rule(getattr(g, 'neck_rule_cl', g.neck_cl))]), replace=True)
             used = {(round(d_, 3), round(dr_, 3)) for _, (p_, d_, dr_) in vias}
             nvia = getattr(g, "neck_via", None)
             neck_board_rules(project, g.neck_w, g.neck_cl,
