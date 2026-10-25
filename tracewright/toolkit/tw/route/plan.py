@@ -359,7 +359,16 @@ class Plan:
                 y = B.y0 + (j + (1.0 if kind == "n" else 0.5)) * self.tile
                 spots.append({"at": [round(x, 1), round(y, 1)], "layer": B.layers[l], "over": float(arr[l, j, i]),
                               "nets": nets})
-        return sorted(spots, key=lambda s: -s["over"])[:40]
+        spots = sorted(spots, key=lambda s: -s["over"])[:40]
+        b = getattr(self.g, "b", None)                  # the parts round each spot: what takes the room there
+        if b is not None:
+            boxes = [(fp.ref, fp.bbox()) for fp in b.fp_list]
+            for s in spots:
+                x, y = s["at"]
+                near = [(max(bx[0] - x, x - bx[2], 0) + max(bx[1] - y, y - bx[3], 0), r) for r, bx in boxes
+                        if bx[0] - 1.5 <= x <= bx[2] + 1.5 and bx[1] - 1.5 <= y <= bx[3] + 1.5]
+                s["parts"] = [r for _, r in sorted(near)[:5]]
+        return spots
 
     def replan(self, conf, jobs, k=REPLAN_K):
         """The detailed router's word back: where nets still share copper ({net: [(layer, cell)]}), the tiles' edges get

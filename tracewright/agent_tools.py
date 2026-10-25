@@ -916,7 +916,8 @@ def tool_list(rt, app):
                + (f"\nTuned: {', '.join(n.rsplit('/', 1)[-1] for n in s['tuned'])}" if s.get("tuned") else "")
                + (f"\nPlanned first: {s['plan']['nets']} nets on {s['plan']['tiles'][0]} x {s['plan']['tiles'][1]} tiles of "
                   f"{s['plan']['tile_mm']} mm" + (f", {s['plan']['over_room']:.0f} tracks more than the channels hold, worst at "
-                  + "; ".join(f"({h['at'][0]:.0f}, {h['at'][1]:.0f}) on {h['layer']}" for h in s['plan']['hotspots'][:3])
+                  + "; ".join(f"({h['at'][0]:.0f}, {h['at'][1]:.0f}) on {h['layer']}"
+                              + (f" by {', '.join(h['parts'][:4])}" if h.get('parts') else "") for h in s['plan']['hotspots'][:3])
                   if s['plan'].get('over_room') else ", every channel within its room") if s.get("plan") else "")
                + (f"\nBuses routed side by side: " + "; ".join(f"{b['together']} of {len(b['nets'])} "
                   f"({', '.join(n.rsplit('/', 1)[-1] for n in b['nets'][:3])}...)" for b in s["buses"][:4]) if s.get("buses") else "")

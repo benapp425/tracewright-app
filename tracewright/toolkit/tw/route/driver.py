@@ -36,6 +36,7 @@ PLAN_GROW = 3              # a planned net's corridor: its plan's tiles and this
 PLAN_WIDE = 8              # ... and when it finds no way there, this many
 BUS_MIN = 3                # a bus: at least this many two-ended nets between the same two parts
 BUS_MIN_MM = 4.0           # ... whose ends are this far apart at least
+HURRY_EXPAND = 1_500_000   # once the time budget is spent, a search gives up after this many states
 REPLAN_EVERY = 6           # a planned negotiation: every this many rounds, the plan moves the nets still colliding
 TIDY_K = 6.0               # the tidy-up pass: corners this much dearer than when routing
 TIDY_BAND = 1.0            # ... the net redrawn within this many mm of where it runs
@@ -495,6 +496,7 @@ class GridRoute:
         if self.layer_dirs:                           # layer directions: F.Cu runs along y, B.Cu along x
             Rt.fcu_cross = V2_FCU_CROSS
         Rt._prof_of = {n: self.net_class.get(n, "Default") for n in nets}
+        self.max_expand0 = Rt.max_expand
         self.B, self.Rt = B, Rt
         self.planes = plane_nets(b)
         from .. import breakout                         # the dense parts' escapes: nets are taken up at their ports
@@ -742,6 +744,7 @@ class GridRoute:
         if failed and self.v2:
             if getattr(self, "budget_s", None):           # the second chance gets a time of its own: half the budget
                 self.t_start, self.budget_s, self.said_budget = time.time(), self.budget_s / 2, False
+                self.Rt.hurry, self.Rt.max_expand = False, getattr(self, "max_expand0", self.Rt.max_expand)
             done = self.second_chance(by_net, pairs, failed, done, total, max_rips)
         self._finish_run(t0, failed, total)
         return self._result(t0, failed, total)
@@ -1141,6 +1144,8 @@ class GridRoute:
         over = time.time() - getattr(self, "t_start", time.time()) > b
         if over and not getattr(self, "said_budget", False):
             self.said_budget = True
+            self.Rt.hurry = True                        # searches from here on: no second, larger try
+            self.Rt.max_expand = min(self.Rt.max_expand, HURRY_EXPAND)
             self.log(f"  {b:g} s spent: no more rip-up, the rest routed where it fits")
         return over
 

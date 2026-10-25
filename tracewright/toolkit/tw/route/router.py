@@ -93,6 +93,7 @@ def _lib():
 
 
 PF_VIA = 3.0        # a negotiation's via on a cell another net holds: this many cells' price (it takes every layer)
+POLY_EPS = 0.01     # mm added to hole clearances: a round pad is read as a polygon inside its circle, a hair smaller
 
 
 class Profile:
@@ -279,7 +280,7 @@ class Board:
                 tt.append(cl + pr.hw - 1e-6)
                 v = cl + pr.vr
                 if hc and not bare:                       # a via's hole keeps the board's hole clearance from it too
-                    v = max(v, hc + pr.via_drill / 2 + extra)
+                    v = max(v, hc + pr.via_drill / 2 + extra + POLY_EPS)
                 vv.append(v - 1e-6)
             th = (np.array(tt)[:, None, None], np.array(vv)[:, None, None])
             self._thr[key] = th
@@ -404,7 +405,7 @@ class Board:
             dr = drill if drill else d * 0.45
             ls_h = list(self.layers) if layers is None else [l for l in layers if l in self.layers]
             if ls_h:
-                self.stamp(net, cls, ls_h, "circle", (pos[0], pos[1], dr / 2), extra=hc, bare=True)
+                self.stamp(net, cls, ls_h, "circle", (pos[0], pos[1], dr / 2), extra=hc + POLY_EPS, bare=True)
         h2h = getattr(self, "h2h", 0.0)
         if h2h and layers is None:
             dr = drill if drill else d * 0.45
@@ -788,7 +789,8 @@ class Router:
             cell_cost = self.hist
         path = self.astar(net, prof, sources, targets, fcu_factor, allow_vias, _legal=(lt, lv), cell_cost=cell_cost,
                           margin=margin, via_cost_at=vca)
-        if path is None and self.last_status == -2:        # search budget ran out: weighted retry, more budget
+        if path is None and self.last_status == -2 and not getattr(self, "hurry", False):   # search budget ran out:
+            # weighted retry, more budget (not once the route's own time is spent: then a net that does not fit fails)
             hw, mx = self.hweight, self.max_expand
             self.hweight, self.max_expand = max(1.25, hw), 4 * mx
             try:
