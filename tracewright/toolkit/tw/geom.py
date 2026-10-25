@@ -172,9 +172,34 @@ def oval_poly(cx, cy, w, h, deg=0.0, n=10):
     return roundrect_poly(cx, cy, w, h, min(w, h) / 2, deg, n)
 
 
+def _drop_doubles(pieces, tol):
+    """Straight pieces lying along a longer straight piece (an outline line drawn twice, or a stub over it): left out."""
+    lines = [p for p in pieces if len(p) == 2]
+    keep = []
+    for p in pieces:
+        if len(p) == 2 and dist(p[0], p[1]) > 0:
+            L = dist(p[0], p[1])
+            if any(q is not p and dist(q[0], q[1]) > L + tol and seg_point_dist(p[0], q[0], q[1]) <= tol
+                   and seg_point_dist(p[1], q[0], q[1]) <= tol for q in lines):
+                continue
+        keep.append(p)
+    return keep
+
+
 def chain_loops(pieces, tol=0.02):
-    """Join open polylines [[p0, ..., pn], ...] end to end into closed loops (for Edge.Cuts)."""
-    pieces = [list(p) for p in pieces if len(p) >= 2]
+    """Join open polylines [[p0, ..., pn], ...] end to end into closed loops (for Edge.Cuts). A line drawn twice over is
+    taken once; when nothing closes at `tol`, the ends are joined again at 0.1 mm (hand-drawn outlines miss by a hair)."""
+    pieces = _drop_doubles([list(p) for p in pieces if len(p) >= 2], tol)
+    loops, open_ = _chain(pieces, tol)
+    if open_ and not loops and tol < 0.1:
+        l2, o2 = _chain(pieces, 0.1)
+        if l2:
+            return l2, o2
+    return loops, open_
+
+
+def _chain(pieces, tol):
+    pieces = [list(p) for p in pieces]
     loops, open_ = [], []
     while pieces:
         cur = pieces.pop()
@@ -219,3 +244,22 @@ def angle_between(a, b, c):
         return 180.0
     cs = max(-1.0, min(1.0, (v1[0] * v2[0] + v1[1] * v2[1]) / (n1 * n2)))
     return math.degrees(math.acos(cs))
+
+
+def convex_hull(pts):
+    """The convex hull of points, counter-clockwise (Andrew's monotone chain)."""
+    P = sorted(set((float(x), float(y)) for x, y in pts))
+    if len(P) < 3:
+        return P
+    def cross(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+    lo, hi = [], []
+    for p in P:
+        while len(lo) >= 2 and cross(lo[-2], lo[-1], p) <= 0:
+            lo.pop()
+        lo.append(p)
+    for p in reversed(P):
+        while len(hi) >= 2 and cross(hi[-2], hi[-1], p) <= 0:
+            hi.pop()
+        hi.append(p)
+    return lo[:-1] + hi[:-1]

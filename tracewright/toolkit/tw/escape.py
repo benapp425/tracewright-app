@@ -56,6 +56,14 @@ def grid(fp):
     if not steps:
         return None
     pitch = round(min(steps), 3)
+    # a ball grid is a lattice: round or square balls, rows and columns a whole number of pitches apart, and most of
+    # the lattice filled. A power QFN's inner pads (TI's HotRod packages) fall into rows too, but are none of these.
+    if pitch < 0.3 or sum(1 for p in balls if max(p.w, p.h) <= 1.3 * min(p.w, p.h)) < 0.8 * len(balls):
+        return None
+    if any(abs(s / pitch - round(s / pitch)) > 0.12 for v in (xs, ys) for s in (b - a for a, b in zip(v, v[1:]))):
+        return None
+    if len(balls) < 0.4 * len(xs) * len(ys):
+        return None
     col = lambda x: min(range(len(xs)), key=lambda i: abs(xs[i] - x))
     row = lambda y: min(range(len(ys)), key=lambda i: abs(ys[i] - y))
     R, C = len(ys), len(xs)

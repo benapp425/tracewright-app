@@ -28,7 +28,7 @@ def _xy(node, key):
 
 class Pad:
     __slots__ = ("ref", "num", "net", "kind", "shape", "x", "y", "angle", "w", "h", "layers", "drill",
-                 "drill_w", "drill_h", "rr", "poly", "polys", "pinfunction", "pintype", "uuid")
+                 "drill_w", "drill_h", "rr", "poly", "polys", "pinfunction", "pintype", "uuid", "mask", "clearance")
 
     def to_json(self):
         return {"n": self.num, "net": self.net, "k": self.kind, "s": self.shape, "x": round(self.x, 4),
@@ -239,6 +239,7 @@ class Board:
         self.outline_open = []       # Edge.Cuts pieces that do not close
         self.groups = []
         self.stackup = []            # [{"name", "type", "thickness", "epsilon_r"}] top to bottom (setup/stackup)
+        self.mask_margin = 0.0       # the board's pad-to-mask clearance (a pad's or footprint's own margin overrides it)
 
     # ------------------------------------------------------------------ loading
     @classmethod
@@ -268,6 +269,7 @@ class Board:
         if gen:
             b.thickness = _f(value(gen, "thickness", 1.6), 1.6)
         setup = find(t, "setup")
+        b.mask_margin = _f(value(setup, "pad_to_mask_clearance", 0.0)) if setup else 0.0
         su = find(setup, "stackup") if setup else None
         for l in (findall(su, "layer") if su else []):
             if len(l) < 2:
@@ -498,6 +500,10 @@ def _footprint(c, netcodes, board):
     fp.sheetname = str(value(c, "sheetname", ""))
     fp.sheetfile = str(value(c, "sheetfile", ""))
     fp.description = str(value(c, "descr", ""))
+    m = value(c, "solder_mask_margin")
+    fp.mask = _f(m) if m is not None else None
+    lc = value(c, "clearance")
+    fp.clearance = _f(lc) if lc is not None else None
     attr = find(c, "attr")
     if attr:
         fp.attrs = {str(a) for a in attr[1:] if not isinstance(a, list)}
@@ -582,7 +588,7 @@ def _pad(c, fp, netcodes, copper):
     p.shape = str(c[3]) if len(c) > 3 and not isinstance(c[3], list) else "rect"
     at = find(c, "at")
     lx, ly = (_f(at[1]), _f(at[2])) if at else (0.0, 0.0)
-    p.angle = _f(at[3]) if at and len(at) > 3 else fp.angle
+    p.angle = _f(at[3]) if at and len(at) > 3 else 0.0      # absolute on the board; KiCad leaves out 0
     dx, dy = geom.rot(lx, ly, fp.angle)
     p.x, p.y = fp.x + dx, fp.y + dy
     sz = find(c, "size")
@@ -592,6 +598,10 @@ def _pad(c, fp, netcodes, copper):
     p.pinfunction = str(value(c, "pinfunction", "") or "")
     p.pintype = str(value(c, "pintype", "") or "")
     p.uuid = str(value(c, "uuid", "") or "")
+    m = value(c, "solder_mask_margin")
+    p.mask = _f(m) if m is not None else getattr(fp, "mask", None)
+    lc = value(c, "clearance")                     # a pad's own clearance (else its footprint's): KiCad keeps the larger
+    p.clearance = _f(lc) if lc is not None else getattr(fp, "clearance", None)
     dr = find(c, "drill")
     p.drill = False
     p.drill_w = p.drill_h = 0.0
@@ -604,6 +614,10 @@ def _pad(c, fp, netcodes, copper):
         p.drill = p.drill_w > 0
     p.rr = _f(value(c, "roundrect_rratio", 0.25), 0.25)
     cx, cy, a = p.x, p.y, p.angle
+    off = find(dr, "offset") if dr else None         # the copper drawn off the hole's centre (the hole stays at x, y)
+    if off and len(off) > 2:
+        ox, oy = geom.rot(_f(off[1]), _f(off[2]), a)
+        cx, cy = cx + ox, cy + oy
     s = p.shape
     if s == "circle":
         poly = geom.circle_poly(cx, cy, p.w / 2, 24)
