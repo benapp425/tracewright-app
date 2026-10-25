@@ -1,7 +1,7 @@
 """Routability: can the nets be routed in the room and the layers the board has? Read before the router spends its
 time on a board that cannot work, and again after each placement change.
 
-    rep = estimate(project, board=None)
+    rep = estimate(project, board=None, deep=False)    deep: the route plan's reading too (some seconds)
         {"verdict": "fine" | "tight" | "impossible", "lines": [...], "fixes": [...],
          "escapes": [{ref, need, have, spare}], "cuts": [{axis, at, crossing, capacity, use}], "demand": {...}}
 
@@ -47,7 +47,7 @@ def _signal_layers(project, b):
     return stackup.routing_layers(stackup.get(getattr(project, "cfg", None)), b.copper)
 
 
-def estimate(project, board=None):
+def estimate(project, board=None, deep=False):
     from .board import Board
     from . import escape
     b = board or Board.load(project.pcb)
@@ -171,6 +171,38 @@ def estimate(project, board=None):
         lines.append(f"the busiest line across the board is {round(100 * hot[0]['use']) if hot else 0}% full, the tracks need "
                      f"{round(100 * dem)}% of the free area on {nl} signal layers"
                      + (f"; {', '.join(e['ref'] + ' escapes with ' + str(e['spare']) + ' layer' + ('s' if e['spare'] != 1 else '') + ' to spare' for e in esc)}" if esc else ""))
-    return {"verdict": worst, "lines": lines, "fixes": list(dict.fromkeys(fixes)), "escapes": esc, "cuts": hot,
-            "demand": {"need_mm2": round(need_mm2), "free_mm2": round(room), "use": round(dem, 3), "signal_layers": nl,
-                       "pitch": pitch}}
+    out = {"verdict": worst, "lines": lines, "fixes": list(dict.fromkeys(fixes)), "escapes": esc, "cuts": hot,
+           "demand": {"need_mm2": round(need_mm2), "free_mm2": round(room), "use": round(dem, 3), "signal_layers": nl,
+                      "pitch": pitch}}
+    if deep:
+        _plan_reading(project, out)
+    return out
+
+
+def plan_check(project, log=lambda m: None):
+    """The route plan run on the board as it stands (no track drawn): {"over": tracks more than the channels hold,
+    "spots": [{"at", "layer", "over", "parts"}], "nets", "seconds"} -- where the board is short of room, and what is
+    there."""
+    from .route import driver, plan as planmod
+    g = driver.GridRoute(project, log=log, v2=True).setup()
+    jobs = g.jobs()
+    P = planmod.Plan(g).run({j.net: j for j in jobs}, budget_s=45, log=log, rounds=25)
+    return {"over": round(P.excess, 1), "spots": P.over[:8], "nets": len(P.paths), "seconds": P.seconds}
+
+
+def _plan_reading(project, out):
+    """Fold the route plan's reading into the verdict: channels asked for more tracks than fit mean nets left open."""
+    try:
+        pc = plan_check(project)
+    except Exception as e:
+        out["plan"] = {"error": f"{type(e).__name__}: {e}"[:200]}
+        return
+    out["plan"] = pc
+    if pc["over"] >= 1:
+        worst = pc["spots"][:3]
+        out["lines"].append(f"the route plan finds {pc['over']:.0f} track{'s' if pc['over'] >= 2 else ''} more than the "
+                            "channels hold, worst at " + "; ".join(f"({s['at'][0]:.0f}, {s['at'][1]:.0f}) mm on {s['layer']}"
+                            + (f" by {', '.join(s.get('parts', [])[:4])}" if s.get("parts") else "") for s in worst))
+        out["fixes"].append("room at those spots: a part there moved, turned or put on the other side; or a signal layer more")
+        if out["verdict"] == "fine":
+            out["verdict"] = "tight"

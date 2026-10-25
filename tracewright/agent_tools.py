@@ -671,15 +671,17 @@ def tool_list(rt, app):
 
     @reg("routability", "Can the board be routed in its room and layers, before routing it: each BGA's escape against the "
          "signal layers (with a spare layer, or tight), the crowded lines across the board (nets that must cross against "
-         "the tracks that fit), the tracks' demand against the free area. Says fine, tight or impossible, with fixes "
-         "(more layers, a larger board, moved parts). Read it after placement, before breakout and route.",
+         "the tracks that fit), the tracks' demand against the free area, and the route plan run on the board as it stands "
+         "(where it asks more of a channel than fits, and the parts there). Says fine, tight or impossible, with fixes "
+         "(more layers, a larger board, moved parts). Read it after placement, before breakout and route: a board short "
+         "of room is fixed by placement, not by routing longer.",
          {"type": "object", "properties": {}})
     async def routability_tool(args):
         from tw import routability
         tw = proj()
         if not tw.has_pcb():
             return _text("no board yet", error=True)
-        r = await run(routability.estimate, tw)
+        r = await run(lambda: routability.estimate(tw, deep=True))
         return _text(f"{r['verdict']}: " + "; ".join(r["lines"]) + ("\nfixes: " + "; ".join(r["fixes"]) if r["fixes"] else ""))
 
     @reg("breakout", "Bring the pins of every BGA and fine-pitch part out before routing (the way a person starts a dense "

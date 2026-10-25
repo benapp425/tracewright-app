@@ -418,7 +418,7 @@ def cmd_escape(a):
 
 def cmd_routability(a):
     from tw import routability
-    r = routability.estimate(env.project())
+    r = routability.estimate(env.project(), deep=True)
     print({"fine": "Routable", "tight": "Tight", "impossible": "Not routable as it is", "unknown": "Unknown"}[r["verdict"]] + ":")
     for l in r["lines"]:
         print("  " + l)
