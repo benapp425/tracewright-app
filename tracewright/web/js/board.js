@@ -1098,6 +1098,7 @@ export class BoardView {
     if (cur) box.appendChild(h("div.rt-why", cur.why));
     this.densePanel(box, R.escape);
     this.pairsPanel(box, R.pairs || []);
+    this.candidatesPanel(box);
     const GROUPS = [["hand", "By hand", "pencil", "The router leaves these for you; each keeps the rules under it"],
       ["guided", "With rules", "route", "Routed first, keeping their rules"], ["auto", "Auto", "zap", "The router takes these as it finds them"]];
     this.rtOpen = this.rtOpen || {};
@@ -1162,6 +1163,52 @@ export class BoardView {
           : h("button.btn.sm", { onclick: () => this.turnOnHdi() }, "Turn on…")),
       H.on ? h("div.dn-opts", [["via_in_pad", "Vias in pads"], ["microvias", "Microvias"], ["blind", "Blind vias"]].map(([k, t]) =>
         h("label.dn-opt", h("input", { type: "checkbox", checked: !!H[k], onchange: (e) => this.setHdi({ [k]: e.target.checked }) }), t))) : null));
+  }
+
+  // several ways to route the board, side by side: each routed in a copy (the board is not touched), judged the same
+  // way, with a picture of its copper; Use this makes it the board's routing (one undo step)
+  async loadCandidates(force) {
+    if (this.cands && !force) return this.cands;
+    try { this.cands = await api(`/api/projects/${encodeURIComponent(this.pid)}/route/candidates`); } catch (e) { this.cands = { candidates: [], error: e.message }; }
+    if (this.panel === "routing") this.renderLayers();
+    return this.cands;
+  }
+
+  candidatesPanel(box) {
+    const C = this.cands;
+    if (!C) { this.loadCandidates(); return; }
+    const busy = C.busy || (C.running || []).length > 0;
+    box.appendChild(h("div.pl-h", icon("git-branch", 12), h("span.grow", "Ways to route"),
+      h("button.btn.sm" + (C.candidates.length ? "" : ".primary"), { disabled: busy,
+        "data-tip": "Route copies of the board several ways (planned, few vias, dense, Freerouting) and compare them. The board itself is not touched until you choose one.",
+        onclick: (e) => this.tryWays(e.currentTarget) }, busy ? "Routing…" : C.candidates.length ? "Try again" : "Try several ways")));
+    if (busy) box.appendChild(h("div.rt-why", `Routing ${(C.running || []).length} more; each takes up to ten minutes. You can keep working.`));
+    const P = `/api/projects/${encodeURIComponent(this.pid)}/route/candidates`;
+    const best = C.candidates.filter((c) => !c.error).sort((a, b) => (a.open - b.open) || (a.copper_errors - b.copper_errors) || (a.vias - b.vias))[0];
+    for (const c of C.candidates) {
+      const stats = c.error ? c.error : [`${c.open === 0 ? "all nets routed" : `${c.open} open`}`, c.copper_errors ? `${c.copper_errors} DRC errors` : null,
+        `${c.vias} vias`, `${Math.round(c.length_mm)} mm`, c.bends_per_10mm != null ? `${c.bends_per_10mm} corners / 10 mm` : null, `${Math.round(c.seconds)} s`].filter(Boolean).join(" · ");
+      box.appendChild(h("div.cand" + (c === best ? ".best" : ""), { "data-id": c.id },
+        c.picture ? h("img.cand-pic", { src: `${P}/${c.id}/copper.svg?t=${encodeURIComponent(C.at || "")}`, alt: "" }) : null,
+        h("div.cand-txt", h("div.rt-line", h("b.grow", c.label), c === best ? h("span.dn-tag.ok", "Best") : null),
+          h("div.rt-why", c.why), h("div.cand-stats", stats)),
+        c.error ? null : h("button.btn.sm", { onclick: (e) => this.takeWay(c, e.currentTarget) }, "Use this")));
+    }
+  }
+
+  async tryWays(b) {
+    if (b) b.disabled = true;
+    try { await api(`/api/projects/${encodeURIComponent(this.pid)}/route/candidates`, { body: {} }); toast("Routing copies of the board several ways", "info", 4000); }
+    catch (e) { toast(e.message, "error"); }
+    this.loadCandidates(true);
+  }
+
+  async takeWay(c, b) {
+    if (b) b.disabled = true;
+    try {
+      await api(`/api/projects/${encodeURIComponent(this.pid)}/route/candidates/${c.id}/take`, { body: {} });
+      toast(`The board now has the ${c.label} routing (Undo puts it back)`, "ok", 6000);
+    } catch (e) { toast(e.message, "error"); if (b) b.disabled = false; }
   }
 
   // pairs: each one's halves, the skew and the budget the checks hold it to; Tune brings the ones over it within

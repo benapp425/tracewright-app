@@ -2435,6 +2435,12 @@ body > .app, #app { animation: appin .4s var(--ease) both; }
 .dn-tag.ok { color: var(--ok); } .dn-tag.warn { color: var(--warn); } .dn-tag.bad { color: var(--err); }
 .dn-done { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--text-2); } .dn-done svg.ic { color: var(--ok); }
 .dn-rb { margin: 4px 4px 8px; padding: 6px 8px; border-radius: 8px; background: rgba(255, 255, 255, .04); }
+.cand { display: flex; gap: 8px; align-items: center; margin: 4px 8px 6px; padding: 6px 8px; border-radius: 8px; background: var(--surface-2);
+  border: 1px solid transparent; font-size: 12px; }
+.cand.best { border-color: var(--ok, #3fb950); }
+.cand-pic { width: 64px; height: 64px; object-fit: contain; border-radius: 6px; background: #fff; flex: none; }
+.cand-txt { flex: 1; min-width: 0; }
+.cand-stats { font-size: 11px; color: var(--text-2, inherit); opacity: .85; margin-top: 2px; }
 .dn-rb .dn-lines div, .dn-bo .dn-lines div { font-size: 11.5px; }
 .dn-fix { color: var(--warn); }
 .dn-bo { margin: 2px 4px 8px; }

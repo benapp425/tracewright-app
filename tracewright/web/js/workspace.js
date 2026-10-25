@@ -261,6 +261,8 @@ export class Workspace {
     ev.on("board.changed", (e) => { this.viewIf("board", (v) => { v.reload(e); v.placement = null; v.routing = null; if (v.panel === "placement") v.loadPlacement(true); if (v.panel === "routing") v.loadRouting(true); });
       this.viewIf("3d", (v) => v.stale()); this.inspector.invalidate(); });
     ev.on("routing.changed", () => this.viewIf("board", (v) => { v.routing = null; if (v.panel === "routing") v.loadRouting(true); }));
+    ev.on("candidates.progress", () => this.viewIf("board", (v) => v.loadCandidates(true)));
+    ev.on("candidates.done", (e) => this.viewIf("board", (v) => { v.loadCandidates(true); if (e.error) toast(e.error, "error"); }));
     ev.on("placement.changed", () => { this.viewIf("board", (v) => { v.placement = null; if (v.panel === "placement") v.loadPlacement(true); }); this.inspector.invalidate(); });
     ev.on("route.progress", (e) => this.viewIf("board", (v) => v.routeEvent(e)));
     ev.on("annotations", (e) => this.viewIf("board", (v) => v.setAnnotations(e.items)));

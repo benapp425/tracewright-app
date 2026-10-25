@@ -1455,6 +1455,103 @@ def make_app():
         b = await asyncio.to_thread(rt.board)
         return jresp({"pairs": await asyncio.to_thread(tune.pairs, rt.p.reload().tw, b)})
 
+    # ------------------------------------------------------------------ several ways to route the board, side by side
+    @routes.get("/api/projects/{pid}/route/candidates")
+    async def candidates_get(request):
+        """The last comparison (tw/route/candidates.py): each way's open nets, DRC errors, vias, length, corners."""
+        from tw.route import candidates
+        rt = app.rt(request.match_info["pid"])
+        d = await asyncio.to_thread(candidates.load, rt.p.tw)
+        task = getattr(rt, "candidates_task", None)
+        d["busy"] = bool(task and not task.done())
+        d["ways"] = [{"id": v["id"], "label": v["label"], "why": v["why"]} for v in candidates.VARIANTS]
+        return jresp(d)
+
+    @routes.post("/api/projects/{pid}/route/candidates")
+    async def candidates_post(request):
+        """{ids?, budget?}: route copies of the board each way, two at a time, in the background (the board itself is not
+        touched); candidates.progress events as each finishes, candidates.done at the end."""
+        from tw.route import candidates
+        pid = request.match_info["pid"]
+        rt = app.rt(pid)
+        if not rt.p.tw.has_pcb():
+            return err("there is no board yet", 404)
+        task = getattr(rt, "candidates_task", None)
+        if task and not task.done():
+            return err("the board is already being routed several ways", 409)
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        tw_ = rt.p.reload().tw
+        ids = body.get("ids") or None
+        budget = float(body.get("budget") or 600)
+
+        def progress(r):
+            rt.hub.emit("candidates.progress", candidate={k: v for k, v in r.items() if k != "open_nets"})
+
+        async def job():
+            try:
+                res = await asyncio.to_thread(candidates.run, tw_, ids, budget, progress, lambda m: None)
+                rt.hub.emit("candidates.done", count=len(res))
+            except Exception as e:
+                rt.hub.emit("candidates.done", error=str(e)[:300])
+        rt.candidates_task = asyncio.create_task(job())
+        return jresp({"ok": True, "started": True})
+
+    @routes.get("/api/projects/{pid}/route/candidates/{cid}/copper.svg")
+    async def candidates_picture(request):
+        from tw.route import candidates
+        rt = app.rt(request.match_info["pid"])
+        cid = request.match_info["cid"]
+        if cid not in {v["id"] for v in candidates.VARIANTS}:
+            return err("no such way", 404)
+        f = os.path.join(rt.p.tw.root, ".tracewright", "candidates", cid, "copper.svg")
+        if not os.path.exists(f):
+            return err("no picture", 404)
+        return web.FileResponse(f, headers={"Content-Type": "image/svg+xml", "Cache-Control": "no-cache"})
+
+    @routes.post("/api/projects/{pid}/route/candidates/{cid}/take")
+    async def candidates_take(request):
+        """The chosen way's routed board becomes the project's, as one undo step (KiCad, when it has the board open, is
+        saved first and reloads it after)."""
+        from tw.route import candidates
+        pid = request.match_info["pid"]
+        rt = app.rt(pid)
+        cid = request.match_info["cid"]
+        if app.agent_busy(pid):
+            return err("Claude is working on the design: choose when it is done, or stop it", 409)
+
+        def work():
+            with rt.edits.lock:
+                snap = rt.edits.before()
+                rt.mark_app_edit(30)
+                link = None
+                try:
+                    from tw import live as livemod
+                    link = livemod.link_for(rt.p.tw.pcb)
+                except Exception:
+                    link = None
+                try:
+                    if link is not None:
+                        link.save()
+                    c = candidates.take(rt.p.tw, cid)
+                    if link is not None:
+                        link.revert()
+                except (KeyError, ValueError, OSError) as e:
+                    rt.edits.failed(snap)
+                    return None, str(e) if not isinstance(e, KeyError) else "no such way in the last comparison"
+                rt.edits.done(snap, f"Routing: {c['label']}")
+                return c, None
+        async with rt.edit_lock:
+            c, e = await asyncio.to_thread(work)
+        if e:
+            return err(e[:300], 422)
+        rt.user_changes.append(f"board (the user, in the app): took the {c['label']} route ({c.get('open', '?')} nets open, "
+                               f"{c.get('vias', '?')} vias)")
+        rt.hub.emit("board.changed", version=-1, source="app")
+        return jresp({"ok": True, "taken": c, "history": rt.edits.state()})
+
     @routes.post("/api/projects/{pid}/tune")
     async def tune_post(request):
         """Meanders on the shorter halves (and length groups' short members) to within their budgets: one undo step."""
