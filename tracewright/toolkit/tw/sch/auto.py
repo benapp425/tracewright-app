@@ -33,6 +33,7 @@ from .. import font
 from .builder import stock, power as power_symbol
 
 P = 2.54
+COLUMNS_AREA = 1.25    # a page in columns of signal flow when it takes no more room than this times the rows' layout
 GROUNDS = ("GND", "AGND", "DGND", "PGND", "GNDA", "GNDD", "VSS", "EARTH", "CHASSIS")
 UP, DOWN, LEFT, RIGHT = (0, -1), (0, 1), (-1, 0), (1, 0)
 
@@ -1525,9 +1526,30 @@ class Page:
         order = [self.sheet.paper] + [p for p in ("A4", "A3", "A2") if p != self.sheet.paper and
                                       self.SIZES[p][0] >= self.SIZES.get(self.sheet.paper, (0, 0))[0]]
         spots = None
+        cols = self._flow_columns() if self.conv.get("layout", "flow") == "flow" else None
         for paper in order:
             W, H = self.SIZES.get(paper, self.SIZES["A4"])
-            spots = self._pack(dims, W, H, margin, gap)
+            if cols:                                    # signal flow: inputs left, outputs right, in columns
+                spots = self._pack_columns(dims, cols, W, H, margin, gap)
+                flat = [i for c in cols for i in c]
+                sub = self._pack([dims[i] for i in flat], W, H, margin, gap)
+                rows = None
+                if sub is not None:                     # rows, in the flow's order
+                    rows = [None] * len(dims)
+                    for i, s_ in zip(flat, sub):
+                        rows[i] = s_
+
+                def area(sp):
+                    return (max(x + dims[i][2] for i, (x, y) in enumerate(sp)) - margin) * \
+                           (max(y + dims[i][3] for i, (x, y) in enumerate(sp)) - margin)
+                # columns only when they are about as compact as rows: a tall column on a wide sheet reads worse
+                if spots is not None and rows is not None and area(spots) > COLUMNS_AREA * area(rows):
+                    spots = None
+                self.flow_columns = spots is not None
+                if spots is None:
+                    spots = rows
+            else:
+                spots = self._pack(dims, W, H, margin, gap)
             if spots is not None:
                 self.sheet.paper = paper
                 break
@@ -1548,8 +1570,114 @@ class Page:
             ox, oy = round(ox / P) * P, round(oy / P) * P
             self.placed.append((g, (ox, oy), (snap(x), snap(y), snap(x + w), snap(y + h))))
         from . import progress
-        progress(f"laid out {self.sheet.filename}: {_time.time() - t0:.1f} s, {len(self.crowded)} crowded spots, {self.sheet.paper}")
+        how = "" if not cols else (" in " + str(len(cols)) + " columns of signal flow" if self.flow_columns else
+                                   ", in the flow's order (its columns did not fit)")
+        progress(f"laid out {self.sheet.filename}: {_time.time() - t0:.1f} s, {len(self.crowded)} crowded spots, "
+                 f"{self.sheet.paper}{how}")
         return self
+
+    IN_WORDS = re.compile(r"USB|POWER|BATT|\bDC\b|JACK|VIN|INPUT|CHARG|SOLAR|DEBUG|SWD|JTAG|PROG|UART|CONSOLE|SUPPLY IN"
+                          r"|MAINS|ANTENNA|SENSOR IN", re.I)
+
+    def _flow_columns(self):
+        """The page's groups in columns of signal flow, or None when there is none to show: a group with an input
+        connector (power, USB, battery, debug) in the first column, a group with another connector in the last, and each
+        group between them in the column of its distance (in shared signals) from an input; in a column, ordered to cross
+        as few of the links to the column before as can be."""
+        import collections
+        n = len(self.groups)
+        if n < 3:
+            return None
+        gi_of = {}
+        conn = collections.defaultdict(list)
+        for i, g in enumerate(self.groups):
+            for op in g.ops:
+                if op[0] == "part":
+                    gi_of[op[1].ref] = i
+                    if _is_connector(op[1].ref):
+                        conn[i].append(op[1])
+        rails = {op[1] for g in self.groups for op in g.ops if op[0] == "power"}
+        rail_groups = collections.defaultdict(set)      # a supply links the groups it runs between too (weakly)
+        for i, g in enumerate(self.groups):
+            for op in g.ops:
+                if op[0] == "power" and not is_ground(op[1]):
+                    rail_groups[op[1]].add(i)
+        adj = collections.defaultdict(collections.Counter)
+        for net, pins in self.nets.items():
+            if net in rails or is_ground(net):
+                continue
+            gs = {gi_of[r] for r, _ in pins if r in gi_of}
+            for a in gs:
+                for b in gs:
+                    if a != b:
+                        adj[a][b] += 3
+        for rail, gs in rail_groups.items():
+            if len(gs) < 2 or len(gs) > max(3, n // 2 + 1):     # a supply every group takes says nothing about flow
+                continue
+            for a in gs:
+                for b in gs:
+                    if a != b:
+                        adj[a][b] += 1
+        if not adj:
+            return None
+        kind = {}
+        for i, g in enumerate(self.groups):
+            if conn.get(i):
+                words = g.title + " " + " ".join(str(getattr(c, "value", "") or "") for c in conn[i])
+                kind[i] = "in" if self.IN_WORDS.search(words) else "out"
+            else:
+                kind[i] = "core"
+        sources = [i for i in range(n) if kind[i] == "in"] or [min(range(n), key=lambda i: -sum(adj[i].values()))]
+        level = {i: 0 for i in sources}
+        q = list(sources)
+        while q:
+            a = q.pop(0)
+            for b in adj[a]:
+                if b not in level and kind[b] != "out":
+                    level[b] = level[a] + 1
+                    q.append(b)
+        core_max = max([level.get(i, 0) for i in range(n) if kind[i] != "out"] or [0])
+        for i in range(n):
+            if kind[i] == "out":
+                level[i] = core_max + 1
+            elif i not in level:                        # tied to nothing on the page: beside the inputs
+                level[i] = min(1, core_max)
+        ncol = max(level.values()) + 1
+        if ncol < 2:
+            return None
+        cols = [[i for i in range(n) if level[i] == c] for c in range(ncol)]
+        cols = [c for c in cols if c]
+        for _ in range(2):                              # barycentres against the column before
+            for k in range(1, len(cols)):
+                pos = {g: j for j, g in enumerate(cols[k - 1])}
+                def bary(g):
+                    w = [(pos[o], c) for o, c in adj[g].items() if o in pos]
+                    return sum(p * c for p, c in w) / sum(c for _, c in w) if w else len(pos) / 2
+                cols[k].sort(key=bary)
+        return cols
+
+    @staticmethod
+    def _pack_columns(dims, cols, W, H, margin, gap, title=(115.0, 38.0)):
+        """Top-left positions for the blocks in columns (each column's blocks one under the other, top first), or None
+        when a column runs off the sheet or into the title block."""
+        right, bottom = W - margin, H - margin
+        tb = (right - title[0], bottom - title[1], right, bottom)
+        spots = [None] * len(dims)
+        x = margin
+        for col in cols:
+            cw = max(dims[i][2] for i in col)
+            y = margin
+            for i in col:
+                w, h = dims[i][2], dims[i][3]
+                bx = x + (cw - w) / 2
+                if bx + w > right + 1e-6 or y + h > bottom + 1e-6:
+                    return None
+                if bx < tb[2] and bx + w > tb[0] and y < tb[3] and y + h > tb[1]:
+                    return None
+                spots[i] = (bx, y)
+                y += h + gap
+            x += cw + gap
+        return spots
 
     @staticmethod
     def _pack(dims, W, H, margin, gap, title=(115.0, 38.0)):

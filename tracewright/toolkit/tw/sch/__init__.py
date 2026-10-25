@@ -53,6 +53,11 @@ def finish(project, erc=True, plot=True):
     if plot:
         out["plot"] = plot_check(project)
         out["critic"] = critic(project)
+        try:                                            # how the sheets read, 0-100 each, and what costs them
+            from . import readability
+            out["readability"] = readability.score(project)
+        except Exception as e:
+            out["readability"] = {"error": f"{type(e).__name__}: {e}"[:200]}
     out["seconds"] = round(time.time() - t0, 1)
     try:
         os.makedirs(project.build, exist_ok=True)
@@ -80,6 +85,7 @@ def summary(r):
              f"ERC {erc}" if erc is not None else None,
              f"{(r.get('plot') or {}).get('count', 0)} overlaps on the plot" if r.get("plot") else None,
              f"{len(r.get('crowded') or [])} crowded spots" if r.get("crowded") else None,
+             f"reads {r['readability']['total']}/100" if (r.get("readability") or {}).get("total") is not None else None,
              None if (r.get("style") or {}).get("ok", True) else "style not applied"]
     return "Schematic done: " + ", ".join(p for p in parts if p) + " (build/schematic-report.json)"
 
