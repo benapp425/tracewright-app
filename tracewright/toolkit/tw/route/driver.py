@@ -784,7 +784,8 @@ class GridRoute:
 
     def _use_plan(self, jobs):
         """Plan the route first? tracewright.json route.plan: true, false, or "auto" (the default): on boards with four
-        or more routing layers, a breakout, or more than 60 nets to route -- where nets compete for the channels."""
+        or more routing layers or more than 60 nets to route -- where nets compete for the channels -- but not first on
+        a board with a breakout (the fallback tries it there when nets stay open)."""
         if self.sketch:
             return False
         if getattr(self, "plan_override", None) is not None:      # the fallback's other way
@@ -792,7 +793,11 @@ class GridRoute:
         v = ((getattr(self.p, "cfg", None) or {}).get("route") or {}).get("plan", "auto")
         if v in (True, False):
             return v
-        return len(self.B.layers) >= 4 or bool(self.ports) or len(jobs) > 60
+        # measured (tw.route.bench): a board with a breakout routes further negotiating on the fine grid from its
+        # escapes (the route falls back to the plan when nets stay open); other large boards plan first
+        if self.ports:
+            return False
+        return len(self.B.layers) >= 4 or len(jobs) > 60
 
     def _planned(self, queue, by_net, pairs, rips, failed, done, total, max_rips):
         """Pairs and guided nets first, as always (each pair's second half beside its first). Then the route plan for
