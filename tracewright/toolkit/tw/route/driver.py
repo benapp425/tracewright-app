@@ -45,7 +45,7 @@ LIMIT_MIN_S = 300.0        # a route's time limit (unless tracewright.json route
 LIMIT_PER_NET_S = 5.0      # 30 min at most; it ends by then with what it has and what is left open named
 LIMIT_MAX_S = 1800.0
 ROUTING_SHARE = 0.85       # ... routing stops at this share of it: the rest is the second look and the tidy pass
-SOFT_SHARE = 0.6           # ... and past this share, no more rip-up (the rest routed where it fits)
+SOFT_SHARE = 0.4           # ... and past this share, no more rip-up (the rest routed where it fits)
 
 
 def time_limit(project, n_nets, minutes=None):
@@ -2052,7 +2052,8 @@ def _report(project, g, summary):
     os.makedirs(project.build, exist_ok=True)
     with open(os.path.join(project.build, "route-report.json"), "w") as f:
         json.dump({"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "preset": g.preset, "summary": {k: v for k, v in summary.items()
-                   if k in ("nets", "routed", "vias", "length_mm", "seconds", "plan", "buses", "tidied")}, "nets": nets},
+                   if k in ("nets", "routed", "vias", "length_mm", "seconds", "plan", "buses", "tidied", "halted", "limit_min",
+                            "fallback", "advice")}, "nets": nets},
                   f, indent=1, default=str)
 
 

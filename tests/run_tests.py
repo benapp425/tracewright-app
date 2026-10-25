@@ -6597,6 +6597,31 @@ def router_reads_old_boards_as_their_designers_meant():
     assert not channel(B2)
 
 
+@test()
+def island_vias_keep_off_other_nets_on_every_layer():
+    """A GND pour island on top that only reaches the rest of GND through a via: the via goes where the island has
+    room and keeps clear of a signal track that runs under the island on the bottom (a via passes every layer)."""
+    from tw.board import Board
+    from tw.pcb import stitch
+    from tw import geom
+    sq = lambda x0, y0, x1, y1: f"(pts (xy {x0} {y0}) (xy {x1} {y0}) (xy {x1} {y1}) (xy {x0} {y1}))"
+    b = Board.parse(f"""(kicad_pcb (version 20240108) (generator "test")
+  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))
+  (net 0 "") (net 1 "GND") (net 2 "SIG")
+  (segment (start 0 5) (end 20 5) (width 0.2) (layer "B.Cu") (net 2))
+  (zone (net 1) (net_name "GND") (layer "F.Cu") (polygon {sq(0, 0, 20, 20)})
+    (filled_polygon (layer "F.Cu") {sq(3.5, 3.5, 6.5, 6.5)}) (filled_polygon (layer "F.Cu") {sq(10, 10, 19, 19)}))
+  (zone (net 1) (net_name "GND") (layer "B.Cu") (polygon {sq(0, 0, 20, 20)})
+    (filled_polygon (layer "B.Cu") {sq(0.5, 0.5, 19.5, 19.5)}))
+  (gr_rect (start 0 0) (end 20 20) (stroke (width 0.1) (type solid)) (fill no) (layer "Edge.Cuts"))
+)""")
+    vias = stitch.plan(b, "GND", 0.6, 0.3)
+    near = [v for v in vias if 3.5 <= v["x"] <= 6.5 and 3.5 <= v["y"] <= 6.5]
+    assert near, vias
+    for v in near:                                       # clear of the track: its half width, the via's, a clearance
+        assert geom.seg_point_dist((v["x"], v["y"]), (0, 5), (20, 5)) >= 0.1 + 0.3 + 0.25 - 1e-6, v
+
+
 @test(needs=("kicad", "kpy"))
 def final_check_takes_out_a_route_that_touches_another_net():
     """Before anything is written, the route's copper is checked against every other net's copper, pads and copper

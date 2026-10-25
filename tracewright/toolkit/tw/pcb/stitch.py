@@ -85,12 +85,48 @@ def islands(b, net):
     return isl, comp, main
 
 
+def _others(b, net):
+    """Every other net's copper a via passes through on its way down: tracks on any layer, vias, pads (and holes)."""
+    segs = []
+    for t in b.tracks:
+        if t.net != net:
+            pts = geom.arc_points(t.a, t.mid, t.b) if t.mid else [t.a, t.b]
+            segs += [(a, c, t.w / 2) for a, c in zip(pts, pts[1:])]
+    vias = [((v.x, v.y), v.d / 2, v.drill / 2) for v in b.vias if v.net != net]
+    pads = [(pl, geom.bbox(pl)) for p in b.pads() if p.net != net or not p.net for pl in p.polys]
+    holes = [((p.x, p.y), max(p.drill_w, p.drill_h) / 2) for p in b.pads() if p.drill]
+    holes += [((v.x, v.y), v.drill / 2) for v in b.vias if v.net == net]          # its own vias' holes too
+    return segs, vias, pads, holes
+
+
+def _clear(q, r, hole_r, others, clearance, h2h=0.25):
+    """A via of radius r at q keeps `clearance` from every other net's copper on every layer, and its hole `h2h` from
+    every other hole."""
+    segs, vias, pads, holes = others
+    reach = r + clearance
+    for a, c, hw in segs:
+        if min(a[0], c[0]) - hw - reach <= q[0] <= max(a[0], c[0]) + hw + reach and \
+                min(a[1], c[1]) - hw - reach <= q[1] <= max(a[1], c[1]) + hw + reach and \
+                geom.seg_point_dist(q, a, c) < hw + reach:
+            return False
+    for pos, vr, dr in vias:
+        if geom.dist(q, pos) < vr + reach or geom.dist(q, pos) < dr + hole_r + h2h:
+            return False
+    for pl, (x0, y0, x1, y1) in pads:
+        if x0 - reach <= q[0] <= x1 + reach and y0 - reach <= q[1] <= y1 + reach and \
+                (geom.inside(q, pl) or _dist_to_edges(q, pl) < reach):
+            return False
+    return all(geom.dist(q, pos) >= hr + hole_r + h2h for pos, hr in holes)
+
+
 def plan(b, net, via_d=0.6, via_drill=0.3, clearance=0.25):
-    """Vias that join every stray island to the main copper: [{'net', 'x', 'y', 'd', 'drill'}]."""
+    """Vias that join every stray island to the main copper: [{'net', 'x', 'y', 'd', 'drill'}]. Each keeps clear of
+    every other net's copper on every layer it passes (a pour island on one layer can sit over a track on another)."""
     isl, comp, main = islands(b, net)
     if main is None:
         return []
     need = via_d / 2 + clearance
+    others = _others(b, net)
     mains = [(l, pl) for k, (l, pl, bx) in enumerate(isl) if comp[k] == main]
     out, done = [], set()
     for k, (l, pl, bx) in enumerate(isl):
@@ -116,13 +152,15 @@ def plan(b, net, via_d=0.6, via_drill=0.3, clearance=0.25):
         cands.sort()
         for _, q in cands[:200]:
             for ml, mpl in mains:
-                if ml != l and geom.inside(q, mpl) and _dist_to_edges(q, mpl) >= need:
+                if ml != l and geom.inside(q, mpl) and _dist_to_edges(q, mpl) >= need and \
+                        _clear(q, via_d / 2, via_drill / 2, others, clearance):
                     pt = q
                     break
             if pt:
                 break
         if pt:
             out.append({"net": net, "x": round(pt[0], 3), "y": round(pt[1], 3), "d": via_d, "drill": via_drill})
+            others[1].append((pt, via_d / 2, via_drill / 2))             # the next one keeps its hole off this one
             done.add(comp[k])
     return out
 

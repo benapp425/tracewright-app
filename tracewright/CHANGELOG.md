@@ -3,6 +3,43 @@
 All notable changes to Tracewright. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [2.0.0] - 2026-10-25
+
+Claude decides what the board should do; new engines do the drawing. The route is planned before it is drawn, buses run side by side, a solver places the parts, and the schematic follows the signal.
+
+On 59 public boards (PCBench), routed with the app's default time limits and judged by KiCad's DRC, the router now routes 43 completely and 38 with no copper errors, where 1.2 routed 31 and 23 and Freerouting 23 and 17; it connects 96 % of the nets (1.2: 88 %).
+
+### Added
+- **The route planned first.** On boards with four or more routing layers or more than 60 nets, the router first cuts the board into tiles of about a millimetre, gives each tile edge the tracks that fit across it and each tile its via spots, and plans every net's channel and layers so that none is asked to hold more than fits. Each net is then drawn inside its channel; nets that collide share a rising price until they move apart, and every few rounds the plan moves the ones still colliding. tracewright.json `route.plan` (true, false, "auto").
+- **The other way, when nets stay open.** A route that leaves nets open is run again from the same start the other way (without the plan if it used one, with it if not), and the result with fewer nets open goes onto the board. A board with a breakout negotiates from its escapes first and tries the plan as its fallback. `route.fallback`.
+- **Where the board is short of room, before and after routing.** The routability check runs the route plan on the board as it stands and names the spots where the channels cannot hold the tracks, with the parts there; after a route, Board › Routing lists the same, and a click flies there. A board short of room is fixed by moving parts, not by routing longer.
+- **Buses side by side.** Three or more signals between the same two parts route as a bus: the middle one first, each next one beside the last at the track pitch, in the order of their pins. `route.buses`.
+- **A tidy pass.** After the route, each net is redrawn within a millimetre of where it runs with corners priced much higher, and kept when it has fewer corners, no more vias and no extra length. Sidesteps the grid left go. `route.tidy`.
+- **Ways to route.** Board › Routing › Ways to route routes copies of the board several ways (planned, few vias, dense, Freerouting) and lists each with its open nets, DRC errors, vias, length, corners and a picture of its copper, the best marked. Use this makes one the board's routing, as one undo step; the board is not touched before.
+- **A placement solver.** Claude sets the rules (near a pin, together, apart, at an edge, on a side); the solver places the parts: chips where their connections pull them, inside their floorplan blocks; each decoupling capacitor, pull-up and series part at the pin it serves; nothing overlapping, with room kept round each chip for its tracks to get out; then the moves, turns and swaps that shorten the connections. On a board that is already placed it only improves. On four or more layers it checks its result against the route plan, gives the crowded parts more room, and keeps the board as it was when its own placement would be harder to route. The `arrange` tool and `./tw arrange`.
+- **The data sheet's typical application.** Claude finds where a part's data sheet shows its typical application circuit and layout example, reads those pages, and draws the circuit from them with this design's values, citing the page.
+- **Schematics in signal flow.** A page's blocks are laid out by flow: a block with an input connector (power, USB, battery, debug) first, one with an output connector last, the rest by the signals and supplies they share; in columns when that takes no more room than rows.
+- **A readability score.** The schematic report scores each sheet 0 to 100 for how it reads (wire crossings, corners, crowded labels, page fill, flow, the critic's findings) and says what costs it.
+- **A route always ends.** Every route has a time limit: Board › Routing › Time limit (automatic is 5 minutes and 5 seconds a net, 30 minutes at most), or `minutes` for one run. Past it no search starts, each pass winds down within seconds, and the route puts on the board what it has; the nets left open say the limit came first. A route you stop (the turn interrupted) ends at once and writes nothing.
+- **A final check before anything is written.** The route's own copper is checked against every other net's copper, pads and copper text. A route that touches another net, or comes within half the clearance of it, is taken back out and its net named open with why: a short never reaches the board. On the 41 benchmark boards KiCad found clean, it takes out nothing.
+- **What would help.** A route that leaves nets open says what would get them through: more time, a pad walled in (and where), too little room between the parts it names, too few layers, or vias in pads under a ball grid (only with your OK).
+- **A router benchmark.** `python3 -m tw.route.bench` prepares boards (a project, or a bare `.kicad_pcb`), routes them, puts the copper on and judges it with KiCad's DRC: nets open, copper errors added, vias, length, detours, corners per 10 mm and sidesteps.
+
+### Changed
+- **HDI only with your OK.** A run in which Claude turns HDI on (vias in pads, laser microvias, blind vias) is held for your approval, since it costs more at the fab; the project keeps HDI off until you approve. Claude asks first and tries through vias before HDI.
+- **The time budget** (tracewright.json `route.budget_s`) is part of the time limit now: past 40 % of the limit, nothing more is ripped up and the rest is routed where it fits.
+- **Rip-up is much faster.** Every routing profile's raster is one array, so a stamp marks them all at once, and taking a net out redraws only the pieces of other nets it uncovers. The negotiation counts claims on each cell instead of stamping, so a round on a dense board takes seconds where it took minutes.
+
+### Fixed
+- **Pads turned against their footprint.** A pad whose line in the file has no angle sits at 0 degrees on the board; it was read at its footprint's angle, so a connector placed at 90 degrees with pads turned the other way had the wrong pad outlines in the router and the checks (a track could run into a pad).
+- **Copper the router did not see.** Copper drawings and text in footprints and on the board (logos, net ties), lines on the Margin layer, a pad's or footprint's own clearance, a pad's solder-mask opening (another net's track there would be bare copper beside the pad), and the board's hole clearance round unplated holes are all kept clear of now. A copper drawing that extends a pad belongs to that pad's net, a shorting jumper's line leaves its pads reachable, a closed Margin outline with pads on both sides is taken for a drawing rather than a wall, and where an old board's wide solder-mask margin (KiCad 5's 0.254 mm) would close the gap between two pads that a track passes, the gap stays open.
+- **Vias and tracks below the board's minimums.** A net class's via or track smaller than the board's own minimum hole, via, ring or track width is made up to it. The fan-out vias and neck-down tracks under fine-pitch parts stay the fab's smallest, and the route lowers the board's minimums to them where they are used, as before.
+- **Vias that join a cut-off piece of a pour** keep clear of other nets' copper on every layer they pass through; one could land on a track on the far side of the board (a short).
+- **Copper text of several lines** is kept clear of whole; the router saw only its first line and ran tracks through the rest.
+- **Pads with a drill offset** have their copper where KiCad draws it.
+- **Board outlines drawn twice or with a hair's gap** close; one that does not close at all is routed inside the hull of its lines, with a note.
+- **Power QFNs read as ball grids.** A TI HotRod package's inner pads are no longer taken for a BGA (the breakout ran on two buck converters).
+
 ## [1.2.0] - 2026-10-10
 
 Dense boards: BGAs and fine-pitch connectors broken out the way a person starts them, the pins planned from the layout, and the route negotiated.
