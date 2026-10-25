@@ -787,6 +787,8 @@ class GridRoute:
         or more routing layers, a breakout, or more than 60 nets to route -- where nets compete for the channels."""
         if self.sketch:
             return False
+        if getattr(self, "plan_override", None) is not None:      # the fallback's other way
+            return self.plan_override
         v = ((getattr(self.p, "cfg", None) or {}).get("route") or {}).get("plan", "auto")
         if v in (True, False):
             return v
@@ -1685,6 +1687,28 @@ def route(project=None, nets=None, engine="grid", clear=False, apply=True, on_pr
     g = GridRoute(project, nets=nets, clear=clear, on_progress=on_progress, log=log, v2=v2, sketch=sketch).setup()
     g.budget_s = budget_s
     summary, segs, vias = g.run()
+    fallback = ((getattr(project, "cfg", None) or {}).get("route") or {}).get("fallback", True)
+    if summary.get("failed") and fallback and not sketch and nets is None:
+        # nets left open: the same board routed the other way (with the plan, or without it) from the same start, and
+        # the better kept -- one way stalls where the other does not
+        planned = g._use_plan(g.jobs())
+        log(f"  {len(summary['failed'])} nets open: routing again {'without' if planned else 'with'} the route plan")
+        alt = GridRoute(project, nets=nets, clear=clear, on_progress=lambda ev: None, log=log, v2=v2, sketch=sketch)
+        alt.plan_override = not planned
+        alt.setup()
+        alt.budget_s = budget_s
+        try:
+            s2, segs2, vias2 = alt.run()
+        except Exception as e:                           # the other way failing leaves the first as it was
+            log(f"  the other way stopped: {type(e).__name__}: {e}")
+            s2 = None
+        if s2 is not None and (len(s2["failed"]), s2["vias"]) < (len(summary["failed"]), summary["vias"]):
+            log(f"  kept the other way: {len(s2['failed'])} nets open instead of {len(summary['failed'])}")
+            g, summary, segs, vias = alt, s2, segs2, vias2
+            summary["fallback"] = "without the plan" if planned else "with the plan"
+            for r in g.Rt.routes:                        # the live view shows the copper kept
+                if not r.get("fixed"):
+                    g._emit("routed", r["net"], r)
     out = {"summary": summary}
     _report(project, g, summary)
     if apply and (segs or vias or clear):

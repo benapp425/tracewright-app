@@ -324,10 +324,11 @@ def main(argv=None):
     rows = []
     work = [(r, engine, budget, opts, tag) for r in roots]
     if jobs > 1:
-        from concurrent.futures import ProcessPoolExecutor
+        from concurrent.futures import ProcessPoolExecutor, as_completed
         with ProcessPoolExecutor(jobs) as ex:
-            it = ex.map(_one, work)
-            for m in it:
+            futs = [ex.submit(_one, w) for w in work]
+            for f in as_completed(futs):                # each as it finishes (a slow board does not hold the rest back)
+                m = f.result()
                 rows.append(m)
                 print(json.dumps(m), flush=True)
                 if outf:
