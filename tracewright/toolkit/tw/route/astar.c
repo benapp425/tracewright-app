@@ -245,3 +245,83 @@ long astar(int nx, int ny, int nl,
     free(g); free(came);
     return n;
 }
+
+/* ---------------------------------------------------------------- the route plan's search (tw/route/plan.py)
+ * A coarse grid of tiles per layer. Steps cost what the plan's negotiation says: ce = step east from (i, j), cn = step
+ * north (+y) from (i, j), the same both ways; a negative cost is no step. A via changes to any other layer inside a tile
+ * at cv (negative: no via there). A bend costs `bend`. The estimate is hmin times the tile distance to the targets' box.
+ * Returns the path length (written to out as l*N + idx, source to target), -1 no path, -3 out of memory. */
+long gr_search(int nx, int ny, int nl, const float *ce, const float *cn, const float *cv,
+               const int32_t *src, long nsrc, const uint8_t *tmask, int ti0, int ti1, int tj0, int tj1,
+               float bend, float hmin, int32_t *out, long out_cap)
+{
+    const long N = (long)nx * ny;
+    const long S = (long)nl * N * 5;
+    float *g = (float *)malloc(sizeof(float) * S);
+    int32_t *came = (int32_t *)malloc(sizeof(int32_t) * S);
+    if (!g || !came) { free(g); free(came); return -3; }
+    for (long k = 0; k < S; k++) g[k] = 1e30f;
+    heap_n = 0;
+    static const int GX[4] = {1, 0, -1, 0}, GY[4] = {0, 1, 0, -1};
+#define GH(idx) ({ int _j = (int)((idx) / nx), _i = (int)((idx) % nx); \
+        int _dx = (_i < ti0) ? ti0 - _i : ((_i > ti1) ? _i - ti1 : 0); \
+        int _dy = (_j < tj0) ? tj0 - _j : ((_j > tj1) ? _j - tj1 : 0); \
+        hmin * (float)(_dx + _dy); })
+    for (long k = 0; k < nsrc; k++) {
+        long v = src[k];
+        if (v < 0 || v >= (long)nl * N) continue;
+        long s = v * 5 + 4;
+        if (g[s] > 0) { g[s] = 0; came[s] = -1; hpush(GH(v % N), 0, (int32_t)s); }
+    }
+    long found = -1;
+    while (heap_n > 0) {
+        item_t it = hpop();
+        long s = it.s;
+        if (it.g > g[s]) continue;
+        int d = (int)(s % 5);
+        long v = s / 5;
+        int l = (int)(v / N);
+        long idx = v % N;
+        if (tmask[v]) { found = s; break; }
+        int j = (int)(idx / nx), i = (int)(idx % nx);
+        for (int nd = 0; nd < 4; nd++) {
+            if (d != 4 && ((nd + 2) & 3) == d) continue;          /* no turning back */
+            int ni = i + GX[nd], nj = j + GY[nd];
+            if (ni < 0 || nj < 0 || ni >= nx || nj >= ny) continue;
+            float c;
+            if (nd == 0) c = ce[l * N + idx];
+            else if (nd == 2) c = ce[l * N + idx - 1];
+            else if (nd == 1) c = cn[l * N + idx];
+            else c = cn[l * N + idx - nx];
+            if (c < 0) continue;
+            if (d != 4 && d != nd) c += bend;
+            long nidx = (long)nj * nx + ni;
+            long ns = ((long)l * N + nidx) * 5 + nd;
+            float ng = it.g + c;
+            if (ng < g[ns]) { g[ns] = ng; came[ns] = (int32_t)s; hpush(ng + GH(nidx), ng, (int32_t)ns); }
+        }
+        float vc = cv[idx];
+        if (vc >= 0) {
+            for (int ol = 0; ol < nl; ol++) {
+                if (ol == l) continue;
+                long ns = ((long)ol * N + idx) * 5 + 4;
+                float ng = it.g + vc;
+                if (ng < g[ns]) { g[ns] = ng; came[ns] = (int32_t)s; hpush(ng + GH(idx), ng, (int32_t)ns); }
+            }
+        }
+    }
+    long n = -1;
+    if (found >= 0) {
+        n = 0;
+        long s = found;
+        while (s >= 0) {
+            if (n >= out_cap) { n = -4; break; }
+            out[n++] = (int32_t)(s / 5);
+            s = came[s];
+        }
+        if (n > 0)
+            for (long a = 0, b = n - 1; a < b; a++, b--) { int32_t t = out[a]; out[a] = out[b]; out[b] = t; }
+    }
+    free(g); free(came);
+    return n;
+}

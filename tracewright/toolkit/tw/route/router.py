@@ -84,6 +84,10 @@ def _lib():
         PF = np.ctypeslib.ndpointer(np.float32, flags="C_CONTIGUOUS")
         L.astar.argtypes = ([ctypes.c_int] * 3 + [P8, P8, ctypes.c_void_p, ctypes.c_void_p, P32, ctypes.c_long, P8] + [ctypes.c_int] * 8
                             + [ctypes.c_float] * 3 + [PF, PF, PF] + [ctypes.c_float, ctypes.c_int, ctypes.c_long, P32, ctypes.c_long])
+        if hasattr(L, "gr_search"):                  # the route plan's coarse search (tw/route/plan.py)
+            L.gr_search.restype = ctypes.c_long
+            L.gr_search.argtypes = ([ctypes.c_int] * 3 + [PF, PF, PF, P32, ctypes.c_long, P8] + [ctypes.c_int] * 4
+                                    + [ctypes.c_float] * 2 + [P32, ctypes.c_long])
         _LIB = L
     return _LIB
 
@@ -191,8 +195,14 @@ class Board:
         for p in dump["pads"]:
             if p["net"]:
                 self.code(p["net"])
-        self.T = {pr: [np.full((self.ny, self.nx), -1, dtype=np.int32) for _ in self.layers] for pr in profiles}
-        self.V = {pr: [np.full((self.ny, self.nx), -1, dtype=np.int32) for _ in self.layers] for pr in profiles}
+        # every profile's raster in one array (profile, layer, y, x), so one stamp marks them all at once; T[profile][layer]
+        # and V[profile][layer] are views into it
+        self.pidx = {p: i for i, p in enumerate(profiles)}
+        nl = len(self.layers)
+        self.TA = np.full((len(profiles), nl, self.ny, self.nx), -1, dtype=np.int32)
+        self.VA = np.full((len(profiles), nl, self.ny, self.nx), -1, dtype=np.int32)
+        self.T = {p: [self.TA[i, li] for li in range(nl)] for p, i in self.pidx.items()}
+        self.V = {p: [self.VA[i, li] for li in range(nl)] for p, i in self.pidx.items()}
         gx = self.x0 + np.arange(self.nx) * RES
         gy = self.y0 + np.arange(self.ny) * RES
         self.GX, self.GY = np.meshgrid(gx, gy)
@@ -244,7 +254,11 @@ class Board:
         return j0, j1, i0, i1
 
     def _mark(self, arr, sl, mask, code):
-        sub = arr[sl]
+        self._mark3(arr[sl], mask, code)
+
+    @staticmethod
+    def _mark3(sub, mask, code):
+        """Cells under `mask` (any shape, a view of the raster): free -> code, another net's -> nobody's (-2)."""
         if code < 0:
             sub[mask] = code
             return
@@ -252,6 +266,24 @@ class Board:
         other = mask & (sub >= 0) & (sub != code)
         sub[free] = code
         sub[other] = -2
+
+    def _thresholds(self, cls, extra, bare):
+        """Per profile (in pidx order): the distance under which a track's centre, and a via's, may not be."""
+        key = (cls, round(extra, 6), bare)
+        th = self.__dict__.setdefault("_thr", {}).get(key)
+        if th is None:
+            hc = getattr(self, "hole_cl", 0.0)
+            tt, vv = [], []
+            for pname, pr in self.profiles.items():
+                cl = extra if bare else self.clearance(cls, pname) + extra
+                tt.append(cl + pr.hw - 1e-6)
+                v = cl + pr.vr
+                if hc and not bare:                       # a via's hole keeps the board's hole clearance from it too
+                    v = max(v, hc + pr.via_drill / 2 + extra)
+                vv.append(v - 1e-6)
+            th = (np.array(tt)[:, None, None], np.array(vv)[:, None, None])
+            self._thr[key] = th
+        return th
 
     def stamp_window(self, cls, kind, geom, extra=0.0):
         """The cells (j0, j1, i0, i1) a stamp of this copper can touch."""
@@ -291,19 +323,16 @@ class Board:
             dist = np.maximum(_seg_dist(PX, PY, ax, ay, bx, by) - h, 0)
         else:
             dist = np.maximum(np.hypot(PX - cx, PY - cy) - r, 0)
-        for pname, pr in self.profiles.items():
-            cl = extra if bare else self.clearance(cls, pname) + extra
-            for li, lname in enumerate(self.layers):
-                if lname not in layers:
-                    continue
-                if not via_only:
-                    self._mark(self.T[pname][li], sl, dist < cl + pr.hw - 1e-6, code)
-                vcode = -2 if block_all_vias else code
-                vthr = cl + pr.vr
-                hc = getattr(self, "hole_cl", 0.0)
-                if hc and not bare:                       # a via's hole keeps the board's hole clearance from it too
-                    vthr = max(vthr, hc + pr.via_drill / 2 + extra)
-                self._mark(self.V[pname][li], sl, dist < vthr - 1e-6, vcode)
+        tthr, vthr = self._thresholds(cls, extra, bare)
+        mt = None if via_only else dist[None] < tthr          # every profile at once
+        mv = dist[None] < vthr
+        vcode = -2 if block_all_vias else code
+        for li, lname in enumerate(self.layers):
+            if lname not in layers:
+                continue
+            if mt is not None:
+                self._mark3(self.TA[:, li, j0:j1, i0:i1], mt, code)
+            self._mark3(self.VA[:, li, j0:j1, i0:i1], mv, vcode)
 
     def _outline(self, ol, holes, edge_cl=0.3):
         inside = _poly_dist(self.GX, self.GY, ol) == 0
@@ -321,9 +350,15 @@ class Board:
         for p in self.d["pads"]:
             cls = self.net_class.get(p["net"], "Default")
             smd = len(p["layers"]) == 1
+            # on an outer layer the pad's solder-mask opening reaches `mask` past its copper: another net's track there
+            # would be bare copper beside the pad (KiCad's solder-mask bridge), so it keeps that far off too
+            ccl = self.class_cl.get(cls, 0.15)
+            mx = max(0.0, float(p.get("mask") or 0.0) - ccl)
+            lc = max(0.0, float(p.get("clearance") or 0.0) - ccl)   # the pad's own clearance, when larger than its class's
             for lname, pl in p["shape"].items():
                 for poly in pl:
-                    self.stamp(p["net"] or f"__nc_{p['ref']}_{p['num']}", cls, [lname], "poly", poly["outline"])
+                    self.stamp(p["net"] or f"__nc_{p['ref']}_{p['num']}", cls, [lname], "poly", poly["outline"],
+                               extra=max(lc, mx if lname in ("F.Cu", "B.Cu") else 0.0))
                     # no vias in pads, whatever the net (SMD: solder wicking; plated pads: pointless and
                     # the drill would cut the pad)
                     self.stamp("", cls, [lname], "poly", poly["outline"], via_only=True, block_all_vias=True,
@@ -393,42 +428,43 @@ class Board:
 
     def snapshot(self):
         """Remember the fixed copper; Router.rebuild() returns to it and re-stamps the routes."""
-        self.T0 = {k: [a.copy() for a in v] for k, v in self.T.items()}
-        self.V0 = {k: [a.copy() for a in v] for k, v in self.V.items()}
+        self.T0A, self.V0A = self.TA.copy(), self.VA.copy()
+        nl = len(self.layers)
+        self.T0 = {p: [self.T0A[i, li] for li in range(nl)] for p, i in self.pidx.items()}
+        self.V0 = {p: [self.V0A[i, li] for li in range(nl)] for p, i in self.pidx.items()}
+
+    def fixed(self):
+        """The fixed copper as remembered (to put back with set_fixed)."""
+        return (self.T0A, self.V0A, self.T0, self.V0)
+
+    def set_fixed(self, saved):
+        self.T0A, self.V0A, self.T0, self.V0 = saved
 
     def restore(self):
-        for k in self.T:
-            for li in range(len(self.layers)):
-                self.T[k][li][...] = self.T0[k][li]
-                self.V[k][li][...] = self.V0[k][li]
+        self.TA[...] = self.T0A
+        self.VA[...] = self.V0A
 
     def restore_window(self, j0, j1, i0, i1):
-        sl = (slice(j0, j1), slice(i0, i1))
-        for k in self.T:
-            for li in range(len(self.layers)):
-                self.T[k][li][sl] = self.T0[k][li][sl]
-                self.V[k][li][sl] = self.V0[k][li][sl]
+        self.TA[:, :, j0:j1, i0:i1] = self.T0A[:, :, j0:j1, i0:i1]
+        self.VA[:, :, j0:j1, i0:i1] = self.V0A[:, :, j0:j1, i0:i1]
 
     # ---------------------------------------------------------------- legality for one net
     def legal(self, net, prof, static=False):
         """(lt [layers, N] uint8 track-legal cells per layer, lv [N] uint8 via-legal cells: every layer) for `net`;
         neck areas use the neck profile. static: ignore routed nets (fixed copper only)."""
         c = self.code(net)
-        T, V = (self.T0, self.V0) if static else (self.T, self.V)
+        TA, VA = (self.T0A, self.V0A) if static else (self.TA, self.VA)
         pr = self.profiles[prof]
 
-        def ok(arrs):
-            return [((a == -1) | (a == c)) for a in arrs]
-        t = ok(T[prof]); v = ok(V[prof])
+        def ok(A, p):
+            a = A[self.pidx[p]]
+            return (a == -1) | (a == c)
+        t = ok(TA, prof); v = ok(VA, prof)
         if pr.neck:
-            tn = ok(T[pr.neck]); vn = ok(V[pr.neck])
-            t = [np.where(self.neck_mask, a, b) for a, b in zip(tn, t)]
-            v = [np.where(self.neck_mask, a, b) for a, b in zip(vn, v)]
-        lt = np.stack([a.ravel() for a in t]).astype(np.uint8)
-        lv = self.via_ok.copy()
-        for a in v:
-            lv &= a
-        lv = lv.ravel()
+            t = np.where(self.neck_mask[None], ok(TA, pr.neck), t)
+            v = np.where(self.neck_mask[None], ok(VA, pr.neck), v)
+        lt = t.reshape(len(self.layers), -1).astype(np.uint8)
+        lv = (self.via_ok & v.all(axis=0)).ravel()
         nv = getattr(self, "no_vias", {}).get(net)
         if nv is not None:
             lv = lv & ~nv
@@ -462,6 +498,7 @@ class Router:
         self.hist = np.zeros(len(board.layers) * board.N, dtype=np.float32)    # PathFinder history: contested cells
         self.use_hist = False
         self.pf = None       # a negotiation's prices: {"hist": [layers * N], "pres": cost of a cell another net holds}
+        self._on_occ = {}    # in a light negotiation: the routes counted in occ_t / occ_v, not stamped
 
     # ------------------------------------------------------------------ A*
     def layer_costs(self, fcu_factor=1.0):
@@ -718,9 +755,18 @@ class Router:
         may use (a breakout's escape: its ball field and its side's way out). With self.pf set (a negotiation,
         driver.GridRoute._pathfinder) other nets' tracks are a price, not a wall: the search runs on the fixed copper,
         a cell another net's copper holds costs pf["pres"] more, and pf["hist"] keeps what was contested before."""
-        lt, lv = self.B.legal(net, prof)
         held = vca = None
-        if self.pf is not None:
+        if self._light():                                # other nets' copper from the claim counts
+            lt_s, lv_s = self.B.legal(net, prof, static=True)
+            ht, hv = self.occ_held(net)
+            pc = self.pf["hist"] + np.where(ht, np.float32(self.pf["pres"]), np.float32(0))
+            cell_cost = pc if cell_cost is None else cell_cost + pc
+            vca = np.where(hv, np.float32(self.pf["pres"] * PF_VIA), np.float32(0))
+            held = (lt_s & ~ht.reshape(lt_s.shape)).astype(np.uint8)
+            lt, lv = lt_s, lv_s
+        else:
+            lt, lv = self.B.legal(net, prof)
+        if self.pf is not None and not self._light():
             lt_s, lv_s = self.B.legal(net, prof, static=True)
             pc = self.pf["hist"] + np.where((lt_s > lt).ravel(), np.float32(self.pf["pres"]), np.float32(0))
             cell_cost = pc if cell_cost is None else cell_cost + pc
@@ -794,14 +840,77 @@ class Router:
 
     def add(self, net, prof, segs, vias, fixed=False):
         B = self.B
+        rec = {"net": net, "profile": prof, "segments": segs, "vias": vias, "fixed": fixed}
+        self.routes.append(rec)
+        if self._light():                                # a negotiation: its copper is a count, not a wall
+            self._occ(rec, 1)
+            self._on_occ[id(rec)] = rec
+            return rec
         for lname, a, b, w in segs:
             B.stamp_track(net, lname, a, b, w)
         for pos, dv, dr in vias:
             B.stamp_via(net, pos, dv, drill=dr)
-        rec = {"net": net, "profile": prof, "segments": segs, "vias": vias, "fixed": fixed}
-        self.routes.append(rec)
         self._on_grid[id(rec)] = (rec, self._windows(rec))
         return rec
+
+    # ------------------------------------------------------------------ a negotiation's claim counts
+    def _light(self):
+        return self.pf is not None and self.pf.get("light")
+
+    def occ_start(self):
+        """Count, per layer and cell, how many routes' copper claims it (a track's centre of the default class could not be
+        there), and per cell how many keep a via out. Routes added from here on go to these counts only (Router.pf
+        "light"): ripping one subtracts it, with nothing to redraw."""
+        B = self.B
+        nl = len(B.layers)
+        self.occ_t = np.zeros((nl, B.ny, B.nx), np.uint16)
+        self.occ_v = np.zeros((B.ny, B.nx), np.uint16)
+        self.occ_pname = "Default" if "Default" in B.profiles else next(iter(B.profiles))
+        self._on_occ = {}
+
+    def _occ(self, rec, sign):
+        B = self.B
+        pr = B.profiles[self.occ_pname]
+        cls = B.net_class.get(rec["net"], "Default")
+        cl = B.clearance(cls, self.occ_pname)
+        h2h = getattr(B, "h2h", 0.0)
+        for lname, a, b, w in rec["segments"]:
+            if lname not in B.layers:
+                continue
+            li = B.layers.index(lname)
+            j0, j1, i0, i1 = B.stamp_window(cls, "seg", (a[0], a[1], b[0], b[1], w / 2))
+            d = np.maximum(_seg_dist(B.GX[j0:j1, i0:i1], B.GY[j0:j1, i0:i1], a[0], a[1], b[0], b[1]) - w / 2, 0)
+            mt = (d < cl + pr.hw).astype(np.uint16)
+            mv = (d < cl + pr.vr).astype(np.uint16)
+            if sign > 0:
+                self.occ_t[li, j0:j1, i0:i1] += mt
+                self.occ_v[j0:j1, i0:i1] += mv
+            else:
+                self.occ_t[li, j0:j1, i0:i1] -= mt
+                self.occ_v[j0:j1, i0:i1] -= mv
+        for pos, dv, dr in rec["vias"]:
+            j0, j1, i0, i1 = B.stamp_window(cls, "circle", (pos[0], pos[1], dv / 2 + h2h))
+            r = np.hypot(B.GX[j0:j1, i0:i1] - pos[0], B.GY[j0:j1, i0:i1] - pos[1])
+            d = np.maximum(r - dv / 2, 0)
+            mt = (d < cl + pr.hw).astype(np.uint16)
+            mv = ((d < cl + pr.vr) | (r < (dr or dv * 0.45) / 2 + h2h + pr.via_drill / 2)).astype(np.uint16)
+            if sign > 0:
+                self.occ_t[:, j0:j1, i0:i1] += mt[None]
+                self.occ_v[j0:j1, i0:i1] += mv
+            else:
+                self.occ_t[:, j0:j1, i0:i1] -= mt[None]
+                self.occ_v[j0:j1, i0:i1] -= mv
+
+    def occ_held(self, net):
+        """(tracks [layers * N] bool, vias [N] bool): the cells other nets' copper claims (this net's own taken out)."""
+        mine = [r for r in self.routes if r["net"] == net and id(r) in self._on_occ]
+        for r in mine:
+            self._occ(r, -1)
+        try:
+            return (self.occ_t > 0).reshape(-1), (self.occ_v > 0).reshape(-1)
+        finally:
+            for r in mine:
+                self._occ(r, 1)
 
     def _windows(self, rec):
         B = self.B
@@ -810,12 +919,17 @@ class Router:
         out += [B.stamp_window(cls, "circle", (pos[0], pos[1], dv / 2)) for pos, dv, _ in rec["vias"]]
         return out
 
-    def _stamp(self, rec):
+    def _stamp(self, rec, parts=None):
+        """Stamp a route's copper; parts: only these (indices into its segments, then its vias)."""
         B = self.B
-        for lname, a, b, w in rec["segments"]:
-            B.stamp_track(rec["net"], lname, a, b, w)
-        for pos, dv, dr in rec["vias"]:
-            B.stamp_via(rec["net"], pos, dv, drill=dr)
+        ns = len(rec["segments"])
+        parts = None if parts is None else set(int(x) for x in parts)
+        for k, (lname, a, b, w) in enumerate(rec["segments"]):
+            if parts is None or k in parts:
+                B.stamp_track(rec["net"], lname, a, b, w)
+        for k, (pos, dv, dr) in enumerate(rec["vias"]):
+            if parts is None or ns + k in parts:
+                B.stamp_via(rec["net"], pos, dv, drill=dr)
 
     # ------------------------------------------------------------------ rip-up and reroute
     def rip(self, nets):
@@ -829,6 +943,16 @@ class Router:
         and do not depend on order, so the rest of the grid stays as it is."""
         B = self.B
         now = {id(r): r for r in self.routes}
+        if self._light() and not full:                   # a negotiation: counts in and out, nothing redrawn
+            for k in [k for k in self._on_occ if k not in now]:
+                self._occ(self._on_occ.pop(k), -1)
+            for k, r in now.items():
+                if k not in self._on_grid and k not in self._on_occ:
+                    self._occ(r, 1)
+                    self._on_occ[k] = r
+            return
+        if full:
+            self._on_occ = {}
         gone = [w for k, (r, w) in self._on_grid.items() if k not in now]
         kept = {k: v for k, v in self._on_grid.items() if k in now}
         rects = [x for w in gone for x in w]
@@ -838,16 +962,20 @@ class Router:
         else:
             for x in rects:
                 B.restore_window(*x)
+            parts = []                                   # (route, which parts): only what reaches into a restored window
             if rects:
                 R = np.array(rects)
-                def near(w):
+                for k, (r, w) in kept.items():
+                    if not w:
+                        continue
                     W = np.array(w)
-                    return bool(((W[:, None, 0] < R[None, :, 1]) & (R[None, :, 0] < W[:, None, 1]) &
-                                 (W[:, None, 2] < R[None, :, 3]) & (R[None, :, 2] < W[:, None, 3])).any())
-                redo = [r for k, (r, w) in kept.items() if w and near(w)]
-            else:
-                redo = []
-            redo += [r for k, r in now.items() if k not in kept]
+                    hit = ((W[:, None, 0] < R[None, :, 1]) & (R[None, :, 0] < W[:, None, 1]) &
+                           (W[:, None, 2] < R[None, :, 3]) & (R[None, :, 2] < W[:, None, 3])).any(axis=1)
+                    if hit.any():
+                        parts.append((r, np.nonzero(hit)[0]))
+            for r, idx in parts:
+                self._stamp(r, idx)
+            redo = [r for k, r in now.items() if k not in kept]
         for r in redo:
             self._stamp(r)
         self._on_grid = {k: kept[k] if k in kept else (r, self._windows(r)) for k, r in now.items()}
