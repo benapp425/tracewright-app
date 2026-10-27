@@ -41,13 +41,21 @@ def _state(project):
         return {"attempts": []}
 
 
-def record(project, summary):
-    """One route counted: how many nets it left open and how it ended. A board routed in full starts the count again."""
+def record(project, summary, nets=None):
+    """One route counted: how many nets it left open and how it ended (a route of chosen nets counts only for them: each
+    net's failures are kept, so routing the same few again and again also comes to a stop). A route that left nothing
+    open clears its nets' counts; one of the whole board routed in full starts everything again."""
     st = _state(project)
-    failed = summary.get("failed") or {}
-    if not failed:
-        st = {"attempts": [], "routed_at": time.strftime("%Y-%m-%d %H:%M")}
-    else:
+    failed = {_short(n) for n in (summary.get("failed") or {})}
+    fails = st.setdefault("net_fails", {})
+    for n in failed:
+        fails[n] = fails.get(n, 0) + 1
+    for n in (nets or []):                               # asked for and routed this time: its count starts again
+        if _short(n) not in failed:
+            fails.pop(_short(n), None)
+    if not failed and not nets:
+        st = {"attempts": [], "net_fails": {}, "routed_at": time.strftime("%Y-%m-%d %H:%M")}
+    elif failed and not nets:
         st["attempts"] = (st.get("attempts") or [])[-9:] + [{"at": time.strftime("%Y-%m-%d %H:%M"), "open": len(failed),
                                                                "halted": summary.get("halted")}]
     try:
@@ -184,11 +192,17 @@ def changes(project, board=None, gpio=True):
                    "cost": "board", "stage": "board", "do": {"tool": "copper", "args": {"op": "outline"}}, "auto": False, "ask": True})
     # three tries that did not route it: no more retries; the user decides
     last = [a["open"] for a in tries[-TRIES:]]
+    stuck = sorted(n for n, k in (st.get("net_fails") or {}).items() if k >= TRIES and n in out["open_nets"])
     if len(tries) >= TRIES and (len(last) < 2 or min(last) >= last[0] * 0.8):
         out["stop"] = True
         ch[:] = [c for c in ch if c["id"] not in ("open", "time")]
         out["lines"].append(f"{len(tries)} tries have not routed it ({', '.join(str(n) for n in last)} nets open): "
                             "what is left needs a change to the design, not another try.")
+    elif stuck:
+        out["stop"] = True
+        ch[:] = [c for c in ch if c["id"] not in ("open", "time")]
+        out["lines"].append(f"{', '.join(stuck[:6])} failed {TRIES} times or more: routing {'them' if len(stuck) > 1 else 'it'} "
+                            "again will not help; the design must change where they fail.")
     order = {"free": 0, "time": 1, "board": 2, "fab": 3}
     rank = {"pins": 0, "walled": 1, "room": 2, "time": 3, "open": 4, "layers": 5, "size": 6, "hdi": 7}
     ch.sort(key=lambda c: (order[c["cost"]], rank.get(c["id"].split(":")[0], 9)))

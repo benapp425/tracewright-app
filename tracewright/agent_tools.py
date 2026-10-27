@@ -987,7 +987,8 @@ def tool_list(rt, app):
                   "there): " + "; ".join(f"{c['nets']} nets at ({c['at'][0]:.0f}, {c['at'][1]:.0f}) mm on {c['layer']}"
                                          for c in s["contested"][:6]) if failed and s.get("contested") else "")
                + ("\nNets are still open on a dense board: route with engine freerouting and finish true completes them "
-                  "with what is routed held fixed." if failed and not s.get("finished_by") and engine == "grid" else "")
+                  "with what is routed held fixed." if failed and not s.get("finished_by") and engine == "grid" and
+                  any("no path even on the fixed copper" not in str(w) for w in failed.values()) else "")
                + ("\nWhat would help:\n" + "\n".join(f"- {a}" for a in s["advice"]) if s.get("advice") else ""))
         if engine == "freerouting":
             txt = f"freerouting: {_json(s)}"

@@ -5751,6 +5751,12 @@ finish(env.project({root!r}))
         redesign.record(proj, {"failed": {"/X": "", "/Y": "", "/Z": ""}})
     rd = redesign.changes(proj, gpio=False)
     assert rd["stop"] and not any(c["id"] in ("open", "time") for c in rd["changes"]), rd
+    os.remove(os.path.join(proj.build, "redesign.json"))      # the same few nets routed again and again: a stop too
+    net = rd["open_nets"][0]
+    for _ in range(3):
+        redesign.record(proj, {"failed": {"/" + net: "(1, 1) (no path even on the fixed copper)"}}, nets=["/" + net])
+    rd = redesign.changes(proj, gpio=False)
+    assert rd["stop"] and net in rd["lines"][-1], rd["lines"]
 
 
 @test(needs=("kicad",))
