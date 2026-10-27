@@ -1081,8 +1081,56 @@ export class BoardView {
     } catch (e) { this.routing = { error: e.message }; }
     this.routingLoading = false;
     if (this.routingAgain) return this.loadRouting(true);   // a change came in while it was reading: what it read is old
+    this.redesign = null;
+    if (this.routing.report_at && (this.routing.nets || []).some((n) => n.status === "unrouted")) {
+      api(`${P}/redesign`).then((d) => { this.redesign = d; if (this.panel === "routing") this.renderLayers(); }).catch(() => {});
+    }
     if (this.panel === "routing") this.renderLayers();
     return this.routing;
+  }
+
+  // a route left nets open: the design changes that would get it routed, cheapest first (tw.redesign)
+  redesignPanel(box) {
+    const D = this.redesign;
+    if (!D || !D.open || !(D.changes || []).length) return;
+    const COST = { free: ["ok", "Free"], time: ["", "Takes time"], board: ["warn", "Costs more"], fab: ["bad", "Fab option"] };
+    const card = h("div.dn-rb.rd-card", { "data-verdict": D.stop ? "impossible" : "tight" },
+      h("div.rt-line", icon("git-branch", 12), h("b.grow", D.open > 1 ? `${D.open} nets left open: what would get them routed` : "1 net left open: what would get it routed")),
+      D.stop ? h("div.dn-lines", h("div", D.lines[D.lines.length - 1])) : null);
+    for (const c of D.changes.slice(0, 8)) {
+      const tag = COST[c.cost] || ["", c.cost];
+      const act = c.id === "pins"
+        ? h("button.btn.sm.primary", { onclick: (e) => this.movePins(e.currentTarget) }, "Move pins…")
+        : h("button.btn.sm", { "data-tip": c.ask ? "Writes the request to Claude for you to send: it changes what the board costs or how it is made" : "Writes the request to Claude for you to send",
+            onclick: () => this.ws.ask(`${c.ask ? "Go ahead with this change" : "Make this change"}: ${c.title} (${c.detail}) Then route the board again.`) }, "Ask Claude");
+      card.appendChild(h("div.rd-row", { "data-change": c.id },
+        h("div.rt-line", h("b.grow", c.title), h("span.dn-tag." + tag[0], tag[1])),
+        h("div.rd-detail", c.detail),
+        c.moves && c.moves.length ? h("div.rd-moves", c.moves.slice(0, 8).map((m) => h("div", m))) : null,
+        h("div.pl-add", act)));
+    }
+    box.appendChild(card);
+  }
+
+  // GPIO moved to the pins that face their parts (tw.gpioswap): the proposal, then (if the user agrees) the schematic
+  // drawn again on the new pins, the board updated and the moved nets unrouted
+  async movePins(b) {
+    if (b) b.disabled = true;
+    const P = `/api/projects/${encodeURIComponent(this.pid)}/pins`;
+    let pl;
+    try { pl = await api(`${P}?kind=gpio`); }
+    catch (e) { toast(e.message, "error"); if (b) b.disabled = false; return; }
+    if (b) b.disabled = false;
+    if (!pl.moves.length) { toast(pl.lines[0] || "Nothing to move", "info", 5000); return; }
+    const ok = await confirmDialog({ title: "Move these GPIO lines?", ok: "Move them",
+      text: `${pl.lines[0]}.\n\n${pl.lines.slice(1, 40).join("\n")}\n\nThe schematic is drawn again on the new pins and the board updated; the moved nets are unrouted. Your firmware's pin map changes (docs/pin-plan.md lists every move).` });
+    if (!ok) return;
+    toast("Drawing the schematic on the new pins…", "info", 4000);
+    try {
+      const r = await api(P, { body: { kind: "gpio" } });
+      toast(`${r.moves} GPIO lines moved. Route the board again to connect them.`, "ok", 7000);
+    } catch (e) { toast(e.message, "error"); }
+    this.routing = null; this.loadRouting(true);
   }
 
   routingPanel() {
@@ -1101,6 +1149,7 @@ export class BoardView {
       h("select.rt-preset", { onchange: (e) => this.setRouting({ minutes: e.target.value ? Number(e.target.value) : null }), "data-tip": "A route ends by then with what it has, and says what is left open and what would help" },
         h("option", { value: "", selected: !R.minutes }, `Automatic (${R.auto_minutes || 5} min)`),
         mins.map((m) => h("option", { value: m, selected: R.minutes === m }, `${m} min`)))));
+    this.redesignPanel(box);
     this.densePanel(box, R.escape);
     if ((R.crowded || []).length) {                    // where the last route's plan asked more of a channel than it holds
       box.appendChild(h("div.dn-rb", { "data-verdict": "tight" },

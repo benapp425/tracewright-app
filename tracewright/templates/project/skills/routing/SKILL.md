@@ -55,6 +55,12 @@ description: Route the board like a person - supplies first and wide, pairs coup
    again: act on that list (move the parts it names, give the area a layer, route the open nets alone or by hand,
    or a longer limit), and tell the user plainly what is still open and what it would take. A turn the user stops
    stops the route too, and nothing is written.
+   A route that leaves nets open ends with "Design changes that would get it routed", cheapest first: GPIO moved
+   to the pins that face their parts (`pins` kind gpio), a longer time limit, the open nets on their own, a pad freed,
+   parts given room (`arrange` with refs), then what costs money -- two more layers, vias in pads (HDI), a larger
+   board. Make the free ones yourself, one at a time, routing again after each; ask the user before anything that
+   costs money or changes the product. The app shows the same list (Board > Routing). After three tries that do not
+   route it the list says stop: tell the user what is open and what each change would take, and let them choose.
 7. Freerouting (`route` with engine freerouting) for a dense remainder -- then review its result: it ignores
    style (angles, via count), and on a crowded BGA board it can stop with nothing routed.
 8. Pairs and length groups are tuned after the route (meanders to within their budget; `./tw tune` again after

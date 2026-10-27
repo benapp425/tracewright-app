@@ -5617,6 +5617,93 @@ print(finish(env.project({root!r}))["connections"])
     assert "| 1 | GPIO_2 |" in doc and "| 3 | GPIO_0 |" in doc, doc[:400]
 
 
+@test(needs=("kicad", "kpy"))
+def gpio_lines_move_to_the_pins_facing_their_parts():
+    """Four LEDs wired to GPIO in the reverse order of where their resistors sit: every line crosses. tw.gpioswap moves
+    them to the pins that face their parts (no crossings left), within the plain GPIO pins and nowhere else; the design
+    changes after a failed route put that first; applied, the schematic is drawn on the new pins (design/pin-plan.json),
+    the board follows and docs/pin-plan.md lists the moves. Three tries that do not route it stop the retries."""
+    import subprocess
+    from tw import gpioswap, redesign
+    from tw.pcb import client
+    from tw.board import Board
+    root = os.path.join(TMP, "gpioswap")
+    os.makedirs(os.path.join(root, "design"))
+    hw = os.path.join(root, "hardware", "g")
+    os.makedirs(hw)
+    json.dump({"name": "G", "kicad_project": "hardware/g/g.kicad_pro"}, open(os.path.join(root, "tracewright.json"), "w"))
+    open(os.path.join(hw, "g.kicad_pro"), "w").write("{}")
+    script = f"""import sys
+sys.path.insert(0, {os.path.join(ROOT, "tracewright", "toolkit")!r})
+from tw import env
+from tw.sch import Design, finish, Part
+from tw.sch.auto import Page
+from tw.sch.kisch import make_ic
+from tw.examples.demo_board import catalog
+cat = catalog()
+cat["MCU32"] = Part(make_ic("STM32F030K6T6", [{{"left": [(str(i + 1), f"PA{{i}}", "bidirectional") for i in range(8)],
+                                              "right": [("17", "VDD", "power_in"), ("16", "VSS", "power_in")], "width": 12.7}}],
+                            ref="U", value="STM32F030K6T6"), "Package_QFP:LQFP-32_7x7mm_P0.8mm", "STM32F030K6T6", "x", "x", "")
+d = Design("g", title="GPIO", company="t")
+top = d.root("Board", paper="A4")
+pg = Page(d, top, base=1, catalog=cat)
+g = pg.group("MCU")
+u = g.part("MCU32", "U", ref="U1")
+g.power(u, "17", "+3V3")
+g.power(u, "16", "GND")
+for i, n in enumerate("ABCD"):
+    g.net(u, str(i + 1), "LED_" + n)
+g.nc(u, ["5", "6", "7", "8"])
+g2 = pg.group("LIGHTS")
+for i, n in enumerate("ABCD"):
+    r = g2.part("R1k", "R", ref="R" + str(i + 1))
+    g2.net(r, "1", "LED_" + n)
+    g2.net(r, "2", "K_" + n)
+    led = g2.part("LED_R", "D", ref="D" + str(i + 1))
+    g2.net(led, "2", "K_" + n)
+    g2.power(led, "1", "GND")
+pg.layout()
+d.write({hw!r})
+finish(env.project({root!r}))
+"""
+    open(os.path.join(root, "design", "schematic.py"), "w").write(script)
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "tracewright", "toolkit", "tw", "cli.py"), "schematic"], cwd=root,
+                       capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stderr[-1500:]
+    proj = env.Project(root)
+    res = client.sync(proj)
+    assert res.get("ok", True), res
+    ops = [{"op": "move", "ref": "U1", "x": 100, "y": 100, "rot": 0}]
+    for i in range(4):                                   # LED_A (pin 1, the top) to the lowest resistor, and so on
+        ops.append({"op": "move", "ref": f"R{i + 1}", "x": 85, "y": 106 - 4 * i, "rot": 0})
+        ops.append({"op": "move", "ref": f"D{i + 1}", "x": 75, "y": 106 - 4 * i, "rot": 0})
+    assert client.apply(proj, ops).get("ok")
+    plan = gpioswap.propose(proj, log=lambda m: None)
+    assert plan["chips"] and plan["chips"][0]["family"] == "STM32", plan["chips"]
+    assert plan["crossings_before"] >= 3 and plan["crossings_after"] == 0, (plan["crossings_before"], plan["crossings_after"])
+    assert plan["moves"] and all(m["to_name"].startswith("PA") for m in plan["moves"]), plan["moves"]
+    rd = redesign.changes(proj)
+    assert rd["open"] and rd["changes"][0]["id"] == "pins" and rd["changes"][0]["auto"], [c["id"] for c in rd["changes"]]
+    out = gpioswap.apply(proj, plan, log=lambda m: None)
+    assert not out.get("error") and out.get("board") == "updated", out
+    b = Board.load(proj.pcb)
+    u = next(f for f in b.fp_list if f.ref == "U1")
+    ys = {}
+    for p in u.pads:
+        for n in "ABCD":
+            if p.net and p.net.endswith("LED_" + n):
+                ys[n] = p.y
+    ry = {n: next(f.y for f in b.fp_list if f.ref == f"R{i + 1}") for i, n in enumerate("ABCD")}
+    assert sorted(ys, key=ys.get) == sorted(ry, key=ry.get), (ys, ry)        # the pins now run the way the parts sit
+    assert os.path.exists(os.path.join(root, "design", "pin-plan.json"))
+    assert "LED_" in open(os.path.join(root, "docs", "pin-plan.md")).read()
+    assert gpioswap.propose(proj, log=lambda m: None)["crossings_before"] == 0
+    for _ in range(3):                                   # three tries that leave the same nets open: no more retries
+        redesign.record(proj, {"failed": {"/X": "", "/Y": "", "/Z": ""}})
+    rd = redesign.changes(proj, gpio=False)
+    assert rd["stop"] and not any(c["id"] in ("open", "time") for c in rd["changes"]), rd
+
+
 @test(needs=("kicad",))
 def schematic_engine_connectors_dividers_power_bars():
     """The layout engine's newer patterns, through KiCad: a connector that opens a group faces its circuit

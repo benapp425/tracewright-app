@@ -19,7 +19,7 @@ Anything not declared is inferred the way the checks always have: names (+3V3, V
 import os, re, json, fnmatch, math
 
 KINDS = ("power", "ground", "pair", "clock", "fast", "rf", "analog", "signal")
-FIELDS = ("kind", "voltage", "current", "pair", "iface", "impedance", "class", "note", "external_pullup", "mhz")
+FIELDS = ("kind", "voltage", "current", "pair", "iface", "impedance", "class", "note", "external_pullup", "mhz", "swap")
 NUMERIC = ("voltage", "current", "impedance", "mhz")
 KIND_LABEL = {"power": "supply", "ground": "ground", "pair": "differential pair", "clock": "clock", "fast": "fast signal",
               "rf": "RF", "analog": "analog", "signal": "signal"}
@@ -45,6 +45,10 @@ def _clean(rec):
                 raise ValueError(f"{k} must be a positive number")
         elif k == "external_pullup":
             v = bool(v)
+        elif k == "swap":                                    # "gpio": may move to another GPIO pin; "no": stays (tw.gpioswap)
+            v = str(v).lower()
+            if v not in ("gpio", "no"):
+                raise ValueError("swap is \"gpio\" (the net may move to another GPIO pin) or \"no\"")
         else:
             v = str(v)
         out[k] = v

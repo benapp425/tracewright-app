@@ -29,6 +29,14 @@ only for a reason, and say the reason there. The layout example is what `place` 
   The reasoning, numbers and data sheet references go in `why=` (or `g.why(part, text)` alone): the design notes,
   kept off the sheet, shown in the app beside the part. No paragraphs and no chapter references on the sheet. For a
   schematic that is not script-drawn, the `notes` tool adds them.
+- Give each plain GPIO job (an LED, a button, a chip select, an enable, an interrupt) a pin on the side of the chip
+  that will face its part on the board, and declare the ones that may move: `g.net(u, pin, "LED_R", swap="gpio")`
+  (`swap="no"` keeps one where it is). After placement `pins` moves them to the pins that face their parts; boot
+  straps, debug, crystal, USB and ADC pins never move.
+- Decoupling is drawn by part (conventions `decoupling`: "auto"): at the pin for a part with a few supply pins, the
+  capacitors on the wire from the pin to the rail; one row per rail beside a part with many (a BGA, four or more
+  decoupled pins). A divider whose tap feeds a pin of the same block stands at that pin. Supply pins down one side
+  share one bar and symbol.
 - Draw support parts at the pin they serve: `g.pull(u, "EN", "R10k", "+3V3", net="EN", cap="C1u")` for an RC on an
   enable, `decouple` for supply pins, `series` for line parts. Give every connector pin's net its signal's name, and
   every sheet its title.
@@ -46,8 +54,8 @@ only for a reason, and say the reason there. The layout example is what `place` 
   labels, redrawn in the project's style. In the hierarchical style, four or more signals between the same sheets
   travel as one bus ({GPIO_SD}: one pin and one line on the cover page, the signals named on each sheet), and the
   cover page is laid out again around its sheets' pins; leave the sheet symbols' places and sizes to it.
-- Decoupling is drawn in a row beside the part by default, each row with the pin it serves under it ("near U1 pin
-  P12"), and the layout is asked to keep those parts at that pin (a BGA's small capacitors on the bottom).
+- Decoupling rows (a part with many supply pins) name the pins they serve under them ("near U1 pins P12, R4"), and
+  the layout is asked to keep those parts at those pins (a BGA's small capacitors on the bottom).
 - Run it with `./tw schematic`, in the foreground: under a minute even for a big BGA. It prints each sheet as it is
   laid out, then finish's steps, and ends with "Schematic done ..." (report in build/schematic-report.json) or
   "Schematic failed ...". Do not run it in the background or watch it with monitors.

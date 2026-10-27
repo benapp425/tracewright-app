@@ -720,28 +720,52 @@ def tool_list(rt, app):
             return _text("the breakout did not apply: " + rep["error"], error=True)
         return _text("\n".join(lines) + "\nNext: route (it takes each net up at its port); run_checks drc.")
 
-    @reg("pins", "The pin plan for breakout-style boards: free GPIO (nets named after the chip pin they bring out) moved to "
-         "the connector pins that lie the way their escape leaves the chip, within their own connector and row, so they "
-         "run side by side instead of crossing. action propose (default): the moves and the crossings before and after; "
-         "apply: only once the user agrees -- it changes the schematic (design/pin-plan.json, the schematic generated "
-         "again, the board updated, docs/pin-plan.md). tracewright.json pinplan.fixed keeps nets or connectors as they are.",
-         {"type": "object", "properties": {"action": {"type": "string", "enum": ["propose", "apply"]}}})
+    @reg("pins", "Pins chosen from the layout, so lines leave a chip in the order their parts sit instead of crossing. kind "
+         "gpio (the default when the board has a microcontroller): signals that need only a plain GPIO (LEDs, buttons, chip "
+         "selects, enables, interrupts; on ESP32 and nRF52 also UART, SPI, I2C and PWM, which the GPIO matrix routes anywhere) "
+         "moved to the microcontroller pins that face their parts; boot straps, debug, crystal, USB, ADC and timer lines stay. "
+         "Declare a net free to move with g.net(..., swap=\"gpio\") or keep one with swap=\"no\". kind connector: on a "
+         "breakout board, free GPIO moved among a connector's pins to follow their escapes. action propose (default): the "
+         "moves, crossings before and after; apply: the schematic drawn again on the new pins (design/pin-plan.json), the "
+         "board updated, the moved nets' copper taken up, docs/pin-plan.md and firmware/pins.h. Apply GPIO moves yourself "
+         "after placement, before routing, or when routing is tangled at a microcontroller -- say every move to the user "
+         "(their firmware's pin map changes). Ask the user first when they wrote firmware already or the board is routed by "
+         "hand. tracewright.json pinplan.fixed keeps nets or parts as they are.",
+         {"type": "object", "properties": {"action": {"type": "string", "enum": ["propose", "apply"]},
+                                           "kind": {"type": "string", "enum": ["gpio", "connector"]}}})
     async def pins_tool(args):
-        from tw import pinplan
+        from tw import pinplan, gpioswap
         tw = proj()
         if not tw.has_pcb():
             return _text("no board yet", error=True)
-        plan = await run(pinplan.propose, tw, None, lambda m: None)
+        kind = args.get("kind")
+        plan = None
+        if kind != "connector":
+            plan = await run(gpioswap.propose, tw, None, lambda m: None)
+            if kind is None and not plan["chips"]:
+                plan = None
+        if plan is None:
+            plan = await run(pinplan.propose, tw, None, lambda m: None)
+        gpio = plan.get("kind") == "gpio"
         if args.get("action") != "apply" or not plan["moves"]:
+            if gpio:
+                kept = "; ".join(f"{c['ref']} keeps {', '.join(c['kept'][:8])}" for c in plan["chips"] if c.get("kept"))
+                return _text("\n".join(plan["lines"][:40]) + (f"\nStaying put: {kept}" if kept else ""))
             ex = "; ".join(f"{m['net'].rsplit('/', 1)[-1]} {m['ref']}.{m['from']}->{m['to']}" for m in plan["moves"][:20])
             return _text(plan["lines"][0] + (f". First moves: {ex}" if ex else "") +
                          (". Ask the user before apply: it changes the schematic and the pin map." if plan["moves"] else ""))
+        await run(history.snapshot, p.root, "Before moving pins (" + ("GPIO" if gpio else "pin plan") + ")")
         rt.mark_self(300)
-        r = await run(pinplan.apply, tw, plan)
+        r = await run(gpioswap.apply if gpio else pinplan.apply, tw, plan)
         rt.mark_self(4)
         hub.emit("board.changed", version=-1, source="tracewright")
+        hub.emit("schematic.changed", source="tracewright", files=[])
         if r.get("error"):
             return _text(r["error"], error=True)
+        if gpio:
+            return _text("\n".join(plan["lines"][:40]) + f"\nApplied: {r.get('schematic', '')}; board updated; "
+                         f"{len(r.get('unrouted') or [])} moved nets unrouted (route them again); docs/pin-plan.md"
+                         + (", firmware/pins.h" if r.get("firmware") else "") + ". Tell the user each move: their firmware's pin map changed.")
         return _text(f"{plan['lines'][0]}. Applied: design/pin-plan.json, docs/pin-plan.md, {r.get('schematic', '')}; board updated. "
                      "Update any pin table the design keeps (docs) from the plan; then breakout and route.")
 
@@ -953,6 +977,16 @@ def tool_list(rt, app):
                + ("\nWhat would help:\n" + "\n".join(f"- {a}" for a in s["advice"]) if s.get("advice") else ""))
         if engine == "freerouting":
             txt = f"freerouting: {_json(s)}"
+        if failed or s.get("still_open"):
+            try:
+                from tw import redesign
+                rd = await run(redesign.changes, tw)
+                if rd.get("open"):
+                    hub.emit("route.redesign", open=rd["open"], stop=rd["stop"])
+                    return _text(txt + "\n" + redesign.text(rd) + "\nDo not run the same route again unchanged: make "
+                                 "the cheapest change that fits (free ones yourself, the rest with the user's OK), then route.")
+            except Exception as e:
+                txt += f"\n(design changes not read: {type(e).__name__}: {e})"
         return _text(txt + "\nNext: run_checks (drc, route.style, power.width, hs.pairs) and render the board.")
 
     @reg("silk", "Tidy the silkscreen: move reference designators that sit on pads, other silk or the board edge to "

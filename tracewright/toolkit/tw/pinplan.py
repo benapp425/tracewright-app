@@ -258,13 +258,16 @@ def apply(project, plan, regenerate=True, log=print):
         merged[ref] = {k: v for k, v in new.items() if k != v}
     os.makedirs(os.path.join(project.root, "design"), exist_ok=True)
     with open(os.path.join(project.root, "design", "pin-plan.json"), "w") as f:
-        json.dump({"swaps": merged, "why": "pins chosen from the layout by tw.pinplan: each free GPIO on the connector pin "
-                                           "that lies the way its escape leaves the chip",
+        json.dump({"swaps": merged, "why": plan.get("why") or "pins chosen from the layout by tw.pinplan: each free GPIO on "
+                                                             "the connector pin that lies the way its escape leaves the chip",
                    "crossings": [plan.get("crossings_before"), plan.get("crossings_after")]}, f, indent=1)
-    doc = ["# Pin plan", "", "_Written by `./tw pins`: free GPIO moved to the connector pin that lies the way they leave the chip._", "",
-           "| Net | Connector | Was pin | Now pin |", "|---|---|---|---|"]
+    intro = plan.get("intro") or "free GPIO moved to the connector pin that lies the way they leave the chip."
+    doc = ["# Pin plan", "", f"_Written by `./tw pins`: {intro}_", "",
+           "| Net | Part | Was pin | Now pin |", "|---|---|---|---|"]
     for m in sorted(plan["moves"], key=lambda m: (m["ref"], int(m["to"]) if m["to"].isdigit() else 0)):
-        doc.append(f"| {_short(m['net'])} | {m['ref']} | {m['from']} | {m['to']} |")
+        was = f"{m['from']} ({m['from_name']})" if m.get("from_name") else m["from"]
+        now = f"{m['to']} ({m['to_name']})" if m.get("to_name") else m["to"]
+        doc.append(f"| {_short(m['net'])} | {m['ref']} | {was} | {now} |")
     os.makedirs(os.path.join(project.root, "docs"), exist_ok=True)
     with open(os.path.join(project.root, "docs", "pin-plan.md"), "w") as f:
         f.write("\n".join(doc) + "\n")

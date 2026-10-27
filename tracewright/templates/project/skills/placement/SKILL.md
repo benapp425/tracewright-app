@@ -45,6 +45,12 @@ it keeps them. Then look at what it did (`render`, `board` what=placement) and m
 would place differently; say why. `arrange` with propose shows its result as ghosts when the user wants to choose.
 Use it instead of working out coordinates part by part: it is better at geometry than reasoning about it.
 
+Once the parts are placed and before routing, `pins` (kind gpio) checks the microcontroller's lines: signals that need
+only a plain GPIO (LEDs, buttons, chip selects, enables, interrupts; on ESP32 and nRF52 also UART, SPI, I2C and PWM)
+moved to the pins that face their parts, so the lines leave the chip in the order their parts sit. When it finds
+crossings to remove, apply it (the schematic is drawn on the new pins, the board follows) and tell the user each move:
+their firmware's pin map changes (docs/pin-plan.md, firmware/pins.h). Ask first if they already wrote firmware.
+
 Work a functional group at a time with `place` (it animates live in KiCad and in the app), say what the group
 is and why it sits there, and `show` / `annotate` when you want the user's opinion. After each group run
 `run_checks` with `pcb.placement`, `placement.escape` (every pad has room for a track to leave it),

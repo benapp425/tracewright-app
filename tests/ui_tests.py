@@ -1628,6 +1628,46 @@ async def routing_panel_modes_and_reasons(t):
 
 
 @test
+async def routing_left_open_offers_design_changes(t):
+    """A route that left a net open: the Routing tab lists what would get it routed, cheapest first, each with what it
+    costs; Ask Claude writes the change into the chat box for the user to send, and sends nothing itself."""
+    import glob, re as _re
+    root = t.s.demo["root"]
+    pcb = glob.glob(os.path.join(root, "hardware", "*", "*.kicad_pcb"))[0]
+    keep = open(pcb, encoding="utf-8").read()
+    rep = os.path.join(root, "build", "route-report.json")
+    had = open(rep).read() if os.path.exists(rep) else None
+    try:
+        # I2C_SDA's tracks taken up and a report saying the route left it open
+        cut = _re.sub(r"\t\(segment\n(?:\t\t[^\n]*\n)*?\t\t\(net \"/MCU/I2C_SDA\"\)\n(?:\t\t[^\n]*\n)*?\t\)\n", "", keep)
+        check(cut != keep, "no I2C_SDA tracks to take up")
+        open(pcb, "w", encoding="utf-8").write(cut)
+        os.makedirs(os.path.dirname(rep), exist_ok=True)
+        json.dump({"at": "2026-10-27 04:00", "nets": {}, "summary": {"nets": 12, "failed": {"/MCU/I2C_SDA": "(120.0, 118.0) no room"}}},
+                  open(rep, "w"))
+        await t.open_project("board")
+        await t.page.wait(f"!!({BV} && {BV}.ws)", 30)
+        await t.page.js(f"localStorage.setItem('tw.layers.collapsed', '0'); {BV}.routing = null; {BV}.setPanel('routing'); 1")
+        await t.page.wait("!!document.querySelector('.rd-card .rd-row')", 30)
+        head = await t.page.js("document.querySelector('.rd-card .rt-line b').textContent")
+        check("1 net left open" in head, head)
+        rows = await t.page.js("[...document.querySelectorAll('.rd-card .rd-row')].map((r) => r.dataset.change)")
+        check("open" in rows, rows)
+        await t.shot("design-changes")
+        await t.page.js("document.querySelector('.rd-card .rd-row[data-change=open] button').click(); 1")
+        await t.page.wait("[...document.querySelectorAll('textarea')].some((x) => x.value.includes('Route I2C_SDA on its own'))", 10)
+    finally:
+        open(pcb, "w", encoding="utf-8").write(keep)
+        if had is None:
+            if os.path.exists(rep):
+                os.remove(rep)
+        else:
+            open(rep, "w").write(had)
+        await t.page.js("document.querySelectorAll('textarea').forEach((x) => { x.value = ''; }); 1")
+        await t.page.js(f"{BV} && ({BV}.routing = null, {BV}.setPanel('layers')); 1")
+
+
+@test
 async def routing_space_regions_and_hdi(t):
     """The board's routing space: the overlay and its legend, and hovering an empty spot says whether a track fits there
     and why not. A region drawn on the board (a keep-out) is listed with its rule and removed again. HDI is offered in

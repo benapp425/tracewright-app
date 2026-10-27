@@ -1921,6 +1921,12 @@ def route(project=None, nets=None, engine="grid", clear=False, apply=True, on_pr
     if summary.get("halted") == "stopped":            # stopped by the user: nothing written
         log("  stopped: nothing written to the board")
         return out
+    if not nets or not summary.get("failed"):        # a whole-board try, or one that routed what it was given
+        try:
+            from .. import redesign
+            redesign.record(project, summary)
+        except Exception:
+            pass
     if apply and (segs or vias or clear):
         from ..pcb import client, rules
         if g.necks:

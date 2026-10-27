@@ -1590,14 +1590,25 @@ def make_app():
 
     @routes.get("/api/projects/{pid}/pins")
     async def pins_get(request):
-        """The pin plan's proposal (tw.pinplan): free GPIO moved to the connector pins that lie the way they leave the chip."""
-        from tw import pinplan
+        """The pin plan's proposal: ?kind=gpio (tw.gpioswap) GPIO moved to the microcontroller pins that face their
+        parts; else (tw.pinplan) free GPIO moved to the connector pins that lie the way they leave the chip."""
+        from tw import pinplan, gpioswap
         rt = app.rt(request.match_info["pid"])
         if not rt.p.tw.has_pcb():
             return err("there is no board yet", 404)
-        plan = await asyncio.to_thread(pinplan.propose, rt.p.reload().tw, None, lambda m: None)
+        gpio = request.query.get("kind") == "gpio"
+        plan = await asyncio.to_thread(gpioswap.propose if gpio else pinplan.propose, rt.p.reload().tw, None, lambda m: None)
         rt.pin_plan = plan
-        return jresp({k: plan[k] for k in ("moves", "groups", "crossings_before", "crossings_after", "lines")})
+        return jresp({k: plan.get(k) for k in ("kind", "moves", "groups", "chips", "crossings_before", "crossings_after", "lines")})
+
+    @routes.get("/api/projects/{pid}/redesign")
+    async def redesign_get(request):
+        """After a route that left nets open: the design changes that would get it routed, cheapest first (tw.redesign)."""
+        from tw import redesign
+        rt = app.rt(request.match_info["pid"])
+        if not rt.p.tw.has_pcb():
+            return jresp({"open": 0, "changes": [], "lines": []})
+        return jresp(await asyncio.to_thread(redesign.changes, rt.p.reload().tw))
 
     @routes.post("/api/projects/{pid}/pins")
     async def pins_post(request):
@@ -1607,12 +1618,24 @@ def make_app():
         rt = app.rt(pid)
         if app.agent_busy(pid):
             return err("Claude is working on the design: apply the pin plan when it is done, or stop it", 409)
-        plan = getattr(rt, "pin_plan", None) or await asyncio.to_thread(pinplan.propose, rt.p.reload().tw, None, lambda m: None)
+        from tw import gpioswap
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        gpio = (body or {}).get("kind") == "gpio"
+        plan = getattr(rt, "pin_plan", None)
+        if plan is None or (plan.get("kind") == "gpio") != gpio:
+            plan = await asyncio.to_thread(gpioswap.propose if gpio else pinplan.propose, rt.p.reload().tw, None, lambda m: None)
         if not plan["moves"]:
             return jresp({"ok": True, "moves": 0})
+        await asyncio.to_thread(history.snapshot, rt.p.root, "Before moving pins")
         rt.mark_app_edit(600)
-        r = await asyncio.to_thread(pinplan.apply, rt.p.reload().tw, plan)
+        r = await asyncio.to_thread(gpioswap.apply if gpio else pinplan.apply, rt.p.reload().tw, plan)
         rt.mark_app_edit(4)
+        if gpio and not r.get("error"):
+            from tw import redesign
+            await asyncio.to_thread(redesign.made, rt.p.tw, "pins")
         if r.get("error"):
             return err(r["error"][:400], 422)
         rt.pin_plan = None
