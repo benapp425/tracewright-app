@@ -544,10 +544,7 @@ class AgentManager:
         sess.append(rec)
         self.hub.emit("agent.waiting", sid=sess.sid, until=rec["until"], text=text, paused=True)
         if unattended:
-            self.resume_at = until
-            sid = sess.sid
-            self._resume_h = asyncio.get_running_loop().call_later(max(1.0, until - time.time()),
-                                                                   lambda: asyncio.ensure_future(self._resume(sid)))
+            self._schedule_resume(sess.sid, until)
 
     def _limit_hit(self, sess, text):
         """A turn ended on the account's usage limit. Unattended (autonomous, past the intake), nobody is
@@ -572,9 +569,42 @@ class AgentManager:
         rec = {"kind": "waiting", "until": until, "text": f"Usage limit reached. Claude carries on at {at}."}
         sess.append(rec)
         self.hub.emit("agent.waiting", sid=sess.sid, until=until, text=rec["text"])
-        sid = sess.sid
-        self._resume_h = asyncio.get_running_loop().call_later(max(1.0, until - now),
+        self._schedule_resume(sess.sid, until)
+
+    def _resume_file(self):
+        return os.path.join(self.rt.p.root, ".tracewright", "resume.json")
+
+    def _schedule_resume(self, sid, until):
+        """Carry on at `until`; kept on disk too, so a restart of the app while the run waits does not lose it."""
+        self.resume_at = until
+        self._resume_h = asyncio.get_running_loop().call_later(max(1.0, until - time.time()),
                                                                lambda: asyncio.ensure_future(self._resume(sid)))
+        try:
+            os.makedirs(os.path.dirname(self._resume_file()), exist_ok=True)
+            with open(self._resume_file(), "w") as f:
+                json.dump({"sid": sid, "until": until}, f)
+        except OSError:
+            pass
+
+    def _forget_resume(self):
+        try:
+            os.remove(self._resume_file())
+        except OSError:
+            pass
+
+    def restore_wait(self):
+        """After a restart: an unattended run that was waiting out the usage limit is scheduled again (at once when its
+        time has passed). True when one was."""
+        try:
+            with open(self._resume_file()) as f:
+                d = json.load(f)
+        except (OSError, ValueError):
+            return False
+        if self.busy or self._resume_h is not None or not self.rt.p.unattended():
+            self._forget_resume()
+            return False
+        self._schedule_resume(d.get("sid"), max(time.time() + 20.0, float(d.get("until") or 0)))
+        return True
 
     def _signin(self, sess, tid, text="", said=""):
         """The turn failed because Claude is not signed in: a card in the chat says how to sign in again, with the
@@ -584,6 +614,7 @@ class AgentManager:
         self.hub.emit("agent.signin", sid=sess.sid, **{k: v for k, v in rec.items() if k != "kind"})
 
     def cancel_wait(self):
+        self._forget_resume()
         if self._resume_h is not None:
             self._resume_h.cancel()
             self._resume_h = None
@@ -594,6 +625,7 @@ class AgentManager:
     async def _resume(self, sid):
         self._resume_h = None
         self.resume_at = None
+        self._forget_resume()
         if self.busy or not self.rt.p.unattended():
             return
         try:

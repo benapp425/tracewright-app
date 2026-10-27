@@ -3714,6 +3714,14 @@ def make_app():
 
     async def on_startup(_):
         app.hubs.loop = asyncio.get_running_loop()
+        for r in await asyncio.to_thread(app.store.roots):          # runs waiting out the usage limit carry on
+            if os.path.exists(os.path.join(r, ".tracewright", "resume.json")):
+                try:
+                    p = app.store.get_by_root(r)
+                    if app.agent(p.id).restore_wait():
+                        app.log(f"{p.name}: the run waiting for the usage limit carries on after the restart")
+                except Exception as e:
+                    app.log(f"restoring the wait in {r}: {type(e).__name__}: {e}")
 
     async def on_shutdown(_):
         for a in list(app.agents.values()):

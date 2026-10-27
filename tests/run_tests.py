@@ -6424,8 +6424,25 @@ def unattended_run_waits_for_the_usage_limit_and_carries_on():
     assert users[-1].get("by") == "app", users
     recs = a.session.transcript()
     assert any(r.get("kind") == "waiting" for r in recs) and any(r.get("kind") == "user" and r.get("by") == "app" for r in recs)
+    assert not os.path.exists(a._resume_file())                    # carried on: nothing left waiting on disk
     a, cli, events, waits = asyncio.run(go(False))                   # someone is watching: no wait, no resume
     assert not waits and len(cli.sent) == 1, (waits, cli.sent)
+
+    async def restart():                                             # the app restarted while a run waited: it carries on
+        app = App()
+        rt = app.rt(pid)
+        rt.p.unattended = lambda: True
+        a = AgentManager(app, rt)
+        os.makedirs(os.path.dirname(a._resume_file()), exist_ok=True)
+        json.dump({"sid": None, "until": time.time() - 60}, open(a._resume_file(), "w"))
+        try:
+            ok = a.restore_wait()
+            return ok, a._resume_h is not None, a.resume_at - time.time()
+        finally:
+            a.cancel_wait()
+            rt.stop()
+    ok, scheduled, wait = asyncio.run(restart())
+    assert ok and scheduled and 0 < wait <= 21, (ok, scheduled, wait)
 
 
 @test()
