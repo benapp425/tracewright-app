@@ -1469,7 +1469,7 @@ def make_app():
 
     @routes.post("/api/projects/{pid}/route/candidates")
     async def candidates_post(request):
-        """{ids?, budget?}: route copies of the board each way, two at a time, in the background (the board itself is not
+        """{ids?, budget?}: route copies of the board each way, as many at once as there are cores to spare, in the background (the board itself is not
         touched); candidates.progress events as each finishes, candidates.done at the end."""
         from tw.route import candidates
         pid = request.match_info["pid"]

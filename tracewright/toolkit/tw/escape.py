@@ -244,7 +244,9 @@ def area_ops(project, b, ref, rules, taken=None):
         ops.append({"op": "rule_area", "name": f"TW neck {ref}", "layers": list(b.copper),       # planes too: their fill
                     "polygon": [[x0, y0], [x1, y0], [x1, y1], [x0, y1]], "no_tracks": False, "no_vias": False,
                     "no_pour": False, "no_footprints": False})
-    dru.ensure_rules(project, dict([dru.neck_rule(rules["s"])]), replace=True)
+    from .route import drurules
+    dru.ensure_rules(project, dict([dru.neck_rule(rules["s"], drurules.lower_areas(drurules.load(project), rules["s"]))]),
+                     replace=True)
     poly = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
     # patches of neighbouring parts may overlap: KiCad wants overlapping zones at distinct priorities, so each new one on
     # a layer goes one above every patch already there

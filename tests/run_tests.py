@@ -6829,6 +6829,59 @@ def every_tool_call_ends():
     asyncio.run(go())
 
 
+@test()
+def router_keeps_the_boards_own_rules():
+    """The rules file the router keeps while it routes: a class kept further from other nets than from its own pair
+    ("CSI to other nets 0.2 mm"), an area where only GND may run, an area where some lines may not change layer; a rule
+    it cannot read in full (a relaxation inside an area, a property it does not know) is left to KiCad's DRC. The clearance
+    between two classes is the larger rule; inside the class, its own (a pair's gap). The neck-down rule Tracewright adds
+    leaves the board's own tighter areas to their rules, and work done -- not seconds -- decides when the rip-up ends."""
+    from tw.route import drurules
+    from tw.route import router as R
+    from tw.pcb import rules as prules
+    from tw import dru
+    text = """(version 1)
+(rule "CSI to other nets" (condition "A.NetClass == 'CSI_100R' && !AB.isCoupledDiffPair()") (constraint clearance (min 0.2mm)))
+(rule "CSI coupled gap" (condition "A.NetClass == 'CSI_100R' && AB.isCoupledDiffPair()") (constraint clearance (min 0.14mm)))
+(rule "CSI in the fanout" (condition "A.NetClass == 'CSI_100R' && A.insideArea('FFC*')") (constraint clearance (min 0.15mm)))
+(rule "only GND" (condition "A.intersectsArea('GNSS under module') && A.NetName != 'GND'") (constraint disallow track via))
+(rule "no vias" (condition "A.intersectsArea('GNSS 20 mm') && (A.NetName == '*/U4_?X' || A.NetName == '*/GNSS_*')") (constraint disallow via))
+(rule "fanout" (condition "A.intersectsArea('J201 fanout')") (constraint clearance (min 0.1mm)))
+(rule "odd" (condition "A.Type == 'Via' && A.Net_Tie == 'x'") (constraint clearance (min 0.5mm)))
+"""
+    rules, probs = dru.check(text)
+    assert not [p_ for p_ in probs if p_["severity"] == "error"], probs
+    assert drurules.class_clearances(rules) == {"CSI_100R": 0.2}
+    bans = drurules.area_bans(rules)
+    assert [(b_["area"], b_["track"], b_["via"]) for b_ in bans] == [("GNSS under module", True, True), ("GNSS 20 mm", False, True)]
+    assert bans[0]["except"] == ["GND"] and bans[1]["only"] == ["*/U4_?X", "*/GNSS_*"]
+    assert drurules.lower_areas(rules, 0.15) == ["J201 fanout"]
+    nets = ["/U4_RX", "/GNSS_PPS", "/SDA", "GND"]
+    cls = {"/U4_RX": "RF", "/GNSS_PPS": "Default", "/SDA": "Default", "GND": "Default"}
+    dump = {"rules": [{"name": "GNSS 20 mm", "layers": ["F.Cu"], "no_tracks": False, "no_vias": False, "poly": []},
+                      {"name": "GNSS under module", "layers": ["F.Cu"], "no_tracks": False, "no_vias": False, "poly": []}]}
+    assert drurules.apply_bans(dump, bans, nets, cls) == 2
+    added = [r for r in dump["rules"] if r.get("dru")]
+    assert added[0]["classes"] == ["Default", "RF"] and added[0]["no_tracks"] and added[0]["no_vias"]   # every net but GND
+    assert added[1]["classes"] == ["Default", "RF"] and added[1]["no_vias"] and not added[1]["no_tracks"]
+    # the clearance between classes: the larger rule; inside the class its own
+    B = R.Board.__new__(R.Board)
+    B.profiles = {"CSI_100R": R.Profile("CSI_100R", 0.12, 0.15, 0.45, 0.25), "Default": R.Profile("Default", 0.2, 0.15, 0.6, 0.3)}
+    B.class_cl, B.class_cl_other = {"CSI_100R": 0.15, "Default": 0.15}, {"CSI_100R": 0.2}
+    assert B.clearance("Default", "CSI_100R") == 0.2 and B.clearance("CSI_100R", "Default") == 0.2
+    assert B.clearance("CSI_100R", "CSI_100R") == 0.15 and B.clearance("Default", "Default") == 0.15
+    rule = prules.neck_rule(0.15, ["J201 fanout"])[1]
+    assert "!A.intersectsArea('J201 fanout')" in rule and not [p_ for p_ in dru.check("(version 1)\n" + rule)[1] if p_["severity"] == "error"]
+    from tw.route import driver
+    g = driver.GridRoute.__new__(driver.GridRoute)
+    g.Rt = type("Rt", (), {"work": 0, "hurry": False, "max_expand": 1})()
+    g.log = lambda m: None
+    g.budget_s, g.work_budget, g.work0, g.t_start = 10.0, 1000.0, 0, 0.0      # long past ten seconds, little work done
+    assert not g._over_budget()
+    g.Rt.work = 1001
+    assert g._over_budget()
+
+
 @test(needs=("kicad", "kpy"))
 def route_ends_by_its_time_limit_and_says_what_would_help():
     """A route never runs on: past its time limit no search starts, every pass winds down and the nets left open say

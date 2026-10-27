@@ -18,6 +18,12 @@ VARIANTS = [
      "route": {"plan": "auto", "preset": "clean"}},
     {"id": "dense", "label": "Dense", "why": "Cheap vias, for crowded boards and fan-outs",
      "route": {"plan": "auto", "preset": "dense"}},
+    {"id": "direct", "label": "Unplanned", "why": "Each net drawn as it comes, nothing planned first: quick on open boards",
+     "route": {"plan": False, "preset": "balanced"}},
+    {"id": "planned_clean", "label": "Planned, few vias", "why": "Channels planned first, then drawn staying on a layer",
+     "route": {"plan": True, "preset": "clean"}},
+    {"id": "planned_dense", "label": "Planned, dense", "why": "Channels planned first, then drawn with cheap vias",
+     "route": {"plan": True, "preset": "dense"}},
     {"id": "freerouting", "label": "Freerouting", "why": "The open-source autorouter, as it routes", "engine": "freerouting"},
 ]
 
@@ -108,11 +114,13 @@ def _one(project, v, budget, log):
     return out
 
 
-def run(project, ids=None, budget=600.0, on_progress=None, log=print, jobs=2):
-    """Route the board each way (in parallel, `jobs` at a time, each in a process of its own) and keep the results; the
-    project's own board is untouched."""
+def run(project, ids=None, budget=600.0, on_progress=None, log=print, jobs=None):
+    """Route the board each way (in parallel, each in a process of its own: by default as many at once as the computer
+    has cores to spare, two kept for the app and the user) and keep the results; the project's own board is untouched."""
     from concurrent.futures import ProcessPoolExecutor, as_completed
     vs = [v for v in VARIANTS if not ids or v["id"] in ids]
+    if jobs is None:
+        jobs = max(2, min(len(vs), (os.cpu_count() or 4) - 2))
     if any(v.get("engine") == "freerouting" for v in vs):
         from . import freerouting
         if not (freerouting.find_jar() and freerouting.java()[0]):

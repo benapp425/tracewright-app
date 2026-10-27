@@ -911,7 +911,10 @@ def tool_list(rt, app):
                 # what the file path does after routing: neck-down areas + their DRC rule, pour islands
                 if g.necks:
                     from tw.pcb import rules
-                    rules.ensure_rules(tw, dict([rules.neck_rule(getattr(g, 'neck_rule_cl', g.neck_cl))]), replace=True)
+                    from tw.route import drurules as _dr
+                    _ncl = getattr(g, 'neck_rule_cl', g.neck_cl)
+                    rules.ensure_rules(tw, dict([rules.neck_rule(_ncl, _dr.lower_areas(getattr(g, "dru", None) or [], _ncl))]),
+                                       replace=True)
                     used = {(round(v[1], 3), round(v[2], 3)) for r in g.Rt.routes if not r.get("fixed") for v in r["vias"]}
                     nvia = getattr(g, "neck_via", None)
                     driver.neck_board_rules(tw, g.neck_w, g.neck_cl,        # the fan-out via allowed where it was used

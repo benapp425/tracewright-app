@@ -49,9 +49,12 @@ def ensure_rules(project, rules, replace=False):
     return added
 
 
-def neck_rule(clearance):
+def neck_rule(clearance, except_areas=()):
+    """except_areas: the board's own areas whose rules allow less (a connector's fan-out area): the neck rule, last in
+    the file, would otherwise override them and DRC hold the copper there to more than it was filled and routed at."""
+    cond = "A.intersectsArea('TW neck*')" + "".join(f" && !A.intersectsArea('{a}')" for a in except_areas)
     return ("tw fine-pitch escape", f'''# Tracewright: tracks escaping fine-pitch pads may run at {clearance} mm clearance inside
 # the "TW neck <ref>" rule areas around those footprints (the router necks down there).
 (rule "tw fine-pitch escape"
-  (condition "A.intersectsArea('TW neck*')")
+  (condition "{cond}")
   (constraint clearance (min {clearance}mm)))''')

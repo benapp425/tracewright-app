@@ -181,8 +181,9 @@ def clip_rects(a, b, rects):
 
 
 class Board:
-    def __init__(self, dump, profiles, class_clearance, net_class, necks=(), layers=None):
+    def __init__(self, dump, profiles, class_clearance, net_class, necks=(), layers=None, class_cl_other=None):
         self.d = dump
+        self.class_cl_other = dict(class_cl_other or {})   # class -> clearance to nets of other classes (the board's rules)
         self.layers = tuple(layers or LAYERS)         # the routing layers, top to bottom
         ol = dump["outline"][0]["outline"]
         xs = [p[0] for p in ol]; ys = [p[1] for p in ol]
@@ -239,7 +240,11 @@ class Board:
         pr = self.profiles[prof]
         if pr.fixed_cl:
             return pr.cl
-        return max(self.class_cl.get(net_a_class, 0.15), pr.cl)
+        cl = max(self.class_cl.get(net_a_class, 0.15), pr.cl)
+        own = prof.split("~")[0]
+        if self.class_cl_other and net_a_class != own:   # a class kept further from the others than from itself (a
+            cl = max(cl, self.class_cl_other.get(net_a_class, 0.0), self.class_cl_other.get(own, 0.0))   # pair's gap)
+        return cl
 
     def via_columns(self, rect, xs):
         """Inside `rect`, vias only on the given x columns (mm)."""
@@ -424,6 +429,8 @@ class Board:
                 sl = (slice(j0, j1), slice(i0, i1))
                 dist = _poly_dist(self.GX[sl], self.GY[sl], pts)
                 for pname, pr in self.profiles.items():
+                    if r.get("classes") is not None and pname.split("~")[0] not in r["classes"]:
+                        continue                          # a rule for some nets only (the board's rules file)
                     for li, lname in enumerate(self.layers):
                         if lname not in layers:
                             continue
@@ -601,7 +608,8 @@ class Router:
         vc = None
         if via_cost_at is not None:
             vc = np.ascontiguousarray(via_cost_at, dtype=np.float32)
-        n = _lib().astar(nx, B.ny, nl, np.ascontiguousarray(lt).ravel(), np.ascontiguousarray(lv),
+        self.work = getattr(self, "work", 0) + (wi1 - wi0 + 1) * (wj1 - wj0 + 1) * nl     # the search's window, in cells:
+        n = _lib().astar(nx, B.ny, nl, np.ascontiguousarray(lt).ravel(), np.ascontiguousarray(lv),    # work done, the same on any computer
                          cc.ctypes.data if cc is not None else None, vc.ctypes.data if vc is not None else None,
                          src, len(src), tmask,
                          min(ti), max(ti), min(tj), max(tj), wi0, wi1, wj0, wj1,

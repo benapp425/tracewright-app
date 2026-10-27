@@ -46,6 +46,8 @@ LIMIT_PER_NET_S = 5.0      # 30 min at most; it ends by then with what it has an
 LIMIT_MAX_S = 1800.0
 ROUTING_SHARE = 0.85       # ... routing stops at this share of it: the rest is the second look and the tidy pass
 SOFT_SHARE = 0.4           # ... and past this share, no more rip-up (the rest routed where it fits)
+WORK_RATE = 3.5e6          # search cells a second on a 2021 laptop: the time budgets above, counted as work done instead, so
+                           # a board routes the same way each time and on any computer (the time limit still ends it)
 
 
 def time_limit(project, n_nets, minutes=None):
@@ -504,6 +506,13 @@ class GridRoute:
             pass
         nets = sorted(b.nets)
         self.net_class = {n: self.pro.class_of(n, nl_class.get(n)) for n in nets}
+        from . import drurules                           # the board's own rules the router can keep
+        try:
+            self.dru = drurules.load(self.p)
+            self.dru_bans = drurules.apply_bans(dump, drurules.area_bans(self.dru), nets, self.net_class)
+        except Exception as e:
+            self.dru, self.dru_bans = [], 0
+            self.log(f"  the board's rules file was not read: {type(e).__name__}: {e}")
         self.necks = fine_pitch_areas(b, routing=self.routing)
         self.neck_w, self.neck_cl = neck_values(b)
         from .. import regions as regmod                 # the user's regions: finer tracks, more spacing
@@ -524,9 +533,13 @@ class GridRoute:
         self.neck_via = neck_via
         profs, clear = profiles_for(self.pro, self.net_class, nets, necks=bool(self.necks or fine), neck_w=self.neck_w,
                                     neck_cl=self.neck_cl, neck_via=neck_via)
+        cl_other = {c: v for c, v in drurules.class_clearances(self.dru).items() if v > clear.get(c, 0.0)}
+        for cls, cl in cl_other.items():                  # a class the rules keep further from the rest (its pairs keep
+            self.log(f"  {cls}: {cl:g} mm from other nets (the board's rules)")      # their gap)
         # the clearance the fine-pitch areas' DRC rule may ask: no more than any class there was routed at
         self.neck_rule_cl = min([self.neck_cl] + [float(v) for v in clear.values() if v])
-        B = R.Board(dump, profs, clear, self.net_class, necks=[r for _, r in self.necks] + fine, layers=self.routing)
+        B = R.Board(dump, profs, clear, self.net_class, necks=[r for _, r in self.necks] + fine, layers=self.routing,
+                    class_cl_other=cl_other)
         try:                                             # the board's hole-to-hole and hole clearance minimums (before any
             _r = ((json.load(open(self.p.pro)).get("board") or {}).get("design_settings") or {}).get("rules", {}) \
                 if self.p.pro else {}                     # copper is stamped: a via's hole keeps them from all of it)
@@ -771,6 +784,7 @@ class GridRoute:
 
     def run(self, max_rips=6):
         t0 = self.t_start = time.time()
+        self.work0 = self.work_t0 = getattr(self.Rt, "work", 0)
         if getattr(self, "budget_s", None) is None:
             self.budget_s = float(((getattr(self.p, "cfg", None) or {}).get("route") or {}).get("budget_s") or 0) or None
         B, Rt = self.B, self.Rt
@@ -788,6 +802,7 @@ class GridRoute:
         Rt.stop = getattr(self, "stop", None)
         if not getattr(self, "budget_s", None):         # past this, no more rip-up: the rest routed where it fits
             self.budget_s = SOFT_SHARE * (self.deadline - t0)
+        self.work_budget = WORK_RATE * self.budget_s      # ... counted in work, not seconds
         by_net = {j.net: j for j in jobs}
         self.by_pads = {j.net: j.pads for j in jobs}
         pairs = self.pairs(jobs) if self.couple else {}
@@ -828,6 +843,7 @@ class GridRoute:
         if failed and self.v2:
             if getattr(self, "budget_s", None):           # the second chance gets a time of its own: half the budget
                 self.t_start, self.budget_s, self.said_budget = time.time(), self.budget_s / 2, False
+                self.work0, self.work_budget = getattr(self.Rt, "work", 0), (getattr(self, "work_budget", 0) or 0) / 2
                 self.Rt.hurry, self.Rt.max_expand = False, getattr(self, "max_expand0", self.Rt.max_expand)
             done = self.second_chance(by_net, pairs, failed, done, total, max_rips)
         self._finish_run(t0, failed, total)
@@ -1236,7 +1252,11 @@ class GridRoute:
         b = getattr(self, "budget_s", None)
         if not b:
             return False
-        over = time.time() - getattr(self, "t_start", time.time()) > b
+        wb = getattr(self, "work_budget", None)
+        if wb:                                          # work done, not seconds: the same board stops at the same net
+            over = getattr(self.Rt, "work", 0) - getattr(self, "work0", 0) > wb
+        else:
+            over = time.time() - getattr(self, "t_start", time.time()) > b
         if over and not getattr(self, "said_budget", False):
             self.said_budget = True
             self.Rt.hurry = True                        # searches from here on: no second, larger try
@@ -1251,14 +1271,15 @@ class GridRoute:
         if self.do_cleanup and not self.sketch:       # a sketch is the user's way: not straightened into a shorter one
             self._pair_mates = set(self.coupled.values())
             # the second look takes at most as long again as the routing did (20 s at least)
-            n_better = self.refine(budget=min(left(), max(REFINE_MIN_S, time.time() - t0))) if self.v2 else self.cleanup()
+            spent = getattr(self.Rt, "work", 0) - getattr(self, "work_t0", 0)          # the routing's own work
+            n_better = self.refine(budget=left(), work=max(REFINE_MIN_S * WORK_RATE, spent)) if self.v2 else self.cleanup()
             self.straightened = n_better
             if n_better:
                 self.log(f"  {n_better} nets straightened on a second pass")
             if getattr(self, "refine_left", 0):
                 self.log(f"  {self.refine_left} nets left as routed (time)")
             if ((getattr(self.p, "cfg", None) or {}).get("route") or {}).get("tidy", True):
-                n_tidy = self.tidy(budget=min(left(), max(TIDY_MIN_S, 0.5 * (time.time() - t0))))
+                n_tidy = self.tidy(budget=left(), work=max(TIDY_MIN_S * WORK_RATE, 0.5 * spent))
                 self.tidied = n_tidy
                 if n_tidy:
                     self.log(f"  {n_tidy} nets drawn with fewer corners")
@@ -1662,13 +1683,15 @@ class GridRoute:
                     near += L / n
         return near / total if total else 0.0
 
-    def refine(self, budget=None):
+    def refine(self, budget=None, work=None):
         """A second look at the nets a reviewer would query, each rerouted with everything else in place
         and kept only when it costs less (length, and a via as 10 mm of track): a net with vias is tried
         on one layer first, then as before; a net that wanders (over 1.4x its shortest length) again.
-        The worst go first; budget (seconds) stops the pass, leaving the rest as they were."""
+        The worst go first; work (search cells) stops the pass, leaving the rest as they were, and budget (seconds) at the
+        latest."""
         Rt = self.Rt
         t_end = time.time() + budget if budget else None
+        w_end = getattr(Rt, "work", 0) + work if work else None
         by_net = {j.net: j for j in self.jobs()}
         pads = collections.defaultdict(list)
         for p in self.dump["pads"]:
@@ -1693,7 +1716,7 @@ class GridRoute:
         better = 0
         self.refine_left = 0
         for i, (_, net) in enumerate(sorted(todo)):
-            if t_end and time.time() > t_end:
+            if (t_end and time.time() > t_end) or (w_end and getattr(Rt, "work", 0) > w_end):
                 self.refine_left = len(todo) - i
                 break
             old = [r for r in Rt.routes if r["net"] == net and not r.get("fixed")]
@@ -1721,13 +1744,14 @@ class GridRoute:
                 better += 1
         return better
 
-    def tidy(self, budget=None):
+    def tidy(self, budget=None, work=None):
         """A person's last pass over a routed board: each net drawn again inside a band round where it runs now, with
         corners priced TIDY_K times higher, and kept when it has fewer corners, no more vias and is no longer (3 % and
         0.2 mm of slack). Doglegs and sidesteps the grid left go; a corner that is needed stays. Pairs are left as they
         are (each half runs beside the other). Returns how many nets got straighter."""
         Rt, B = self.Rt, self.B
         t_end = time.time() + budget if budget else None
+        w_end = getattr(Rt, "work", 0) + work if work else None
         by_net = {j.net: j for j in self.jobs()}
         cur = collections.defaultdict(list)
         for r in Rt.routes:
@@ -1740,7 +1764,7 @@ class GridRoute:
         better, b45, b90 = 0, Rt.bend45, Rt.bend90
         self.tidy_left = 0
         for k, net in enumerate(todo):
-            if t_end and time.time() > t_end:
+            if (t_end and time.time() > t_end) or (w_end and getattr(Rt, "work", 0) > w_end):
                 self.tidy_left = len(todo) - k
                 break
             old = [r for r in Rt.routes if r["net"] == net and not r.get("fixed")]
@@ -1930,7 +1954,10 @@ def route(project=None, nets=None, engine="grid", clear=False, apply=True, on_pr
     if apply and (segs or vias or clear):
         from ..pcb import client, rules
         if g.necks:
-            rules.ensure_rules(project, dict([rules.neck_rule(getattr(g, 'neck_rule_cl', g.neck_cl))]), replace=True)
+            ncl = getattr(g, 'neck_rule_cl', g.neck_cl)
+            from . import drurules
+            keep = drurules.lower_areas(getattr(g, "dru", None) or [], ncl)      # the board's own tighter areas win
+            rules.ensure_rules(project, dict([rules.neck_rule(ncl, keep)]), replace=True)
             used = {(round(d_, 3), round(dr_, 3)) for _, (p_, d_, dr_) in vias}
             nvia = getattr(g, "neck_via", None)
             neck_board_rules(project, g.neck_w, g.neck_cl,
@@ -2059,7 +2086,7 @@ def _report(project, g, summary):
     with open(os.path.join(project.build, "route-report.json"), "w") as f:
         json.dump({"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "preset": g.preset, "summary": {k: v for k, v in summary.items()
                    if k in ("nets", "routed", "vias", "length_mm", "seconds", "plan", "buses", "tidied", "halted", "limit_min",
-                            "fallback", "advice")}, "nets": nets},
+                            "fallback", "advice", "failed", "contested")}, "nets": nets},
                   f, indent=1, default=str)
 
 
