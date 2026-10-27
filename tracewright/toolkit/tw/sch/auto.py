@@ -195,6 +195,7 @@ class Group:
         self.parts = {}                  # ref -> probe (kisch.Inst, not yet on a sheet)
         self.pending = []                # pin patterns asked for, drawn at the next flush
         self.later = []                  # chains and notes, drawn after the pin patterns
+        self.rails = {}                  # rail -> wire segments drawn on it in this block (a later pin of it joins them)
 
     # ------------------------------------------------------------------ geometry
     def _cat(self, key):
@@ -378,7 +379,9 @@ class Group:
             self.page.d.net(rail, kind="ground" if is_ground(rail) else "power", voltage=voltage, current=current)
         pins = [pins] if isinstance(pins, (str, int)) else list(pins)
         want = DOWN if is_ground(rail) else UP
-        if len(pins) >= 2 and not flag and all(inst.pin_dir(p) == want for p in pins) and \
+        dirs = {inst.pin_dir(p) for p in pins}
+        side = len(dirs) == 1 and next(iter(dirs))[1] == 0 and not _is_connector(inst.ref)
+        if len(pins) >= 2 and not flag and (all(inst.pin_dir(p) == want for p in pins) or side) and \
                 not (self.page.conv.get("supplies") == "labels" and not is_ground(rail)):
             self._ask("power_bar", inst, pins[0], pins=[str(p) for p in pins], rail=rail)      # one symbol on a bar
             return
@@ -407,8 +410,11 @@ class Group:
 
     def decouple(self, inst, pin, caps, rail, refs=None):
         """Capacitors at a power pin, where they are placed: a wire from the pin to the rail symbol, the
-        capacitors hanging off it beside the pin, smallest nearest, each to ground."""
+        capacitors hanging off it beside the pin, smallest nearest, each to ground. A part with many supply pins (a BGA,
+        four or more decoupled pins) has its capacitors in rows beside it instead, one row for each rail (conventions
+        `decoupling`: "auto")."""
         refs = [self.page.ref("C", r) for r in refs] if refs else [self.page.ref("C") for _ in caps]
+        self.page.n_decouple[inst.ref] = self.page.n_decouple.get(inst.ref, 0) + 1
         self._ask("decouple", inst, pin, caps=list(caps), rail=rail, refs=refs)
         return refs
 
@@ -512,6 +518,15 @@ class Group:
                 sq["pull"] = rq
                 continue
             merged.append(rq)
+        for i, rq in enumerate(merged):                    # a big part's decoupling goes in rows: its pin is a supply pin
+            if rq["kind"] == "decouple" and self._row_mode(rq["inst"]):
+                self._connect(rq["rail"], rq["inst"].ref, rq["pin"])
+                for r in rq["refs"]:
+                    self._connect(rq["rail"], r, "1")
+                    self._connect("GND", r, "2")
+                self._queue_row(rq)
+                merged[i] = {"kind": "power", "inst": rq["inst"], "pin": rq["pin"], "rail": rq["rail"], "flag": False}
+        merged = self._bars(merged)
         todo = sorted(merged, key=self._order)
         start, best, lanes = self._state(), None, set()
         for attempt in range(3):
@@ -528,6 +543,33 @@ class Group:
             lanes |= stuck
         if attempt:
             self._restore(best[1])
+
+    def _bars(self, todo):
+        """Supply pins of one rail on one side of a part, asked for one by one: one bar request, drawn as one."""
+        if self.page.conv.get("supplies") == "labels":
+            return todo
+        groups = {}
+        for rq in todo:
+            if rq["kind"] not in ("power", "power_bar") or rq.get("flag") or _is_connector(rq["inst"].ref):
+                continue
+            d = rq["inst"].pin_dir(rq["pin"])
+            if d[1] == 0 or d == (DOWN if is_ground(rq["rail"]) else UP):
+                groups.setdefault((id(rq["inst"]), rq["rail"], d), []).append(rq)
+        out, done = [], set()
+        for rq in todo:
+            key = None
+            if rq["kind"] in ("power", "power_bar") and not rq.get("flag") and not _is_connector(rq["inst"].ref):
+                key = (id(rq["inst"]), rq["rail"], rq["inst"].pin_dir(rq["pin"]))
+            g = groups.get(key) if key else None
+            if not g or len(g) < 2 and g[0]["kind"] == "power":
+                out.append(rq)
+                continue
+            if key in done:
+                continue
+            done.add(key)
+            pins = list(dict.fromkeys(p for r in g for p in (r.get("pins") or [r["pin"]])))
+            out.append({"kind": "power_bar", "inst": rq["inst"], "pin": pins[0], "pins": pins, "rail": rq["rail"]})
+        return out
 
     def _draw_all(self, todo, lanes):
         keep = {}
@@ -567,7 +609,8 @@ class Group:
 
     def _state(self):
         return (list(self.ops), list(self.boxes), dict(self.parts), {k: set(v) for k, v in self.page.nets.items()},
-                list(self.page.crowded), copy.deepcopy(self.__dict__.get("marks", {})), list(self.later), list(self.page.near))
+                list(self.page.crowded), copy.deepcopy(self.__dict__.get("marks", {})), copy.deepcopy(self.later),
+                list(self.page.near), {k: list(v) for k, v in self.rails.items()})
 
     def _restore(self, st):
         self.ops, self.boxes, self.parts = list(st[0]), list(st[1]), dict(st[2])
@@ -575,15 +618,69 @@ class Group:
         self.page.nets.update({k: set(v) for k, v in st[3].items()})
         self.page.crowded[:] = st[4]
         self.__dict__["marks"] = copy.deepcopy(st[5])
-        self.later[:] = st[6]                             # what an attempt queued for later goes with it
+        self.later[:] = copy.deepcopy(st[6])              # what an attempt queued for later goes with it
         self.page.near[:] = st[7]
+        self.rails = {k: list(v) for k, v in st[8].items()}
 
-    def _commit(self, ops, items):
+    def _commit(self, ops, items, rail=None):
         for op in ops:
             if op[0] == "part":
                 self.parts[op[1].ref] = op[1]
+            elif op[0] == "wire" and rail:                 # the rail's own wire: a later pin of it may join it
+                self.rails.setdefault(rail, []).extend(zip(op[1], op[1][1:]))
         self.ops += ops
         self._take(items)
+
+    def _join_rail(self, inst, pin, rail):
+        """A pin on a rail that already has a wire in this block (a neighbour's decoupling, a supply stub): a short wire
+        over to it with a dot where they meet, the way a person ties EN to VIN, instead of a second symbol. True when
+        drawn."""
+        segs = self.rails.get(rail) or []
+        if not segs:
+            return False
+        p, d = inst.pin(pin), inst.pin_dir(pin)
+        eps = 1e-6
+        tries = []
+        for a, b in segs:
+            flat = abs(a[1] - b[1]) < eps
+            if not flat and abs(a[0] - b[0]) > eps:
+                continue
+            for k in range(0, 5):
+                e = _add(p, d, k * P) if k else p
+                if flat:
+                    y = a[1]
+                    m = (e[0], y)
+                    if d[1] == 0 and (k == 0 or abs(e[1] - y) < eps):
+                        continue                              # a sideways pin along the wire: it would lie on it
+                    if d[1] != 0 and (k or (y - p[1]) * d[1] <= 0):
+                        continue                              # an upright pin reaches it straight, outward only
+                    if not (min(a[0], b[0]) - eps <= m[0] <= max(a[0], b[0]) + eps):
+                        continue
+                else:
+                    x = a[0]
+                    m = (x, e[1])
+                    if d[0] == 0 and (k == 0 or abs(e[0] - x) < eps):
+                        continue
+                    if d[0] != 0 and (k or (x - p[0]) * d[0] <= 0):
+                        continue
+                    if not (min(a[1], b[1]) - eps <= m[1] <= max(a[1], b[1]) + eps):
+                        continue
+                m = (snap(m[0]), snap(m[1]))
+                path = [p] + ([e] if k else []) + [m]
+                L = sum(abs(q[0] - r[0]) + abs(q[1] - r[1]) for q, r in zip(path, path[1:]))
+                if L < eps or L > 6 * P:
+                    continue
+                tries.append((L, path, (a, b)))
+        for L, path, seg in sorted(tries, key=lambda t: t[0]):
+            items = self._wire_items(path, inst.ref)
+            saved = self.boxes
+            self.boxes = [bx for bx in self.boxes if not (bx[0] == "wire" and bx[1] == _seg_box(*seg))]
+            ok = self._clear(items, anchor=inst.ref)
+            self.boxes = saved
+            if ok:
+                self._commit([("wire", path), ("junction", path[-1])], items, rail=rail)
+                return True
+        return False
 
     def _draw_nc(self, rq):
         x, y = rq["inst"].pin(rq["pin"])
@@ -597,11 +694,15 @@ class Group:
             return
         self._connect(rail, inst.ref, pin)
         p, d = inst.pin(pin), inst.pin_dir(pin)
+        if not flag and not _is_connector(inst.ref) and self._join_rail(inst, pin, rail):
+            return
         want = DOWN if is_ground(rail) else UP
         side_rot = None
         if d[1] == 0 and _is_connector(inst.ref):                  # at a connector pin the symbol points out
             side_rot = (270 if d == LEFT else 90) if is_ground(rail) else (90 if d == LEFT else 270)
         tries = []
+        if side_rot is not None and not flag:                      # upright where the pins around leave room, as drawn
+            tries += [([p, _add(p, d, L)], 0) for L in (P, 2 * P)]   # by hand; sideways only where they do not
         for L in ((2 * P, 3 * P, 4 * P, 5 * P, 6 * P, 7 * P, 8 * P) if flag else (0.0, P, 2 * P, 3 * P, 4 * P, 5 * P, 6 * P)):
             if d == want:
                 tries.append(([p, _add(p, d, L)] if L else [p], 0))
@@ -626,7 +727,7 @@ class Group:
                     ops = ([("wire", pts)] if len(pts) > 1 else []) + [("power", rail, end, rot)]
                     if fpt:
                         ops.append(("flag", fpt))
-                    self._commit(ops, items)
+                    self._commit(ops, items, rail=rail)
                     return
         # global where it must be: a local label joins the supply only on a sheet that has its symbol too (VIN_5V was
         # cut off); local where the sheet has it (GND on a connector: a global label's flag ran into the next pin's label)
@@ -646,8 +747,10 @@ class Group:
             for pin in pins[1:]:
                 self._connect(rail, inst.ref, pin)
             return
+        if d[1] == 0 and self._draw_side_bar(inst, rail, pins, [inst.pin(p) for p in at.values()], d):
+            return
         pts = sorted((inst.pin(p) for p in at.values()), key=lambda q: q[0])
-        if len({round(q[1], 3) for q in pts}) != 1:
+        if d[1] == 0 or len({round(q[1], 3) for q in pts}) != 1:
             for pin in pins:
                 self._draw_power({"inst": inst, "pin": pin, "rail": rail, "flag": False})
             return
@@ -669,12 +772,37 @@ class Group:
                 if mid_x not in (ends[0][0], ends[-1][0]):
                     joins.add(sym)
                 ops += [("junction", j) for j in sorted(joins)]
-                self._commit(ops, items)
+                self._commit(ops, items, rail=rail)
                 for pin in pins:
                     self._connect(rail, inst.ref, pin)
                 return
         for pin in pins:
             self._draw_power({"inst": inst, "pin": pin, "rail": rail, "flag": False})
+
+    def _draw_side_bar(self, inst, rail, pins, pts, d):
+        """Supply pins down one side of a chip: a stub from each to a bar running down beside them, the rail's symbol at
+        the bar's top (ground: its bottom), the way a reference design ties a chip's VDD pins together. True when drawn."""
+        pts = sorted(pts, key=lambda q: q[1])
+        if len({round(q[0], 3) for q in pts}) != 1:
+            return False
+        up = not is_ground(rail)
+        for L in (P, 2 * P, 3 * P):
+            bx = snap(pts[0][0] + d[0] * L)
+            ends = [(bx, q[1]) for q in pts]
+            tip = (bx, snap(ends[0][1] - P)) if up else (bx, snap(ends[-1][1] + P))
+            bar = [tip, ends[-1]] if up else [ends[0], tip]
+            stubs = [[q, e] for q, e in zip(pts, ends)]
+            items = [it for s_ in stubs for it in self._wire_items(s_, inst.ref)] + self._wire_items(bar)
+            items += self._power_items(rail, tip, 0)
+            if self._clear(items, anchor=inst.ref):
+                corner = ends[-1] if up else ends[0]               # the far stub turns into the bar: no dot there
+                ops = [("wire", s_) for s_ in stubs] + [("wire", bar), ("power", rail, tip, 0)]
+                ops += [("junction", e) for e in ends if e != corner]
+                self._commit(ops, items, rail=rail)
+                for pin in pins:
+                    self._connect(rail, inst.ref, pin)
+                return True
+        return False
 
     def _mark(self, name, pt, d, owner, boxes):
         """Remember where a net's label was drawn in this group, so a later pin of the net can be wired to it."""
@@ -737,8 +865,8 @@ class Group:
         pts = [inst.pin(pin) for pin in pins]
         if record and len(pins) == 1 and not rq.get("rail") and self._wire_to_mark(inst, pins[0], name):
             return
-        for L in (P, 2 * P, 3 * P, 4 * P, 6 * P, 8 * P):
-            if len(pins) == 1:
+        for L in ((2 * P, P, 3 * P, 4 * P, 6 * P, 8 * P) if len(pins) == 1 else (P, 2 * P, 3 * P, 4 * P, 6 * P, 8 * P)):
+            if len(pins) == 1:                             # a label at the end of a 5 mm stub, a column down the side
                 end = _add(pts[0], d, L)
                 ops = [("wire", [pts[0], end]), ("label", name, end, d) + (_rail_tag(rq),)]
                 items = self._wire_items([pts[0], end], inst.ref) + [("label", _label_box(name, end, d), None)]
@@ -797,10 +925,9 @@ class Group:
             self._connect(rail, r, "1")
             self._connect("GND", r, "2")
         p, d = inst.pin(pin), inst.pin_dir(pin)
-        if self.page.conv.get("decoupling") == "row":             # the project draws them together, beside the part
+        if self._row_mode(inst):                                   # together, beside the part: one row for each rail
+            self._queue_row(rq)
             self._draw_power({"inst": inst, "pin": pin, "rail": rail, "flag": False})
-            self.later.append(("caps", caps, refs, rail, f"near {inst.ref} pin {pin}"))   # after the group's own parts
-            self._keep_near(inst, [pin], refs, 3.0, caps)
             return
         for pitch in (7.62, 10.16, 12.7, 15.24):
             if d[0] == 0:
@@ -810,7 +937,7 @@ class Group:
                 plans = (self._decouple_h(inst, p, d, r * P, caps, rail, refs, pitch) for r in range(2, 17))
             for ops, items in plans:
                 if self._clear(items, anchor=inst.ref):
-                    self._commit(ops, items)
+                    self._commit(ops, items, rail=rail)
                     if _is_bga(inst):                              # at the ball on the sheet, under the BGA on the board
                         self._keep_near(inst, [pin], refs, 3.0, caps)
                     return
@@ -818,7 +945,26 @@ class Group:
         self._draw_power({"inst": inst, "pin": pin, "rail": rail, "flag": False})
         self._aside_caps(caps, refs, rail, f"near {inst.ref} pin {pin}")
         self._keep_near(inst, [pin], refs, 3.0, caps)
-        self.page.crowded.append(f"{inst.ref} pin {pin}: decoupling drawn beside the part")
+        if self.page.conv.get("decoupling") == "at_pin":             # by part ("auto"), a row beside it is a way it draws
+            self.page.crowded.append(f"{inst.ref} pin {pin}: decoupling drawn beside the part")
+
+    def _row_mode(self, inst):
+        mode = self.page.conv.get("decoupling")
+        if mode == "auto":                                         # rows only where the pins are too many to draw at
+            mode = "row" if _is_bga(inst) or self.page.n_decouple.get(inst.ref, 0) >= 4 else "at_pin"
+        return mode == "row"
+
+    def _queue_row(self, rq):
+        """A pin's capacitors into its part's row for the rail, drawn after the group's own parts."""
+        inst, pin, caps, rail, refs = rq["inst"], rq["pin"], rq["caps"], rq["rail"], rq["refs"]
+        row = next((it for it in self.later if it[0] == "caps" and it[4] == inst.ref and it[3] == rail), None)
+        if row:
+            row[1].extend(caps)
+            row[2].extend(refs)
+            row[5].extend([str(pin)] * len(caps))
+        else:
+            self.later.append(("caps", list(caps), list(refs), rail, inst.ref, [str(pin)] * len(caps)))
+        self._keep_near(inst, [pin], refs, 3.0, caps)
 
     def _cap_down(self, key, ref, top):
         c = self._two(key, ref, top, "down")
@@ -826,20 +972,24 @@ class Group:
         return c, [("part", c), ("power", "GND", g, 0)], self._part_items(c) + self._power_items("GND", g)
 
     def _decouple_v(self, inst, p, d, reach, side, caps, rail, refs, pitch):
-        top = _add(p, d, reach + 2 * P)
-        rot = 0 if d == UP else 180
-        ops = [("wire", [p, top]), ("power", rail, top, rot)]
-        items = self._wire_items([p, top], inst.ref) + self._power_items(rail, top, rot)
         yb = _add(p, d, reach)
         end = _add(yb, side, pitch * len(caps))
-        ops += [("wire", [yb, end]), ("junction", yb)]
+        if d == UP:
+            top = _add(p, d, reach + 2 * P)
+            ops = [("wire", [p, top]), ("power", rail, top, 0), ("wire", [yb, end]), ("junction", yb)]
+            items = self._wire_items([p, top], inst.ref) + self._power_items(rail, top, 0)
+        else:                                  # a supply pin facing down: the rail's symbol at the far end, pointing up
+            tip = _add(end, side, P)
+            ops = [("wire", [p, yb]), ("wire", [yb, tip]), ("power", rail, tip, 0)]
+            items = self._wire_items([p, yb], inst.ref) + self._power_items(rail, tip, 0)
+            end = tip
         items += self._wire_items([yb, end], inst.ref)
         for i, key in enumerate(caps):
             x = _add(yb, side, pitch * (i + 1))
             c, o, it = self._cap_down(key, refs[i], x)
             ops += o
             items += it
-            if i < len(caps) - 1:
+            if i < len(caps) - 1 or d != UP:
                 ops.append(("junction", x))
         return ops, items
 
@@ -1288,17 +1438,37 @@ class Group:
             return ops, items
         self._commit(*self._free_spot(self._beside(make, where)))
 
+    ROW_CAPS = 8        # capacitors in one row; more go in the rows under it
+
     def _aside_caps(self, caps, refs, rail, where=None):
+        """A row of capacitors set aside, the way a reference design draws a chip's decoupling: the rail's symbol at
+        the left of a supply wire, the capacitors hanging from it, a ground wire under them to one ground symbol (each
+        capacitor its own ground symbol when their lengths differ). One capacitor stands alone, rail above, ground below."""
         def plan(pitch):
             def make(x, y):
                 top = (x, y)
+                if len(caps) == 1:
+                    c = self._two(caps[0], refs[0], top, "down")
+                    g = c.pin("2")
+                    return ([("part", c), ("power", rail, top, 0), ("power", "GND", g, 0)],
+                            self._part_items(c) + self._power_items(rail, top) + self._power_items("GND", g))
                 end = _add(top, RIGHT, pitch * len(caps))
                 ops = [("power", rail, top, 0), ("wire", [top, end])]
                 items = self._power_items(rail, top) + self._wire_items([top, end])
-                for i, key in enumerate(caps):
-                    c, o, it = self._cap_down(key, refs[i], _add(top, RIGHT, pitch * (i + 1)))
-                    ops += o + ([("junction", _add(top, RIGHT, pitch * (i + 1)))] if i < len(caps) - 1 else [])
-                    items += it
+                made = [self._two(key, refs[i], _add(top, RIGHT, pitch * (i + 1)), "down") for i, key in enumerate(caps)]
+                for i, c in enumerate(made):
+                    ops += [("part", c)] + ([("junction", _add(top, RIGHT, pitch * (i + 1)))] if i < len(caps) - 1 else [])
+                    items += self._part_items(c)
+                ys = {round(c.pin("2")[1], 3) for c in made}
+                if len(ys) == 1:                                       # one ground wire, one symbol at its left end
+                    gl = (top[0], made[0].pin("2")[1])
+                    ops += [("wire", [gl, made[-1].pin("2")]), ("power", "GND", gl, 0)]
+                    ops += [("junction", c.pin("2")) for c in made[:-1]]
+                    items += self._wire_items([gl, made[-1].pin("2")]) + self._power_items("GND", gl)
+                else:
+                    for c in made:
+                        ops.append(("power", "GND", c.pin("2"), 0))
+                        items += self._power_items("GND", c.pin("2"))
                 return ops, items
             return make
         for pitch in (7.62, 10.16, 12.7, 15.24):           # wider when a value ("10u 25V") reaches the next capacitor
@@ -1319,7 +1489,12 @@ class Group:
                 self._draw_divider(*item[1:])
         for item in self.later:                           # decoupling rows set aside: once the group's parts have their places
             if item[0] == "caps":
-                self._aside_caps(*item[1:])
+                _, caps, refs, rail, ref, pins = item
+                for k in range(0, len(caps), self.ROW_CAPS):     # a long row in rows of eight, each naming its pins
+                    mine = sorted(dict.fromkeys(pins[k:k + self.ROW_CAPS]),
+                                  key=lambda n: [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", n)])
+                    where = f"near {ref} pin{'s' if len(mine) > 1 else ''} {', '.join(mine)}"
+                    self._aside_caps(caps[k:k + self.ROW_CAPS], refs[k:k + self.ROW_CAPS], rail, where)
         for item in self.later:
             if item[0] == "note":
                 self._draw_note(*item[1:])
@@ -1354,6 +1529,15 @@ class Group:
         served = sorted((r, p) for r, p in self.page.nets.get(mid, set()) if r not in own and not re.match(r"(R|C|L|FB)\d", r))
         chip = self.parts.get(served[0][0]) if len(served) == 1 else None
         where = f"near {served[0][0]} pin {served[0][1]}" if chip else None     # which pin the tap feeds, said beside it
+        if chip and self._divider_at_pin(chip, served[0][1], top_rail, mid, rkt, rkb, bottom, refs, cap, cap_ref):
+            self._keep_near(chip, [served[0][1]], [r for r in (r1ref, r2ref, cap_ref) if r], 5.0)
+            self._connect(top_rail, r1ref, "1")
+            for ref, pin in ((r1ref, "2"), (r2ref, "1")) + (((cap_ref, "1"),) if cap else ()):
+                self._connect(mid, ref, pin)
+            self._connect(bottom, r2ref, "2")
+            if cap:
+                self._connect(bottom, cap_ref, "2")
+            return
         bb = self.bbox()
         x0 = snap(bb[2] + 10.16) if self.boxes else 0
         for k in range(60):
@@ -1391,6 +1575,127 @@ class Group:
                     self._connect(bottom, cap_ref, "2")
                 return
         raise RuntimeError(f"no room for the divider {r1ref} / {r2ref}")
+
+    def join_labels(self, global_nets, reach=50.8):
+        """Labels of one net in this block that a short clear wire can join instead: the wire, with one of the labels
+        left on it to name the net -- a reader follows a line more easily than a name. Nets that leave the sheet keep
+        their labels; so do supplies and labels drawn where there was no room."""
+        labs = {}
+        for op in self.ops:
+            if op[0] == "label" and (len(op) < 5 or op[4] is None) and op[1] not in global_nets and not is_ground(op[1]):
+                labs.setdefault(op[1], []).append(op)
+        joined = 0
+        for name, live in labs.items():
+            if not 2 <= len(live) <= 6:
+                continue
+            while len(live) >= 2:
+                pairs = sorted(((a, b) for i, a in enumerate(live) for b in live[i + 1:]),
+                               key=lambda ab: abs(ab[0][2][0] - ab[1][2][0]) + abs(ab[0][2][1] - ab[1][2][1]))
+                done = next((ab for a, b in pairs for ab in ((a, b), (b, a)) if self._join_pair(*ab, reach=reach)), None)
+                if not done:
+                    break
+                live = [x for x in live if x is not done[0] and x is not done[1]]   # the kept one is a plain label now
+                joined += 1
+        return joined
+
+    def _join_pair(self, a, b, reach):
+        pa, da, pb, db = a[2], a[3], b[2], b[3]
+        if abs(pa[0] - pb[0]) + abs(pa[1] - pb[1]) > reach:
+            return False
+        ax = 0 if da[1] == 0 else 1                           # the axis a's line leaves along
+        clear_a = font.ink_width(a[1]) + 1.27                   # a's label stays: the line runs straight under it first
+        paths = []
+        if (da[1] == 0) == (db[1] == 0):                      # both sideways (or both upright): straight, Z or C
+            for k in range(-12, 13 + int(abs(pb[ax] - pa[ax]) / P)):
+                m = snap(min(pa[ax], pb[ax]) + k * P)
+                if (m - pa[ax]) * da[ax] < P - 1e-6 and abs(pa[1 - ax] - pb[1 - ax]) > 1e-6:
+                    continue
+                if (m - pa[ax]) * da[ax] <= 0 or (m - pb[ax]) * db[ax] < -1e-6:
+                    continue
+                if abs(pa[1 - ax] - pb[1 - ax]) < 1e-6:       # on one line: straight, facing each other
+                    if da[ax] == -db[ax] and (pb[ax] - pa[ax]) * da[ax] > 0:
+                        paths.append([pa, pb])
+                    continue
+                if (m - pb[ax]) * db[ax] < P - 1e-6 or (m - pa[ax]) * da[ax] < clear_a:
+                    continue
+                q1 = (m, pa[1]) if ax == 0 else (pa[0], m)
+                q2 = (m, pb[1]) if ax == 0 else (pb[0], m)
+                paths.append([pa, q1, q2, pb])
+        else:                                                 # one sideways, one upright: an L
+            q = (pb[0], pa[1]) if ax == 0 else (pa[0], pb[1])
+            if (q[ax] - pa[ax]) * da[ax] >= clear_a and (q[1 - ax] - pb[1 - ax]) * db[1 - ax] > 0:
+                paths.append([pa, q, pb])
+        if not paths:
+            return False
+        length = lambda pts: sum(abs(u[0] - v[0]) + abs(u[1] - v[1]) for u, v in zip(pts, pts[1:]))
+        paths = sorted({tuple(x) for x in paths}, key=lambda pts: (length(pts), len(pts)))
+        near = lambda bx, q: bx[0] - 0.2 <= q[0] <= bx[2] + 0.2 and bx[1] - 0.2 <= q[1] <= bx[3] + 0.2
+        mine = lambda q, d: [bx for bx in self.boxes if (bx[0] == "label" and near(bx[1], (q[0] + d[0] * 0.6, q[1] + d[1] * 0.6)))
+                             or (bx[0] == "wire" and near(bx[1], q))]
+        drop_a, drop_b = mine(pa, da), mine(pb, db)
+        lab_b = [bx for bx in drop_b if bx[0] == "label"]
+        saved = self.boxes
+        self.boxes = [bx for bx in saved if bx not in drop_a and bx not in drop_b]
+        for pts in paths:
+            pts = list(pts)
+            items = self._wire_items(pts)
+            if length(pts) <= reach and self._clear(items):
+                self.boxes = [bx for bx in saved if bx not in lab_b] + items
+                # the label left on the wire stays a plain one: a global label's flag would sit on the line
+                self.ops = [("llabel", a[1], a[2], a[3]) if op is a else op for op in self.ops if op is not b] + [("wire", pts)]
+                return True
+        self.boxes = saved
+        return False
+
+    def _divider_at_pin(self, chip, pin, top_rail, mid, rkt, rkb, bottom, refs, cap, cap_ref):
+        """The divider standing at the pin it feeds, the way a regulator's feedback is drawn: the pin's line runs out
+        to the tap, the top resistor up to the rail, the bottom one down to ground, the net's label on the line (the
+        label the pin had moves onto it). True when drawn."""
+        p, d = chip.pin(pin), chip.pin_dir(pin)
+        if d[1] != 0:
+            return False
+        mark = next((m for m in (self.__dict__.get("marks") or {}).get(mid, []) if m["owner"] == chip.ref
+                     and abs(m["pt"][1] - p[1]) < 1e-6), None)
+        start = mark["pt"] if mark else p
+        old = mark["boxes"] if mark else []
+        lab_at = mark["pt"] if mark else _add(p, d, P)
+        lead = math.ceil((font.ink_width(mid) + 2.0) / P) * P
+        r1ref, r2ref = refs
+        probe = self._two(rkt, r1ref, (0, 0), "down")
+        h1 = probe.pin("2")[1] - probe.pin("1")[1]
+        far = d == LEFT
+        saved = self.boxes
+        self.boxes = [b for b in self.boxes if b not in old]          # the pin's label and stub: checked again below
+        found = None
+        for k in range(0, 14):
+            tap = (snap(lab_at[0] + d[0] * (lead + k * P)), p[1])
+            top = (tap[0], snap(tap[1] - P - h1))
+            r1 = self._two(rkt, r1ref, top, "down", fields_left=far)
+            r2 = self._two(rkb, r2ref, _add(tap, DOWN, P), "down", fields_left=far)
+            run = [start, tap]
+            ops = [("wire", run), ("label", mid, lab_at, d), ("part", r1), ("part", r2), ("power", top_rail, top, 0),
+                   ("wire", [r1.pin("2"), tap]), ("wire", [tap, r2.pin("1")]), ("power", bottom, r2.pin("2"), 0),
+                   ("junction", tap)]
+            items = self._wire_items(run, chip.ref if start == p else None) + [("label", _label_box(mid, lab_at, d), None)]
+            items += self._part_items(r1) + self._part_items(r2) + self._power_items(top_rail, top)
+            items += self._power_items(bottom, r2.pin("2")) + self._wire_items([r1.pin("2"), tap]) + self._wire_items([tap, r2.pin("1")])
+            if cap:                                           # the filter capacitor beside the bottom resistor, off the tap
+                q = _add(tap, d, 3 * P)
+                c = self._two(cap, cap_ref, _add(q, DOWN, P), "down", fields_left=far)
+                ops += [("wire", [tap, q]), ("wire", [q, c.pin("1")]), ("part", c), ("power", bottom, c.pin("2"), 0)]
+                items += self._wire_items([tap, q]) + self._wire_items([q, c.pin("1")]) + self._part_items(c)
+                items += self._power_items(bottom, c.pin("2"))
+            if self._clear(items, anchor=chip.ref):
+                found = (ops, items)
+                break
+        self.boxes = [b for b in saved if not (mark and b[0] == "label" and b in old)] if found else saved
+        if not found:
+            return False
+        if mark:                                              # its label is on the line now
+            self.ops = [op for op in self.ops if not (op[0] == "label" and op[1] == mid and op[2] == mark["pt"])]
+            self.__dict__["marks"][mid] = [m for m in self.__dict__["marks"][mid] if m is not mark]
+        self._commit(*found)
+        return True
 
     def _draw_note(self, text, near, why=None, pin=None):
         from .notes import anchor_of
@@ -1477,6 +1782,7 @@ class Page:
         self.design_notes = []           # the reasoning behind parts, pins and nets, kept off the sheet (notes.py)
         self.near = []                   # parts drawn aside, kept at their pin in the layout (placeplan)
         self.note_issues = []            # notes too long, or with no part to sit beside: told to Claude by finish()
+        self.n_decouple = {}             # ref -> decoupled pins asked for: many go in rows (conventions decoupling "auto")
         self._n = {}
         self.placed = None
         if not hasattr(design, "pages"):
@@ -1747,6 +2053,8 @@ class Page:
         if self.placed is None:
             self.layout()
         sh = self.sheet
+        for g, _, _ in self.placed:                       # labels a short wire can replace, now the sheets' nets are known
+            g.join_labels(global_nets)
         final = self._label_kinds(global_nets, supplies_here)
         for gi, (g, (ox, oy), (x0, y0, x1, y1)) in enumerate(self.placed):
             sh.block(x0, y0, x1, y1, g.title)

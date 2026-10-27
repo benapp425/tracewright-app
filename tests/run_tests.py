@@ -2595,6 +2595,76 @@ def schematic_laid_out_by_rule():
 
 
 @test(needs=("kicad",))
+def schematic_draws_like_a_reference_design():
+    """The shapes a reference design uses, measured the way a person's sheet is (tw.sch.measure): a regulator's input
+    capacitor on the wire from the supply to VIN, its enable tied to that wire, its feedback divider standing at the FB
+    pin; a big chip's supply pins on one bar with one symbol and its capacitors in one row on a supply and a ground wire;
+    two labels of one net that a short wire can join, joined. KiCad's netlist is as asked, nothing overlaps, supplies
+    point up and grounds down, and no wires cross."""
+    from tw.sch import Design, finish, Part, stock
+    from tw.sch.auto import Page
+    from tw.sch.kisch import make_ic
+    from tw.sch.measure import measure
+    from tw.examples.demo_board import catalog
+    cat = catalog()
+    cat["BUCK"] = Part(make_ic("BUCK", [{"left": [("1", "VIN", "power_in"), ("2", "EN", "input")],
+                                         "right": [("3", "SW", "output"), ("4", "FB", "input")],
+                                         "bottom": [("5", "GND", "power_in")], "width": 10.16}], ref="U", value="BUCK"),
+                       "Package_TO_SOT_SMD:SOT-23-5", "BUCK", "BUCK", "x", "")
+    cat["CHIP"] = Part(make_ic("CHIP", [{"left": [("1", "VDD", "power_in"), ("2", "VDD", "power_in"), ("3", "VDD", "power_in"),
+                                                  ("4", "VDDA", "power_in")],
+                                         "right": [("5", "PA0", "bidirectional"), ("6", "PA1", "bidirectional")],
+                                         "bottom": [("7", "VSS", "power_in")], "width": 12.7}], ref="U", value="CHIP"),
+                       "Package_QFP:LQFP-32_7x7mm_P0.8mm", "CHIP", "CHIP", "x", "")
+    cat["R100k"] = Part(stock("Device", "R"), "Resistor_SMD:R_0402_1005Metric", "100k", "0402WGF1003TCE", "UNI-ROYAL", "C25741")
+    cat["R33k"] = Part(stock("Device", "R"), "Resistor_SMD:R_0402_1005Metric", "33k", "0402WGF3302TCE", "UNI-ROYAL", "C25779")
+    root = os.path.join(TMP, "refdesign")
+    hw = os.path.join(root, "hardware", "r")
+    os.makedirs(hw)
+    json.dump({"name": "R", "kicad_project": "hardware/r/r.kicad_pro"}, open(os.path.join(root, "tracewright.json"), "w"))
+    d = Design("r", title="Reference", company="t")
+    top = d.root("Cover", paper="A4")
+    sh = d.sheet("Power", "power.kicad_sch", "Power", paper="A4")
+    top.subsheet(sh, (38.1, 40.64), (50.8, 25.4), [])
+    pg = Page(d, sh, base=100, catalog=cat)
+    g = pg.group("3.3 V REGULATOR")
+    u = g.part("BUCK", "U", ref="U101")
+    g.decouple(u, "1", ["C10u"], "VBUS")
+    g.power(u, "2", "VBUS")                                     # enable on the input: tied to its wire
+    g.net(u, "3", "SW_3V3")
+    g.net(u, "4", "FB_3V3")
+    g.power(u, "5", "GND")
+    g.divider("+3V3", "FB_3V3", "R100k", "R33k", refs=("R101", "R102"))
+    g2 = pg.group("PROCESSOR")
+    c = g2.part("CHIP", "U", ref="U102")
+    for pin in "1234":
+        g2.decouple(c, pin, ["C100n"], "+3V3")
+    g2.power(c, "7", "GND")
+    g2.net(c, "5", "LINK")
+    r = g2.part("R10k", "R", ref="R103")
+    g2.net(r, "1", "LINK")
+    g2.power(r, "2", "GND")
+    g2.nc(c, "6")
+    pg.layout()
+    ops = [op for op in g.ops]
+    assert sum(op[0] == "power" and op[1] == "VBUS" for op in ops) == 1, [op for op in ops if op[0] == "power"]
+    assert not any(op[0] == "text" and "near U101" in op[1] for op in ops), [op for op in ops if op[0] == "text"]
+    assert sum(op[0] == "power" and op[1] == "+3V3" for op in g2.ops) == 2                 # the bar's, the row's
+    rows = [op[1] for op in g2.ops if op[0] == "text"]
+    assert "near U102 pins 1, 2, 3, 4" in rows, rows
+    d.write(hw)
+    open(os.path.join(hw, "r.kicad_pro"), "w").write("{}")
+    rep = finish(env.Project(root))
+    assert rep.get("connections") == "as asked" and not rep.get("crowded"), (rep.get("connections"), rep.get("crowded"))
+    assert rep["plot"]["count"] == 0, rep["plot"]
+    text = open(os.path.join(hw, "power.kicad_sch"), encoding="utf-8").read()
+    assert text.count('(label "LINK"') == 1, text.count('(label "LINK"')            # one name, on the wire that joins them
+    m = measure(os.path.join(hw, "power.kicad_sch"))
+    assert m["power_dir"]["right_way"] == 1.0 and m["crossings"] == 0 and m["four_way"] == 0, (m["power_dir"], m["crossings"])
+    assert m["decoupling"]["upright"] == 1.0 and m["decoupling"]["ground_below"] == 1.0, m["decoupling"]
+
+
+@test(needs=("kicad",))
 def schematic_notes_in_two_layers():
     """Comments in two layers: a short line on the sheet beside its part, the reasoning in the design notes (tied to the
     part, kept off the sheet, shown in the app beside it); a long note, or one with no part, is reported back; an RC on a
@@ -5484,7 +5554,7 @@ print(finish(env.project({root!r}))["connections"])
     chip = open(os.path.join(hw, "chip.kicad_sch"), encoding="utf-8").read()
     assert 'hierarchical_label "{SENSE_LINE}"' in chip and '(label "SENSE_LINE_00"' in chip and '(bus_alias "SENSE_LINE"' in chip, chip[-600:]
     header = open(os.path.join(hw, "header.kicad_sch"), encoding="utf-8").read()
-    assert '(label "GND"' in header and '(global_label "GND"' not in header, header.count('(global_label "GND"')
+    assert '(global_label "GND"' not in header, header.count('(global_label "GND"')     # symbols, or plain labels: no flags
 
 
 @test(needs=("kicad",))

@@ -15,10 +15,13 @@ OPTIONS = {
     "supplies": {"label": "Supplies drawn as", "default": "symbols",
                  "choices": [("symbols", "Power symbols", "A power symbol at each pin: supplies up, ground down."),
                              ("labels", "Global labels", "A global label names the rail at each pin (ground stays a symbol).")]},
-    "decoupling": {"label": "Decoupling capacitors", "default": "row",
-                   "choices": [("at_pin", "At the pin", "Each capacitor drawn at the power pin it serves, the way it is placed."),
-                               ("row", "In a row", "The part's capacitors together in a row beside it, joined by the rail's name, "
-                                                   "each row labelled with the pin it serves (near U1 pin P12).")]},
+    "decoupling": {"label": "Decoupling capacitors", "default": "auto",
+                   "choices": [("auto", "By part", "At the pin for a part with a few supply pins (a regulator, a sensor); in "
+                                                  "rows beside a part with many (a BGA, an FPGA), one row for each rail."),
+                               ("at_pin", "At the pin", "Each capacitor drawn at the power pin it serves, the way it is placed."),
+                               ("row", "In a row", "The part's capacitors together in rows beside it, one row for each rail on "
+                                                   "a supply wire and a ground wire, labelled with the pins they serve "
+                                                   "(near U1 pins P12, R4).")]},
     "bundles": {"label": "Signals between sheets", "default": "bus",
                 "choices": [("bus", "Bundled", "Four or more signals between the same sheets travel as one bus: one pin and "
                                               "one line on the cover page, the signals named on each sheet."),
