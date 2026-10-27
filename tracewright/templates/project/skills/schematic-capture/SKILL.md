@@ -26,6 +26,8 @@ only for a reason, and say the reason there. The layout example is what `place` 
   notes: `g.note("C2 22u keeps the LDO stable.", near="C2")`.
 - Notes come in two layers. On the sheet: one plain line an engineer reads at a glance, beside the part it is about:
   `g.note("Boot straps: IO2, IO8 high", near=r202, why="IO2 must be high at reset (ESP32-C3 data sheet ch. 4); IO8 ...")`.
+  Sheets people draw carry a handful of notes (a median of three or four per sheet across 184 measured): keep to the
+  few a builder must see on the sheet and put the rest in `why=`.
   The reasoning, numbers and data sheet references go in `why=` (or `g.why(part, text)` alone): the design notes,
   kept off the sheet, shown in the app beside the part. No paragraphs and no chapter references on the sheet. For a
   schematic that is not script-drawn, the `notes` tool adds them.

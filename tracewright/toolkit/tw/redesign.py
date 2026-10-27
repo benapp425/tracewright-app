@@ -111,7 +111,7 @@ def changes(project, board=None, gpio=True):
             pass
     # time: it stopped at its limit
     if summ.get("halted") == "time":
-        lim = float(summ.get("limit_min") or 10)
+        lim = float(summ["limit_min"]) if summ.get("limit_min") is not None else 10.0
         new = int(min(120, max(lim * 2, lim + 10)))
         ch.append({"id": "time", "title": f"Give it {new} minutes", "detail": f"it stopped at its {lim:g} min limit with "
                    f"{len(open_nets)} nets open: more time lets it untangle them (Board > Routing > Time limit).",

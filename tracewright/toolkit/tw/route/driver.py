@@ -2038,7 +2038,7 @@ def advice(project, g, summary):
             out.append(f"{c['nets']} nets compete for the room at ({c['at'][0]:.0f}, {c['at'][1]:.0f}) mm on {c['layer']}: "
                        "space the parts there further apart, or give the area another layer.")
     nl = len(getattr(g.B, "layers", ()) or ())
-    if nl == 2 and len(failed) >= max(3, 0.05 * (summary.get("nets") or 0)):
+    if nl == 2 and len(failed) >= max(3, 0.05 * (summary.get("nets") or 0)) and summary.get("halted") != "time":
         out.append("Two layers are short of room here: four (ground and power inside) frees both outer layers for "
                    "signals. The routability check estimates the room each layer count gives.")
     if getattr(g, "ports", None) and not hdimod_on(project):

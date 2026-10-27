@@ -1092,7 +1092,7 @@ export class BoardView {
   // a route left nets open: the design changes that would get it routed, cheapest first (tw.redesign)
   redesignPanel(box) {
     const D = this.redesign;
-    if (!D || !D.open || !(D.changes || []).length) return;
+    if (!D || !D.open || (!(D.changes || []).length && !D.stop)) return;
     const COST = { free: ["ok", "Free"], time: ["", "Takes time"], board: ["warn", "Costs more"], fab: ["bad", "Fab option"] };
     const card = h("div.dn-rb.rd-card", { "data-verdict": D.stop ? "impossible" : "tight" },
       h("div.rt-line", icon("git-branch", 12), h("b.grow", D.open > 1 ? `${D.open} nets left open: what would get them routed` : "1 net left open: what would get it routed")),
