@@ -1094,7 +1094,7 @@ class Group:
             items = ([("label", _label_box(name, lab, UP), None)] + self._wire_items([lab, c.pin("1")], ref) + self._part_items(c)
                      + self._power_items(gnd, c.pin("2")))
             return ops, items
-        self._commit(*self._free_spot(self._beside(make, where)))
+        self._commit(*self._free_spot(self._beside(make, where), stack="rc"))
         self._connect(name, ref, "1")
         self._connect(gnd, ref, "2")
 
@@ -1284,7 +1284,7 @@ class Group:
             ops, items = self._indicator_chain(rq, s0, RIGHT)
             return ([("wire", [a, s0]), ("label", a_net, a, LEFT)] + ops,
                     self._wire_items([a, s0], rref) + [("label", _label_box(a_net, a, LEFT), None)] + items)
-        self._commit(*self._free_spot(self._beside(make, f"near {inst.ref} pin {pin}")))
+        self._commit(*self._free_spot(self._beside(make, f"near {inst.ref} pin {pin}"), stack="indicator"))
         self.page.crowded.append(f"{inst.ref} pin {pin}: indicator drawn beside the part")
 
     def _crystal_plan(self, rq, top, bot, d, reach, owner):
@@ -1382,7 +1382,36 @@ class Group:
 
     WIDE = 240.0        # mm: drawings set aside go right of the block's parts until it is this wide, then on shelves below
 
-    def _free_spot(self, make, strict=False):
+    def _free_spot(self, make, strict=False, stack=None):
+        """stack: drawings of one kind set aside (LEDs, buttons, pull-ups) go one under the other, the way a person
+        draws a column of them, when there is room under the last one."""
+        calls = []
+
+        def rec(x, y):
+            calls.append((x, y))
+            return make(x, y)
+        got = self._stacked(rec, stack) if stack else None
+        if got is None:
+            got = self._free_spot_any(rec, strict)
+        if got is not None and stack and calls:          # the next of its kind goes under this one
+            x, y = calls[-1]
+            items = got[1]
+            top = min(b[1] for _, b, _ in items) - y
+            self.__dict__.setdefault("_stack", {})[stack] = (x, _snap_up(max(b[3] for _, b, _ in items) - top + P))
+        return got
+
+    def _stacked(self, make, stack):
+        last = self.__dict__.get("_stack", {}).get(stack)
+        if not last:
+            return None
+        x, y0 = last
+        for k in range(0, 12):
+            ops, items = make(x, snap(y0 + k * P))
+            if self._clear(items):
+                return ops, items
+        return None
+
+    def _free_spot_any(self, make, strict=False):
         """Where make(x, y) -> (ops, items) is clear: right of what is drawn, at the top, while the block stays within
         WIDE (or its parts' own width); then the first gap on the shelves below, right of the parts, top to bottom and
         left to right; then below everything. A BGA's supplies, each with its capacitors aside, used to run off the
@@ -1447,7 +1476,7 @@ class Group:
                 items = self._part_items(r) + self._power_items(to, r.pin("1")) + self._wire_items([r.pin("2"), bot], ref)
                 items.append(("label", _label_box(name, bot, DOWN), None))
             return ops, items
-        self._commit(*self._free_spot(self._beside(make, where)))
+        self._commit(*self._free_spot(self._beside(make, where), stack=f"pull:{to}"))
         self._connect(name, ref, "1" if down else "2")
         self._connect(to, ref, "2" if down else "1")
 
@@ -1460,7 +1489,7 @@ class Group:
             items = self._wire_items([a, r.pin("1")], ref) + self._part_items(r) + self._wire_items([r.pin("2"), b], ref)
             items += [("label", _label_box(near, a, LEFT), None), ("label", _label_box(net, b, RIGHT), None)]
             return ops, items
-        self._commit(*self._free_spot(self._beside(make, where)))
+        self._commit(*self._free_spot(self._beside(make, where), stack="series"))
 
     ROW_CAPS = 8        # capacitors in one row; more go in the rows under it
 
