@@ -2665,6 +2665,55 @@ def schematic_draws_like_a_reference_design():
 
 
 @test(needs=("kicad",))
+def schematic_generator_traps_found_end_to_end():
+    """Three traps the in-app run hit (an ESP32 sensor node, 2026-10-27): g.why() still works after a part was placed
+    round something (a collision record had taken its name), a power flag on a chip's downward ground pin stands sideways
+    on the stub instead of leaving the rail a label and the flag floating, and one net on both sides of a flow-through
+    ESD part is labelled on each side instead of wired across the body."""
+    from tw.sch import Design, finish, Part
+    from tw.sch.auto import Page
+    from tw.sch.kisch import make_ic
+    from tw.examples.demo_board import catalog
+    cat = catalog()
+    cat["CHIPG"] = Part(make_ic("CHIPG", [{"left": [("1", "IN", "input")], "right": [("2", "OUT", "output")],
+                                          "bottom": [("3", "GND", "power_in")], "top": [("4", "VDD", "power_in")], "width": 7.62}],
+                                ref="U", value="CHIPG"), "Package_TO_SOT_SMD:SOT-23-5", "CHIPG", "x", "x", "")
+    cat["ESD"] = Part(make_ic("ESD", [{"left": [("1", "IO1", "passive"), ("2", "GND", "passive")],
+                                       "right": [("6", "IO1", "passive"), ("5", "VBUS", "passive")], "width": 7.62}],
+                              ref="U", value="ESD"), "Package_TO_SOT_SMD:SOT-23-6", "ESD", "x", "x", "")
+    root = os.path.join(TMP, "traps")
+    hw = os.path.join(root, "hardware", "t")
+    os.makedirs(hw)
+    json.dump({"name": "T", "kicad_project": "hardware/t/t.kicad_pro"}, open(os.path.join(root, "tracewright.json"), "w"))
+    d = Design("t", title="Traps", company="t")
+    top = d.root("Cover", paper="A4")
+    sh = d.sheet("S", "s.kicad_sch", "S", paper="A4")
+    top.subsheet(sh, (38.1, 40.64), (50.8, 25.4), [])
+    pg = Page(d, sh, base=100, catalog=cat)
+    g = pg.group("CHIP")
+    u = g.part("CHIPG", "U", ref="U101")
+    g.power(u, "3", "GND", flag=True)
+    g.power(u, "4", "+3V3", flag=True)                    # upright both ways: the flags stand sideways on the stubs
+    g.net(u, "1", "SIG_IN")
+    g.net(u, "2", "SIG_OUT")
+    e = g.part("ESD", "U", ref="U102")
+    g.net(e, ["1", "6"], "USB_X")
+    g.power(e, "2", "GND")
+    g.power(e, "5", "+5V")
+    g.why(u, "The chip's reason")                         # after a part was placed round another: still the method
+    pg.layout()
+    assert pg.design_notes and pg.design_notes[-1]["why"] == "The chip's reason"
+    assert not [c for c in pg.crowded if "U101 pin 3" in c or "U101 pin 4" in c], pg.crowded
+    assert any(op[0] == "flag" for op in g.ops), [op[0] for op in g.ops]
+    assert sum(op[0] == "label" and op[1] == "USB_X" for op in g.ops) == 2
+    d.write(hw)
+    open(os.path.join(hw, "t.kicad_pro"), "w").write("{}")
+    rep = finish(env.Project(root))
+    assert rep.get("connections") == "as asked" and rep["plot"]["count"] == 0, (rep.get("connections"), rep["plot"])
+    assert not (rep.get("erc") or {}).get("by_type", {}).get("power_pin_not_driven"), rep.get("erc")
+
+
+@test(needs=("kicad",))
 def schematic_notes_in_two_layers():
     """Comments in two layers: a short line on the sheet beside its part, the reasoning in the design notes (tied to the
     part, kept off the sheet, shown in the app beside it); a long note, or one with no part, is reported back; an RC on a

@@ -258,7 +258,7 @@ class Group:
     def _clear(self, items, anchor=None):
         """Would these items land on each other, or on anything drawn? A wire may leave the anchor's body
         (it starts at a pin) and touch the parts of its own pattern where it meets their pins. The candidate is
-        checked against itself first: when that fails (self.why[0] == "self"), no other place can help."""
+        checked against itself first: when that fails (self.why_not[0] == "self"), no other place can help."""
         if not self._self_clear(items):
             return False
         for kind, box, owner in items:
@@ -268,11 +268,11 @@ class Group:
                         continue
                     if kind == "body":                                # a symbol on the anchor's pin may meet it
                         if _hit(box, b2, -1.0):
-                            self.why = (kind, owner, k2, o2)
+                            self.why_not = (kind, owner, k2, o2)
                             return False
                         continue
                 if _near(box, kind, b2, k2, _gap(kind, k2)):
-                    self.why = (kind, owner, k2, o2)
+                    self.why_not = (kind, owner, k2, o2)
                     return False
         return True
 
@@ -282,13 +282,13 @@ class Group:
             for k2, b2, o2 in items[i + 1:]:
                 if "wire" in (k1, k2):
                     if ("text" in (k1, k2)) and _hit(b1, b2, 0.3):
-                        self.why = ("self", k1, o1, k2, o2)
+                        self.why_not = ("self", k1, o1, k2, o2)
                         return False
                     continue
                 if o1 == o2 and o1 is not None:
                     continue
                 if _near(b1, k1, b2, k2, -1.0 if k1 == k2 == "body" else _gap(k1, k2)):
-                    self.why = ("self", k1, o1, k2, o2)
+                    self.why_not = ("self", k1, o1, k2, o2)
                     return False
         return True
 
@@ -426,7 +426,11 @@ class Group:
         if attrs:
             self.page.d.net(name, **attrs)
         pins = [pins] if isinstance(pins, (str, int)) else list(pins)
-        self._ask("net", inst, pins[0], name=name, pins=[str(p) for p in pins])
+        sides = {}
+        for p in pins:                                   # pins facing different ways (a flow-through ESD part's 1 and 6):
+            sides.setdefault(inst.pin_dir(p), []).append(str(p))   # each side its own label, never a wire across the body
+        for ps in sides.values():
+            self._ask("net", inst, ps[0], name=name, pins=ps)
 
     def decouple(self, inst, pin, caps, rail, refs=None):
         """Capacitors at a power pin, where they are placed: a wire from the pin to the rail symbol, the
@@ -740,19 +744,22 @@ class Group:
             spots = [None]
             if flag and len(pts) > 1:                              # the flag on the stub, clear of the part and the rail
                 L = abs(end[0] - p[0]) + abs(end[1] - p[1])
-                spots = [_add(p, d, k * P) for k in range(max(1, int(round(L / P)) - 2), 0, -1)]
-            for fpt in spots:
-                items = base + (self._power_items("PWR_FLAG", fpt) if fpt else [])
+                vert = abs(end[0] - p[0]) < 1e-6                   # on an upright stub the flag stands sideways, off it
+                spots = [(_add(p, d, k * P), frot) for k in range(max(1, int(round(L / P)) - 2), 0, -1)
+                         for frot in ((90, 270) if vert else (0,))]
+            for spot in spots:
+                fpt, frot = spot if spot else (None, 0)
+                items = base + (self._power_items("PWR_FLAG", fpt, frot) if fpt else [])
                 if self._clear(items, anchor=inst.ref):
                     ops = ([("wire", pts)] if len(pts) > 1 else []) + [("power", rail, end, rot)]
                     if fpt:
-                        ops.append(("flag", fpt))
+                        ops.append(("flag", fpt, frot))
                     self._commit(ops, items, rail=rail)
                     return
         # global where it must be: a local label joins the supply only on a sheet that has its symbol too (VIN_5V was
         # cut off); local where the sheet has it (GND on a connector: a global label's flag ran into the next pin's label)
         self._draw_net({"inst": inst, "pin": pin, "name": rail, "pins": [pin], "rail": "fallback"}, record=False)
-        self.page.crowded.append(f"{inst.ref} pin {pin}: {rail} as a label (no room for its symbol) {getattr(self, 'why', '')}")
+        self.page.crowded.append(f"{inst.ref} pin {pin}: {rail} as a label (no room for its symbol) {getattr(self, 'why_not', '')}")
 
     def _draw_power_bar(self, rq):
         """Several pins of one rail on one side: a stub from each, a bar joining them, one rail symbol on it
@@ -1083,7 +1090,7 @@ class Group:
         if cap:
             self._aside_rc_cap(cap, cap_ref, name, gnd, f"near {inst.ref} pin {pin}")
         self._keep_near(inst, [pin], [ref] + ([cap_ref] if cap else []), 5.0)
-        self.page.crowded.append(f"{inst.ref} pin {pin}: {ref}{' and ' + cap_ref if cap else ''} drawn beside the part {getattr(self, 'why', '')}")
+        self.page.crowded.append(f"{inst.ref} pin {pin}: {ref}{' and ' + cap_ref if cap else ''} drawn beside the part {getattr(self, 'why_not', '')}")
 
     def _aside_rc_cap(self, key, ref, name, gnd, where=None):
         """An RC's capacitor where there was no room at the pin: from a label of the line down to ground."""
@@ -1192,7 +1199,7 @@ class Group:
         self._draw_net({"inst": inst, "pin": pin, "name": near, "pins": [pin]}, record=False)
         self._aside_series(key, ref, near, net, f"near {inst.ref} pin {pin}")
         self._keep_near(inst, [pin], [ref], 5.0)
-        self.page.crowded.append(f"{inst.ref} pin {pin}: {ref} drawn beside the part {getattr(self, 'why', '')}")
+        self.page.crowded.append(f"{inst.ref} pin {pin}: {ref} drawn beside the part {getattr(self, 'why_not', '')}")
 
     def _draw_series_pull(self, rq, pq):
         """A part in line with the pin and a pull on the same line, the way a gate is drawn: the pin, a
@@ -1350,7 +1357,7 @@ class Group:
                     items + [("label", _label_box(tn, t, LEFT), None), ("label", _label_box(bn, b_, LEFT), None)])
         self._commit(*self._free_spot(self._beside(make, f"near {inst.ref} pins {tpin}, {bpin}")))
         self._keep_near(inst, [tpin, bpin], [ref, c1, c2], 5.0)
-        self.page.crowded.append(f"{inst.ref}: crystal drawn beside the part {getattr(self, 'why', '')}")
+        self.page.crowded.append(f"{inst.ref}: crystal drawn beside the part {getattr(self, 'why_not', '')}")
 
     # ------------------------------------------------------------------ parts drawn aside (a label at each end)
     def _beside(self, make, where):
@@ -2132,7 +2139,7 @@ class Page:
                     _, rail, pt, rot = op
                     sh.power(power_symbol(rail), mv(pt), rot=rot, value=rail)
                 elif kind == "flag":
-                    sh.power(stock("power", "PWR_FLAG"), mv(op[1]))
+                    sh.power(stock("power", "PWR_FLAG"), mv(op[1]), rot=op[2] if len(op) > 2 else 0)
                     sh.junction(mv(op[1]))
                 elif kind == "label":
                     name, pt, d = op[1], op[2], op[3]

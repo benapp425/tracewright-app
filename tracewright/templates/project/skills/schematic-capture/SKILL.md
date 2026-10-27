@@ -31,6 +31,9 @@ only for a reason, and say the reason there. The layout example is what `place` 
   The reasoning, numbers and data sheet references go in `why=` (or `g.why(part, text)` alone): the design notes,
   kept off the sheet, shown in the app beside the part. No paragraphs and no chapter references on the sheet. For a
   schematic that is not script-drawn, the `notes` tool adds them.
+- A stock module symbol with every GPIO down one side (ESP32-C3-WROOM-02) crowds its LEDs, buttons and pull-ups out
+  of their pins: draw it with `make_ic` from the data sheet's pin table instead, pins grouped by function on both sides
+  with gaps (None) between the pins that carry parts.
 - Give each plain GPIO job (an LED, a button, a chip select, an enable, an interrupt) a pin on the side of the chip
   that will face its part on the board, and declare the ones that may move: `g.net(u, pin, "LED_R", swap="gpio")`
   (`swap="no"` keeps one where it is). After placement `pins` moves them to the pins that face their parts; boot
