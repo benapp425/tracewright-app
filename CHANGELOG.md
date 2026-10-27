@@ -7,7 +7,7 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 Claude decides what the board should do; new engines do the drawing. The route is planned before it is drawn, buses run side by side, a solver places the parts, and the schematic is drawn the way reference designs are. A board that will not route says what in the design is in the way, and every step ends.
 
-On 59 public boards (PCBench), routed with the app's default time limits and judged by KiCad's DRC, the router now routes 43 completely and 38 with no copper errors, where 1.2 routed 31 and 23 and Freerouting 23 and 17; it connects 96 % of the nets (1.2: 88 %).
+On 59 public boards (PCBench), routed with the app's default time limits and judged by KiCad's DRC, the router now routes 42 completely and 40 with no copper errors, where 1.2 routed 31 and 23 and Freerouting 23 and 17; it connects 96 % of the nets (1.2: 88 %).
 
 ### Added
 - **Schematics drawn the way reference designs are.** Measured against 184 schematic sheets people drew (open-hardware projects and KiCad's own demos), the engine now draws the shapes they use: a regulator's input capacitor on the wire from the supply to VIN with its enable tied to that wire, the output capacitor on VOUT's wire, the feedback divider standing at the FB pin; a chip's supply pins down one side on one bar with one symbol; a BGA's or big chip's capacitors in one row per rail on a supply wire and a ground wire, naming the pins they serve; like parts (servo headers, channels) one under the other, each with its own parts at its pins; labels on 5 mm stubs; and two labels of one net that a short wire can join, joined. Decoupling now sits a median 21 mm from its chip (it was 65 mm; people's sheets: 32 mm).
