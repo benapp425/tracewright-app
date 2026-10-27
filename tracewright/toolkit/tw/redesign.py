@@ -103,9 +103,11 @@ def changes(project, board=None, gpio=True):
                 refs = ", ".join(sorted({m["ref"] for m in pl["moves"]}))
                 ch.append({"id": "pins", "title": f"Move {len(pl['moves'])} GPIO line{'s' if len(pl['moves']) > 1 else ''} on {refs}",
                            "detail": f"to the pins that face their parts: {pl['crossings_before']} crossings at the chip down to "
-                                     f"{pl['crossings_after']}. The firmware's pin map changes (docs/pin-plan.md lists each move).",
+                                     f"{pl['crossings_after']}. The firmware's pin map changes" +
+                                     (" (docs/pin-plan.md lists each move)." if pl.get("can_apply") else
+                                      "; the schematic is not drawn from a script, so the moves are made on its sheets."),
                            "cost": "free", "stage": "pins", "do": {"tool": "pins", "args": {"kind": "gpio", "action": "apply"}},
-                           "auto": True, "ask": False, "moves": [f"{_short(m['net'])}: pin {m['from']} ({m['from_name']}) -> "
+                           "auto": bool(pl.get("can_apply")), "ask": False, "moves": [f"{_short(m['net'])}: pin {m['from']} ({m['from_name']}) -> "
                                                                  f"{m['to']} ({m['to_name']})" for m in pl["moves"][:24]]})
         except Exception:
             pass

@@ -313,7 +313,9 @@ def propose(project, board=None, log=print):
                  f"{tot['cb']} crossings before, {tot['ca']} after; {tot['lb']:.0f} mm of lines before, {tot['la']:.0f} mm after"]
         lines += [f"{_short(m['net'])}: {m['ref']} pin {m['from']} ({m['from_name']}) -> pin {m['to']} ({m['to_name']})" for m in moves]
     log(lines[0])
-    return {"kind": "gpio", "chips": chips, "moves": moves, "swaps": swaps, "crossings_before": tot["cb"],
+    import os
+    can = os.path.exists(os.path.join(project.root, "design", "schematic.py"))   # drawn from a script: redrawn on the new pins
+    return {"kind": "gpio", "can_apply": can, "chips": chips, "moves": moves, "swaps": swaps, "crossings_before": tot["cb"],
             "crossings_after": tot["ca"], "length_before": round(tot["lb"], 1), "length_after": round(tot["la"], 1), "lines": lines}
 
 

@@ -1599,7 +1599,8 @@ def make_app():
         gpio = request.query.get("kind") == "gpio"
         plan = await asyncio.to_thread(gpioswap.propose if gpio else pinplan.propose, rt.p.reload().tw, None, lambda m: None)
         rt.pin_plan = plan
-        return jresp({k: plan.get(k) for k in ("kind", "moves", "groups", "chips", "crossings_before", "crossings_after", "lines")})
+        return jresp({k: plan.get(k) for k in ("kind", "can_apply", "moves", "groups", "chips", "crossings_before",
+                                               "crossings_after", "lines")})
 
     @routes.get("/api/projects/{pid}/redesign")
     async def redesign_get(request):

@@ -46,7 +46,7 @@ LIMIT_PER_NET_S = 5.0      # 30 min at most; it ends by then with what it has an
 LIMIT_MAX_S = 1800.0
 ROUTING_SHARE = 0.85       # ... routing stops at this share of it: the rest is the second look and the tidy pass
 SOFT_SHARE = 0.4           # ... and past this share, no more rip-up (the rest routed where it fits)
-WORK_RATE = 3.5e6          # search cells a second on a 2021 laptop: the time budgets above, counted as work done instead, so
+WORK_RATE = 5e6            # search cells a second on a 2021 laptop: the time budgets above, counted as work done instead, so
                            # a board routes the same way each time and on any computer (the time limit still ends it)
 
 

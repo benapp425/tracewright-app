@@ -1099,7 +1099,7 @@ export class BoardView {
       D.stop ? h("div.dn-lines", h("div", D.lines[D.lines.length - 1])) : null);
     for (const c of D.changes.slice(0, 8)) {
       const tag = COST[c.cost] || ["", c.cost];
-      const act = c.id === "pins"
+      const act = c.id === "pins" && c.auto
         ? h("button.btn.sm.primary", { onclick: (e) => this.movePins(e.currentTarget) }, "Move pins…")
         : h("button.btn.sm", { "data-tip": c.ask ? "Writes the request to Claude for you to send: it changes what the board costs or how it is made" : "Writes the request to Claude for you to send",
             onclick: () => this.ws.ask(`${c.ask ? "Go ahead with this change" : "Make this change"}: ${c.title} (${c.detail}) Then route the board again.`) }, "Ask Claude");
