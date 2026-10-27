@@ -6804,6 +6804,31 @@ def final_check_takes_out_a_route_that_touches_another_net():
     assert max(q[1] for q in box) - min(q[1] for q in box) > 6, box
 
 
+@test(needs=("kicad",))
+def every_tool_call_ends():
+    """No tool holds a turn forever: one that runs past its limit is cut off and Claude is told so in plain words (what
+    it did is not known, read the board again, tell the user, try a smaller piece)."""
+    from tracewright.server import App
+    from tracewright.projects import ProjectStore
+    from tracewright import agent_tools
+    pid = ProjectStore().import_copy(FIXTURE, "Tool limits").id
+    keep = dict(agent_tools.TOOL_LIMIT_MIN)
+
+    async def go():
+        app = App()
+        rt = app.rt(pid)
+        agent_tools.TOOL_LIMIT_MIN["routability"] = 0.00001          # well under a millisecond
+        try:
+            T = {t.name: t.handler for t in agent_tools.tool_list(rt, app)}
+            out = await T["routability"]({})
+            txt = out["content"][0]["text"]
+            assert out.get("is_error") and "did not finish in" in txt and "Tell the user" in txt, txt
+        finally:
+            agent_tools.TOOL_LIMIT_MIN.clear()
+            agent_tools.TOOL_LIMIT_MIN.update(keep)
+    asyncio.run(go())
+
+
 @test(needs=("kicad", "kpy"))
 def route_ends_by_its_time_limit_and_says_what_would_help():
     """A route never runs on: past its time limit no search starts, every pass winds down and the nets left open say

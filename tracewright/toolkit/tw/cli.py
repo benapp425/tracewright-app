@@ -113,7 +113,13 @@ def cmd_schematic(a):
         print("no design/schematic.py: write the schematic script first (skill: schematic-capture)")
         return 1
     t0 = time.time()
-    r = subprocess.run([sys.executable, "-u", script], cwd=p.root, env=dict(os.environ, PYTHONUNBUFFERED="1"))
+    limit = float(os.environ.get("TW_SCHEMATIC_MINUTES") or 10) * 60
+    try:
+        r = subprocess.run([sys.executable, "-u", script], cwd=p.root, env=dict(os.environ, PYTHONUNBUFFERED="1"), timeout=limit)
+    except subprocess.TimeoutExpired:                   # the script is stopped: a schematic never takes this long
+        print(f"Schematic failed: design/schematic.py did not finish in {limit / 60:.0f} min and was stopped. The last "
+              "sheet it printed above is where it stuck: split that sheet's groups, or look for a loop in the script.")
+        return 1
     took = time.time() - t0
     rep = os.path.join(p.build, "schematic-report.json")
     if r.returncode == 0:

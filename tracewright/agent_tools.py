@@ -11,6 +11,10 @@ from tw import live as twlive
 from . import knowledge, history
 
 TOOL_NAMES = []
+# minutes a tool call may take before it is cut off and Claude told so ("" for the rest): a route ends by its own limit
+# (at most 30 min) and the rest by theirs; these only make sure nothing holds a turn forever
+TOOL_LIMIT_MIN = {"": 15, "route": 45, "outputs": 30, "run_checks": 20, "make": 30, "board_sim": 20, "simulate": 15,
+                  "arrange": 20, "breakout": 20, "pins": 20, "parts": 10, "kicad": 10}
 AGENDA_STATUS = ("todo", "active", "done", "skipped")
 
 
@@ -48,10 +52,17 @@ def tool_list(rt, app):
     async def run(fn, *a, **kw):
         return await asyncio.to_thread(fn, *a, **kw)
 
-    def wrap(fn):
+    def wrap(fn, name=""):
+        limit = TOOL_LIMIT_MIN.get(name, TOOL_LIMIT_MIN[""])
+
         async def inner(args):
             try:
-                return await fn(args or {})
+                return await asyncio.wait_for(fn(args or {}), timeout=limit * 60)
+            except asyncio.TimeoutError:                 # every tool ends: none may hold the turn forever
+                hub.emit("tool.timeout", tool=name, minutes=limit)
+                return _text(f"{name} did not finish in {limit} min and was cut off; what it did is not known. Read the "
+                             "board or schematic again before acting on it. Tell the user it stopped, then try a smaller "
+                             "piece (fewer nets or parts) or another way.", error=True)
             except Exception as e:
                 traceback.print_exc()
                 return _text(f"{type(e).__name__}: {e}", error=True)
@@ -62,7 +73,7 @@ def tool_list(rt, app):
 
     def reg(name, desc, schema):
         def deco(fn):
-            t = tool(name, desc, schema)(wrap(fn))
+            t = tool(name, desc, schema)(wrap(fn, name))
             tools.append(t)
             TOOL_NAMES.append(name)
             return t

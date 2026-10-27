@@ -29,8 +29,12 @@ def workdir(args=(), data=None):
 
 def cli(*args, ok=(0,), timeout=900, cwd=None):
     exe = env.require("cli")
-    r = subprocess.run([exe, *[str(a) for a in args]], capture_output=True, text=True, timeout=timeout,
-                       cwd=cwd or workdir(args))
+    try:
+        r = subprocess.run([exe, *[str(a) for a in args]], capture_output=True, text=True, timeout=timeout,
+                           cwd=cwd or workdir(args))
+    except subprocess.TimeoutExpired:
+        raise KiCadError(f"kicad-cli {' '.join(str(a) for a in args[:3])} did not finish in {timeout / 60:.0f} min and "
+                         "was stopped")
     if r.returncode not in ok:
         msg = (r.stderr or r.stdout or "").strip()
         raise KiCadError(f"kicad-cli {' '.join(str(a) for a in args[:3])} failed ({r.returncode}): {msg[-1500:]}")
@@ -141,8 +145,11 @@ def kpy(script, *args, timeout=1800, check=True, input_json=None):
     e["PYTHONPATH"] = TOOLS_DIR + os.pathsep + e.get("PYTHONPATH", "")
     e.setdefault("PYTHONDONTWRITEBYTECODE", "1")
     inp = json.dumps(input_json) if input_json is not None else None
-    r = subprocess.run([py, path, *[str(a) for a in args]], capture_output=True, text=True, timeout=timeout,
-                       env=e, input=inp, cwd=workdir(args, input_json))
+    try:
+        r = subprocess.run([py, path, *[str(a) for a in args]], capture_output=True, text=True, timeout=timeout,
+                           env=e, input=inp, cwd=workdir(args, input_json))
+    except subprocess.TimeoutExpired:
+        raise KiCadError(f"{os.path.basename(path)} (KiCad's Python) did not finish in {timeout / 60:.0f} min and was stopped")
     err = "\n".join(l for l in (r.stderr or "").splitlines() if not _wx_noise(l))
     if check and r.returncode != 0:
         raise KiCadError(f"{os.path.basename(path)} failed ({r.returncode}): {(err or r.stdout)[-2500:]}")

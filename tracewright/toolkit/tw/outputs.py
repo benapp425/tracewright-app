@@ -293,6 +293,9 @@ def _merge_pdfs(files, out):
         pass
     join = "/System/Library/Automator/Combine PDF Pages.action/Contents/MacOS/join"
     if os.path.exists(join):
-        r = subprocess.run([join, "-o", out] + files, capture_output=True)
+        try:
+            r = subprocess.run([join, "-o", out] + files, capture_output=True, timeout=300)
+        except subprocess.TimeoutExpired:
+            return False
         return r.returncode == 0 and os.path.exists(out)
     return False
