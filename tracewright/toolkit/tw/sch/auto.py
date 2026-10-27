@@ -318,9 +318,15 @@ class Group:
             inst = self._probe(key, ref, (0, 0), rot, unit, value, fields, mirror=mirror)
         else:
             probe = self._probe(key, ref, (0, 0), rot, unit, value, fields, mirror=mirror)
-            x = snap(self.bbox()[2] + gap - probe.bbox()[0])
+            prev = self.parts.get(self.main[-1]) if getattr(self, "main", None) else None
             inst = None
-            for k in range(80):
+            if prev is not None and prev.lib is probe.lib and prev.unit == unit and prev.rot == rot and \
+                    getattr(prev, "mirror", None) == mirror and \
+                    len([q for q in probe.lib.pins if q["unit"] in (0, unit)]) >= 3:   # (holes, a series pair: a row)
+                # a run of like parts (channels, servo headers):
+                inst = self._below(prev, probe, key, ref, rot, unit, value, fields, mirror, gap)   # one under the other
+            x = snap(self.bbox()[2] + gap - probe.bbox()[0])
+            for k in range(80 if inst is None else 0):
                 cand = self._probe(key, ref, (snap(x + k * P), 0), rot, unit, value, fields, mirror=mirror)
                 if self._clear(self._part_items(cand)):
                     inst = cand
@@ -332,6 +338,20 @@ class Group:
         self.ops.append(("part", inst))
         self._take(self._part_items(inst))
         return inst
+
+    def _below(self, prev, probe, key, ref, rot, unit, value, fields, mirror, gap):
+        """The next of a run of like parts under the one before, in its column, below everything drawn round it (its
+        pins' patterns reach out to either side), the way a person draws repeated channels. None when there is no room."""
+        px0, _, px1, _ = prev.bbox()
+        reach = 30.0
+        col = [b for _, b, _ in self.boxes if b[2] > px0 - reach and b[0] < px1 + reach]
+        bottom = max(b[3] for b in col) if col else prev.bbox()[3]
+        y = _snap_up(bottom + gap / 3 - probe.bbox()[1])
+        for k in range(40):
+            cand = self._probe(key, ref, (prev.at[0], snap(y + k * P)), rot, unit, value, fields, mirror=mirror)
+            if self._clear(self._part_items(cand)):
+                return cand
+        return None
 
     def _facing(self, key, ref, rot, unit, value, fields, face):
         """'y' when a connector must be mirrored to face the way asked (see part), else None."""
@@ -1015,6 +1035,7 @@ class Group:
         name = net or f"{inst.ref}_{pin}"
         self._connect(name, inst.ref, pin)
         for reach in [k * P for k in range(2, 17)]:
+          for stub in (0.0, P):                            # the supply right on the part's pin, or a short wire away
             for tail in ((P, 2 * P) if not cap else (3 * P, 4 * P)):
                 t = _add(p, d, reach)
                 end = _add(t, d, tail)
@@ -1031,8 +1052,11 @@ class Group:
                         joint, railp = "1", "2"
                         extra = [[t, r.pin("1")]]
                     rp = r.pin(railp)
-                    ops = [("wire", [p, end])] + [("wire", w) for w in extra] + [("junction", t), ("part", r), ("power", to, rp, 0)]
-                    items = self._wire_items([p, end], inst.ref) + self._part_items(r) + self._power_items(to, rp)
+                    sym = _add(rp, ((DOWN if down else UP) if d[1] == 0 else side), stub) if stub else rp
+                    if stub:
+                        extra = extra + [[rp, sym]]
+                    ops = [("wire", [p, end])] + [("wire", w) for w in extra] + [("junction", t), ("part", r), ("power", to, sym, 0)]
+                    items = self._wire_items([p, end], inst.ref) + self._part_items(r) + self._power_items(to, sym)
                     for w in extra:
                         items += self._wire_items(w, ref)
                     if cap:                                # the capacitor from the same line down to ground, a step on
