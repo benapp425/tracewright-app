@@ -1164,7 +1164,7 @@ def pages_fill_in_even_rows_clear_of_the_title_block():
     assert compose.page([(900, 50)], 297, 210) is None
 
 
-@test()
+@test(needs=("kicad",))
 def names_become_lines_where_a_line_reads_better():
     """In a block, two or three names of one net become a line round what is drawn, one name left on it; a net that leaves
     the sheet keeps a name of its own at the end; five or more, or no clear way, keep their names. Every pin stays joined to

@@ -546,7 +546,7 @@ def routing_space_regions_and_layer_plan():
     assert not [v for v in b.vias if geom.inside((v.x, v.y), zone["TW region Under U2"].outline[0])]
     assert not [t for t in b.tracks if geom.inside(t.a, zone["TW region Antenna"].outline[0]) or geom.inside(t.b, zone["TW region Antenna"].outline[0])]
     d = kicad.drc(p.pcb, os.path.join(p.build, "drc.json"))
-    assert not [v for v in d["violations"] if v["type"] not in ("via_dangling",)], [v["description"] for v in d["violations"]][:4]
+    assert not [v for v in d["violations"] if v["type"] not in ("via_dangling",)], [(v["description"], [(i["description"], i.get("pos")) for i in v["items"]]) for v in d["violations"]][:4]
     assert [x["text"] for x in regions.listing(p, b)] == ["Under U2: no vias", "Antenna: no tracks or vias", "HV: 0.6 mm between nets, no pour"]
     assert client.apply(p, regions.remove(p, "Antenna"), live=False)["ok"]
     assert "TW region Antenna" not in {z.name for z in Board.load(p.pcb).zones}

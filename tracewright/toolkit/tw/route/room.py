@@ -148,7 +148,7 @@ def bring_together(project, pairs, minutes=3.0, live="auto", log=print, stop=Non
             h.minutes, h.stop = max(0.5, min(1.5, (t_end - time.time()) / 60.0)), stop
             s, segs, vias = h.run()
             c = min(h.coupling(a, b), h.coupling(b, a))
-            if s["failed"] or s.get("halted") == "stopped" or c < c0 + (1 - c0) / 3 or _split(full, h, who):
+            if s["failed"] or s.get("halted") == "stopped" or c < c0 + (1 - c0) / 3 or _worse(full, h, [a, b] + who):
                 continue
             if client.apply(project, h.ops(segs, vias), live=live).get("ok"):
                 done.append((a, b))
@@ -195,7 +195,7 @@ def tie_in(project, nets, minutes=3.0, live="auto", log=print, stop=None):
                     continue
                 h.minutes, h.stop = max(0.5, min(1.5, (t_end - time.time()) / 60.0)), stop
                 s, segs, vias = h.run()
-                if s["failed"] or s.get("halted") == "stopped" or _split(full, h, who):
+                if s["failed"] or s.get("halted") == "stopped" or _worse(full, h, who):
                     continue
                 if client.apply(project, h.ops(segs, vias), live=live).get("ok"):
                     done += made
@@ -237,6 +237,41 @@ def _movers(bare, full, way, pr, own, extra):
     who = [n for n in sorted(who, key=who.get) if n not in own and n in bare._by_net]
     who += [mates[n] for n in who if n in mates and mates[n] not in who and mates[n] not in own]
     return who if len(who) <= MOST else None
+
+
+def _copper(g, routed):
+    """[(net, layer or None for every layer, a, b, half width)] of a router's board: its tracks and vias, and those it laid."""
+    out = [(t["net"], t["layer"], t["a"], t["b"], t["w"] / 2) for t in g.dump["tracks"]]
+    out += [(v["net"], None, v["pos"], v["pos"], v["d"] / 2) for v in g.dump["vias"]]
+    for r in g.Rt.routes if routed else ():
+        if not r.get("fixed"):
+            out += [(r["net"], l, a, b, w / 2) for l, a, b, w in r["segments"]] + [(r["net"], None, q, q, d / 2) for q, d, _ in r["vias"]]
+    return out
+
+
+def _close(g, nets, routed):
+    """How many places the copper of `nets` comes nearer another net's than the classes and the board's rules ask. A pair's
+    halves are not counted against each other, nor anything in a fine-pitch area (it has a rule of its own)."""
+    B, mates, every = g.B, g.pairs(g.jobs()), _copper(g, routed)
+    n, nets = 0, set(nets)
+    for x in (c for c in every if c[0] in nets):
+        (ax, ay), (bx, by) = x[2], x[3]
+        for y in every:
+            if y[0] == x[0] or y[0] in nets and y[0] < x[0] or x[1] and y[1] and x[1] != y[1]:
+                continue
+            need = max(g._cl_of(x[0]), g._cl_of(y[0])) + x[4] + y[4] - 0.002
+            if min(ax, bx) - need > max(y[2][0], y[3][0]) or max(ax, bx) + need < min(y[2][0], y[3][0]) or \
+                    min(ay, by) - need > max(y[2][1], y[3][1]) or max(ay, by) + need < min(y[2][1], y[3][1]):
+                continue
+            if mates.get(x[0]) == y[0] or B.neck_mask[B.cell((ax + bx) / 2, (ay + by) / 2)]:
+                continue
+            n += geom.seg_seg_dist(x[2], x[3], y[2], y[3]) < need
+    return n
+
+
+def _worse(full, h, nets):
+    """Would the board take harm: a pair moved that runs apart now, or copper nearer than the rules allow where it was not?"""
+    return bool(_split(full, h, nets)) or _close(h, nets, True) > _close(full, nets, False)
 
 
 def _split(full, h, who):
@@ -293,6 +328,9 @@ def open_up(project, nets, minutes=5.0, live="auto", log=print, stop=None):
             split = _split(full, h, who)
             if split:                                          # not at the price of a pair that no longer runs as one
                 why = f"moving {len(who)} nets for it pulled {', '.join(n.rsplit('/', 1)[-1] for n in split[:3])} away from its partner"
+                continue
+            if _close(h, [net] + who, True) > _close(full, [net] + who, False):
+                why = f"moving {len(who)} nets for it brought tracks nearer than the rules allow"
                 continue
             got = client.apply(project, h.ops(segs, vias), live=live)
             if not got.get("ok"):

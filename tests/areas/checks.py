@@ -620,7 +620,7 @@ def one_check_read_in_full_and_classes_never_narrowed():
     assert any("keeps its" in x and "track_width 0.5" in x for x in did), did
 
 
-@test()
+@test(needs=("kicad",))
 def half_a_bridge_needs_no_freewheel_diode():
     """A motor phase between two MOSFETs is clamped by their body diodes; one MOSFET alone is not."""
     from tw.checks.context import Context
