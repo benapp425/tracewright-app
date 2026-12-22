@@ -145,6 +145,12 @@ def pair_gap(rules, cls, gap):
     return max(float(gap), held) if gap else None
 
 
+def has_widest_gap(rules, cls):
+    """Does a rule of the board say how far apart the class's pairs may run at most?"""
+    return any(f"A.NetClass == '{cls}'" in (r.get("condition") or "") and
+               any(k["type"] == "diff_pair_gap" and k.get("max") for k in r["constraints"]) for r in rules)
+
+
 def min_widths(rules, nets, net_class):
     """{net: mm}: the least track width the board's rules allow a net everywhere ("Actuator trunk 2.5 mm"). The last rule
     that holds a net counts, as in KiCad; a rule for one area only is left out (it lets a track be narrower there)."""

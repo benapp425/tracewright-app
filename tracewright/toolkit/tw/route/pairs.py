@@ -13,8 +13,8 @@ import collections, math
 from .. import geom
 
 REACH = 0.75          # mm: how much further apart than the gap two halves may run and still be brought together
-LEAST = 1.5           # mm of a run worth moving
-PER_TURN = 1.5        # mm it must bring together for each extra 45-degree corner
+WORTH = (1.5, 1.5)    # mm of a run worth moving, and mm it must bring together for each extra 45-degree corner
+STRICT = (0.4, 0.15)  # the same where the board has a rule for the widest gap: the short stretch beside a via counts too
 EPS = 1e-4
 
 
@@ -149,7 +149,7 @@ def _runs(flags):
 
 
 # ---------------------------------------------------------------- one half beside the other
-def tighten(mine, theirs, gap, clear, step=0.1):
+def tighten(mine, theirs, gap, clear, step=0.1, worth=WORTH):
     """`mine` drawn at `gap` beside `theirs` where the two run together. clear(a, b) -> is a new piece legal.
     Returns (points, mm moved) or None."""
     (pts, w), (ref, w2) = mine, theirs
@@ -165,7 +165,7 @@ def tighten(mine, theirs, gap, clear, step=0.1):
         where = [_onto(ref, r, _at(pts, s, s[-1] * k / n)) for k in range(n + 1)]
         near = [s[-1] * k / n >= done and pitch - 0.02 <= d <= pitch + REACH and 1e-6 < u < r[-1] - 1e-6
                 for k, (d, u) in enumerate(where)]
-        run = next(((i, j) for i, j in _runs(near) if s[-1] * (j - i) / n >= LEAST and
+        run = next(((i, j) for i, j in _runs(near) if s[-1] * (j - i) / n >= worth[0] and
                     max(where[k][0] for k in range(i, j + 1)) > pitch + 0.02), None)
         if run is None:
             break
@@ -182,18 +182,18 @@ def tighten(mine, theirs, gap, clear, step=0.1):
         line = beside(rf, side * pitch)
         if line is None:
             continue
-        got = _slide(pts, s, line, t0, t1, clear, step)
+        got = _slide(pts, s, line, t0, t1, clear, step, worth)
         if got:
             pts, done, dm = got
             moved += dm
     return (pts, moved) if moved else None
 
 
-def _slide(pts, s, line, t0, t1, clear, step):
+def _slide(pts, s, line, t0, t1, clear, step, worth):
     """pts with its stretch t0..t1 put on `line` as far as that is clear: (points, where to go on, mm on the line)."""
-    q = _along(line)
+    q, (least, per_turn) = _along(line), worth
     o0, o1 = _onto(line, q, _at(pts, s, t0))[1], _onto(line, q, _at(pts, s, t1))[1]
-    if o1 - o0 < LEAST:
+    if o1 - o0 < least:
         return None
     n = max(2, int((o1 - o0) / step))
     ok = [clear(_at(line, q, o0 + (o1 - o0) * k / n), _at(line, q, o0 + (o1 - o0) * (k + 1) / n)) for k in range(n)]
@@ -201,7 +201,7 @@ def _slide(pts, s, line, t0, t1, clear, step):
     if best is None:
         return None
     u0, u1 = o0 + (o1 - o0) * best[0] / n, o0 + (o1 - o0) * (best[1] + 1) / n
-    if u1 - u0 < LEAST:
+    if u1 - u0 < least:
         return None
     mid = (u0 + u1) / 2
     on = _join(pts, s, line, q, u0, mid, clear)
@@ -212,12 +212,12 @@ def _slide(pts, s, line, t0, t1, clear, step):
     if not back:
         return None
     (k0, way0, u0), (k1, way1, u1) = on, (L - back[0], back[1][::-1], Q - back[2])
-    if k1 - k0 < LEAST or u1 - u0 < LEAST:
+    if k1 - k0 < least or u1 - u0 < least:
         return None
     mid = tidy([_at(pts, s, k0)] + way0 + _part(line, q, u0, u1) + way1 + [_at(pts, s, k1)])
     new = tidy(_part(pts, s, 0.0, k0) + mid + _part(pts, s, k1, L))
     more = turning(new) - turning(pts)
-    if u1 - u0 < max(LEAST, PER_TURN * more) or _sharp(new) > _sharp(pts) or not all(clear(a, b) for a, b in zip(mid, mid[1:])):
+    if u1 - u0 < max(least, per_turn * more) or _sharp(new) > _sharp(pts) or not all(clear(a, b) for a, b in zip(mid, mid[1:])):
         return None
     return new, k0 + sum(geom.dist(a, b) for a, b in zip(mid, mid[1:])), u1 - u0
 
@@ -331,7 +331,7 @@ def _held(layer, pts, w, segments, points):
     return [_part(pts, s, a, b) for a, b in zip(marks, marks[1:]) if b - a > 1e-6]
 
 
-def pull_together(mine, theirs, gap, copper, net, mate, cl, points=()):
+def pull_together(mine, theirs, gap, copper, net, mate, cl, points=(), worth=WORTH):
     """The segments of `mine` [(layer, a, b, w)] with every line that runs beside one of `theirs` drawn at the pair's gap.
     points: the net's vias and pads [(layer or None, point, reach)], which its tracks go on meeting where they did.
     Returns (segments, mm brought together); (mine, 0) when there is nothing to gain."""
@@ -341,7 +341,7 @@ def pull_together(mine, theirs, gap, copper, net, mate, cl, points=()):
         for pts in _held(layer, whole, w, mine, points):
             for l2, w2, ref in sorted((o for o in other if o[0] == layer), key=lambda o: -_along(o[2])[-1]):
                 got = tighten((pts, w), (ref, w2), gap,
-                              lambda a, b: copper.clear(layer, a, b, w / 2, net, cl, mate, gap - EPS))
+                              lambda a, b: copper.clear(layer, a, b, w / 2, net, cl, mate, gap - EPS), worth=worth)
                 if got:
                     pts, total = got[0], total + got[1]
             out += [(layer, (round(a[0], 4), round(a[1], 4)), (round(b[0], 4), round(b[1], 4)), w) for a, b in zip(pts, pts[1:])]

@@ -486,12 +486,11 @@ def hs_pairs(ctx):
         raise NotApplicable("no differential pairs with an interface or clock name")
     planes = Planes(b, plane_nets(ctx, b))
     out = []
-    length = collections.defaultdict(float)
+    length = b.net_lengths()
     by_layer = collections.defaultdict(lambda: collections.defaultdict(float))
     widths = collections.defaultdict(collections.Counter)
     for t in b.tracks:
         L = t.length()
-        length[t.net] += L
         by_layer[t.net][t.layer] += L
         widths[t.net][round(t.w, 3)] += L
     vias = collections.Counter(v.net for v in b.vias)

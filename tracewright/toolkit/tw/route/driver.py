@@ -594,6 +594,7 @@ class GridRoute:
             self.modes = {}
         self.left_for_hand = []
         self.off_plan = []
+        self.as_one = {}                              # net -> the net whose copper is its own too (a pair being tuned)
 
     def _plan_layers(self, net, pads):
         """(layers, escapes) from the layer plan: the routing layers the net keeps to, and round each of its pads on
@@ -694,6 +695,8 @@ class GridRoute:
             dump["edge_cl"] = 0.3
         B = R.Board(dump, profs, clear, self.net_class, necks=[r for _, r in self.necks] + fine, layers=self.routing,
                     class_cl_other=cl_other)
+        for n, m in self.as_one.items():
+            B.netcode[n] = B.code(m)
         try:                                             # the board's hole-to-hole and hole clearance minimums (before any
             _r = ((json.load(open(self.p.pro)).get("board") or {}).get("design_settings") or {}).get("rules", {}) \
                 if self.p.pro else {}                     # copper is stamped: a via's hole keeps them from all of it)
@@ -1790,8 +1793,10 @@ class GridRoute:
             j, i = B.cell(x0, y0)
             if l not in B.layers or l == layer and m[j, i]:       # its own layer's fill is what did not reach it
                 continue
-            jj, ii = np.nonzero(m[j0:j1:4, i0:i1:4])
             li = B.layers.index(l)
+            if l == layer:                                        # only the fill that will hang on to something
+                m = m & self._live_pour(net, li, (x0, y0))
+            jj, ii = np.nonzero(m[j0:j1:4, i0:i1:4])
             tgt += [(li, int(v)) for v in (jj * 4 + j0) * B.nx + (ii * 4 + i0)]
         if not tgt:
             return False
@@ -1802,6 +1807,29 @@ class GridRoute:
             return False
         self._emit("escape", net, rec or next(r for r in reversed(Rt.routes) if r["net"] == net))
         return True
+
+    def _live_pour(self, net, li, at, reach=8.0):
+        """[ny, nx] bool: the cells near `at` where the net's pour on a layer will be there once KiCad fills it: wide enough
+        for a track of the class, and one piece with a via or a plated hole of the net. A corner of fill between tracks
+        that has neither is taken away as an island, and what was tied to it is open."""
+        B = self.B
+        live = np.zeros((B.ny, B.nx), dtype=bool)
+        lt, _ = B.legal(net, self.net_class.get(net, "Default"))
+        name = B.layers[li]
+        free = lt[li].reshape(B.ny, B.nx).astype(bool) & self.pour_mask(net).get(name, live)
+        w0, w1, h0, h1 = B._window(at[0] - reach, at[1] - reach, at[0] + reach, at[1] + reach)
+        todo = [B.cell(*v["pos"]) for v in self._with_routes(net)["vias"]] + \
+            [B.cell(*q["pos"]) for q in self.dump["pads"] if q["net"] == net and q["drill"] > 0 and not q["npth"]]
+        todo = [(j, i) for j, i in todo if w0 <= j < w1 and h0 <= i < h1 and free[j, i]]
+        for c in todo:
+            live[c] = True
+        while todo:
+            j, i = todo.pop()
+            for c in ((j + 1, i), (j - 1, i), (j, i + 1), (j, i - 1)):
+                if w0 <= c[0] < w1 and h0 <= c[1] < h1 and free[c] and not live[c]:
+                    live[c] = True
+                    todo.append(c)
+        return live
 
     def _make_way(self, net, prof, src, tgt):
         """Lay a connection that other nets' tracks wall in: they are taken up, it goes in, and each is laid again round it.
@@ -2492,6 +2520,7 @@ class GridRoute:
             if not gap:
                 continue
             gap = max(gap, least)
+            worth = pairlib.STRICT if drurules.has_widest_gap(self.dru, cls(a)) else pairlib.WORTH
             total = 0.0
             for net, mate in ((a, b), (b, a)):
                 mine = [r for r in Rt.routes if r["net"] == net and not r.get("fixed")]
@@ -2502,7 +2531,7 @@ class GridRoute:
                 points += [(l, tuple(p["pos"]), 0.5 * max(max(q[i] for q in o) - min(q[i] for q in o) for i in (0, 1)))
                            for p in self.by_pads.get(net, []) for l, pl in p["shape"].items() for poly in pl for o in [poly["outline"]]]
                 segs = [tuple(sg) for r in mine for sg in r["segments"]]
-                new, mm = pairlib.pull_together(segs, theirs, gap, C, net, mate, ccl(net), points)
+                new, mm = pairlib.pull_together(segs, theirs, gap, C, net, mate, ccl(net), points, worth)
                 if not mm:
                     continue
                 one = {**mine[0], "segments": new, "vias": [v for r in mine for v in r["vias"]]}       # its copper as one record
@@ -2821,7 +2850,7 @@ def route(project=None, nets=None, engine="grid", clear=False, apply=True, on_pr
             from . import tune as tunemod
             try:
                 t = tunemod.tune(project, log=log)
-                out["summary"]["tuned"] = [x["net"] for x in t["tuned"]]
+                out["summary"]["tuned"] = [n for x in t["tuned"] for n in x["nets"]]
                 if t["left"]:
                     out["summary"]["not_tuned"] = t["left"]
             except Exception as e:                       # tuning is a finish: the route stands without it

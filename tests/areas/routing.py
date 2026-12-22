@@ -461,6 +461,46 @@ def length_tuning_and_pin_plan_rules():
 
 
 @test(needs=("kicad", "kpy"))
+def length_groups_tuned_as_pairs_and_over_several_runs():
+    """A pair in a length group is lengthened as a pair: both halves round the same bumps, at their gap, neither longer
+    than the other. A group from the board's own rules (.kicad_dru) counts too, and a line whose straight runs are each
+    too short for all of it takes some on each. KiCad finds no skew and no clearance broken."""
+    from tw import kicad, geom
+    from tw.route import tune
+    from tw.pcb import client
+    from tw.board import Board
+    p = fixture_copy("tunes")
+    line = lambda net, w, *pts: [{"net": net, "layer": "F.Cu", "a": a, "b": b, "w": w} for a, b in zip(pts, pts[1:])]
+    P, N, S = "/MCU/USB_D_P", "/MCU/USB_D_N", "/MCU/I2C_SCL"
+    C1, C2 = "/Power/CC1", "/Power/CC2"
+    items = line(P, 0.2, [105, 145], [140, 145]) + line(N, 0.2, [105, 145.4], [140, 145.4]) + line(S, 0.2, [104, 150], [148, 150]) + \
+        line(C1, 0.2, [104, 155], [106.5, 155], [107.5, 156], [110, 156], [111, 157], [113.5, 157]) + line(C2, 0.2, [104, 161], [123, 161])
+    r = client.apply(p, [{"op": "delete", "all": True, "kinds": ["track", "via"]}, {"op": "outline", "rect": [100, 100, 150, 165]},
+                         {"op": "tracks", "items": items}], live=False)
+    assert r["ok"], r
+    p.cfg.setdefault("checks", {})["length_groups"] = [{"name": "lanes", "nets": ["USB_D_?", "I2C_SCL"], "tolerance_mm": 1}]
+    dru = os.path.splitext(p.pcb)[0] + ".kicad_dru"
+    had = open(dru).read() if os.path.exists(dru) else "(version 1)\n"
+    open(dru, "w").write(had + f"""\n(rule "CC match"\n  (condition "A.NetName == '{C1}' || A.NetName == '{C2}'")\n  (constraint skew (max 0.5mm)))\n""")
+    skews = lambda: [v["description"] for v in kicad.drc(p.pcb, os.path.join(p.build, "drc.json"))["violations"]
+                     if v["type"] in ("skew_out_of_range", "clearance", "shorting_items", "tracks_crossing")]
+    assert len(skews()) == 1, skews()
+    r = tune.tune(p, log=lambda m: None)
+    assert not r["left"] and len(r["tuned"]) == 2, r
+    b = Board.load(p.pcb)
+    L = b.net_lengths()
+    assert abs(L[P] - L[N]) < 0.02 and 0 <= L[S] - L[P] <= 1, dict(L)
+    assert 0 <= L[C2] - L[C1] <= 0.5 and not skews(), (L[C1], L[C2], skews())
+    tr = {n: [t for t in b.tracks if t.net == n] for n in (P, N, C1)}
+    assert all(geom.octilinear(t.a, t.b) for v in tr.values() for t in v), "a bump off 45-degree steps"
+    near = [min(geom.seg_seg_dist(t.a, t.b, u.a, u.b) for u in tr[N]) for t in tr[P]]
+    assert max(near) < 0.41 and min(near) > 0.39, (min(near), max(near))
+    assert sum(1 for x0, x1 in ((104, 106.5), (107.5, 110), (111, 113.5)) if
+               sum(1 for t in tr[C1] if x0 <= min(t.a[0], t.b[0]) and max(t.a[0], t.b[0]) <= x1) > 1) > 1, [(t.a, t.b) for t in tr[C1]]
+    assert not tune.tune(p, log=lambda m: None)["tuned"], "tuned what was in its budget"
+
+
+@test(needs=("kicad", "kpy"))
 def routing_space_regions_and_layer_plan():
     """Where tracks fit and why not: the crowded spots of an unrouted board in words; at a point, the plane layer, the
     pad in the way, or room for a track. Regions with their own rules: no vias under a part and a keep-out are kept by the

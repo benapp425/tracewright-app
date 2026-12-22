@@ -151,7 +151,7 @@ def clip_rects(a, b, rects):
     for t0, t1 in zip(ts, ts[1:]):
         tm = (t0 + t1) / 2
         mx, my = a[0] + dx * tm, a[1] + dy * tm
-        ins = any(x0 <= mx <= x1 and y0 <= my <= y1 for x0, y0, x1, y1 in rects)
+        ins = any(x0 - 1e-6 <= mx <= x1 + 1e-6 and y0 - 1e-6 <= my <= y1 + 1e-6 for x0, y0, x1, y1 in rects)     # as neck_mask
         p = (round(a[0] + dx * t0, 4), round(a[1] + dy * t0, 4)); q = (round(a[0] + dx * t1, 4), round(a[1] + dy * t1, 4))
         if out and out[-1][2] == ins:
             out[-1] = (out[-1][0], q, ins)

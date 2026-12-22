@@ -666,6 +666,17 @@ def tool_list(rt, app):
                      + (f". Rules it could not keep: {'; '.join(r['rules'][:12])}" if r.get("rules") else "; every rule kept")
                      + ". Look at the board and move what you would place otherwise (place); then route.")
 
+    async def _tune():
+        """Every pair and length group brought within its budget by meanders, in words."""
+        from tw.route import tune
+        rt.mark_self(20)
+        r = await run(lambda: tune.tune(proj(), log=lambda m: None))
+        rt.mark_self(4)
+        hub.emit("board.changed", version=-1, source="tracewright")
+        return ("tuned " + "; ".join(f"{'/'.join(n.rsplit('/', 1)[-1] for n in x['nets'])} +{x['added_mm']:g} mm" for x in r["tuned"])
+                if r["tuned"] else "nothing to tune: every pair and length group is within its budget" if not r["left"] else "nothing tuned") + \
+            ("; still short: " + "; ".join(x["why"] for x in r["left"]) if r["left"] else "")
+
     async def _stitch(net):
         """Fill, vias into the net's loose pour islands, and what is left loose, in words."""
         from tw.pcb import stitch
@@ -693,22 +704,29 @@ def tool_list(rt, app):
          "{polygon} | {op: cutout, polygon} or {op: cutout, slot: {a, b, w}} (an internal cut-out or milled slot; remove: true takes "
          "it away) | {op: text, text, x, y, layer, size?} | {op: lock, refs, locked} | {op: value, ref, value} | {op: fill} | "
          "{op: stitch, net?} (fills the pours, then a via in every loose island of the net's pour that has room for one; GND "
-         "unless named). "
+         "unless named) | {op: tune} (meanders: every pair within its skew budget, every length group, checks.length_groups or a "
+         "skew rule of the board, within its tolerance; pairs are lengthened as pairs; run it again after moving copper). "
          "board what=net lists a net's tracks with their uuids. Tracks, vias and deletes go live into KiCad when it has the "
          "board open; the others save KiCad's copy, edit the file and reload it.",
          {"type": "object", "properties": {"ops": {"type": "array", "items": {"type": "object"}}}, "required": ["ops"]})
     async def copper(args):
         ops = args.get("ops") or []
         sew = [str(o.get("net") or "GND") for o in ops if o.get("op") == "stitch"]
-        ops = [o for o in ops if o.get("op") != "stitch"]
+        match = any(o.get("op") == "tune" for o in ops)
+        ops = [o for o in ops if o.get("op") not in ("stitch", "tune")]
         said = []
-        for net in sew if not ops else ():
-            said.append(await _stitch(net))
-        if sew and not ops:
+
+        async def after():                                # what works on the finished copper, once the rest is laid
+            if match:
+                said.append(await _tune())
+            for net in sew:
+                said.append(await _stitch(net))
+        if (sew or match) and not ops:
+            await after()
             return _text("; ".join(said))
         res = await _apply(ops, f"{len(ops)} board operations")
-        for net in sew if res.get("ok") else ():
-            said.append(await _stitch(net))
+        if res.get("ok"):
+            await after()
         bad = [r for r in res.get("results", []) if not r.get("ok")]
         took = [r.get("result") for r in res.get("results", []) if r.get("op") == "delete" and r.get("ok")]
         return _text(f"{'done' if res.get('ok') else 'FAILED'} via {res.get('via')}: " +
@@ -1109,7 +1127,8 @@ def tool_list(rt, app):
                 from tw.route import tune as tunemod      # pairs and length groups within their budgets
                 try:
                     tr = await run(tunemod.tune, tw, True, lambda m: None)
-                    summary["tuned"] = [x["net"] for x in tr["tuned"]]
+                    summary["tuned"] = [n for x in tr["tuned"] for n in x["nets"]]
+                    summary["not_tuned"] = tr["left"]
                 except Exception:
                     pass
                 summary["advice"] = driver.advice(tw, g, summary)
@@ -1139,6 +1158,7 @@ def tool_list(rt, app):
                + (f"\nFinished by Freerouting (everything routed before held fixed); still open: "
                   + (", ".join(n.rsplit('/', 1)[-1] for n in s["still_open"]) or "none") if s.get("finished_by") else "")
                + (f"\nTuned: {', '.join(n.rsplit('/', 1)[-1] for n in s['tuned'])}" if s.get("tuned") else "")
+               + ("\nLength still short: " + "; ".join(x["why"] for x in s["not_tuned"][:6]) if s.get("not_tuned") else "")
                + (f"\nPlanned first: {s['plan']['nets']} nets on {s['plan']['tiles'][0]} x {s['plan']['tiles'][1]} tiles of "
                   f"{s['plan']['tile_mm']} mm" + (f", {s['plan']['over_room']:.0f} tracks more than the channels hold, worst at "
                   + "; ".join(f"({h['at'][0]:.0f}, {h['at'][1]:.0f}) on {h['layer']}"

@@ -252,34 +252,33 @@ export function pathLength(pts) {
   return L;
 }
 
-// A straight run a -> b made `extra` mm longer with bumps square to it (45° shoulders), a pitch apart, centred, on
-// one side (side 1: left of travel, -1: right), none higher than maxAmp. One bump of height h with shoulders c adds
-// 2h - (8 - 4 sqrt 2) c: the fewest bumps that reach, each the height that makes it exact.
+// A straight run a -> b made `extra` mm longer with bumps square to it (45° shoulders), their legs `gap` apart all
+// along, centred, on one side (side 1: left of travel, -1: right), none higher than maxAmp. One bump of height h with
+// shoulders c adds 2h - (8 - 4 sqrt 2) c: the fewest bumps that reach, each the height that makes it exact. The engine's
+// length matching draws the same shape (tw/route/tune.py).
 // {pts, bumps, height, added, short: mm still missing} | null (the run too short for a bump)
 const MEANDER_K = 8 - 4 * Math.SQRT2;
-export function serpentine(a, b, extra, pitch, maxAmp, side = 1) {
+export function serpentine(a, b, extra, gap, maxAmp, side = 1) {
   const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy);
-  if (L < 3 * pitch || extra <= 0) return null;
-  const ux = dx / L, uy = dy / L, nx = uy * side, ny = -ux * side;
-  let c = pitch / 4;
-  const room = Math.max(1, Math.floor((L - pitch) / (2 * pitch)));
+  let c = gap / 4;
+  const room = L >= 2 * gap + 2 * c ? Math.max(0, Math.floor((L - 2 * gap - 2 * c + 1e-9) / (2 * gap)) + 1) : 0;
   const most = 2 * maxAmp - MEANDER_K * c;
-  if (most <= 0) return null;
-  const nb = Math.min(room, Math.max(1, Math.ceil(extra / most)));
-  let hgt = (extra / nb + MEANDER_K * c) / 2, short = 0;
-  if (hgt > maxAmp) { hgt = maxAmp; short = extra - nb * (2 * hgt - MEANDER_K * c); }
-  if (hgt < 2 * c) { c = Math.max(0.01, extra / nb / (4 - MEANDER_K)); hgt = 2 * c; }
-  const used = 2 * nb * pitch - pitch, start = (L - used) / 2;
+  if (L < 3 * gap || !room || extra <= 0 || most <= 0) return null;
+  const ux = dx / L, uy = dy / L, nx = uy * side, ny = -ux * side;
+  const nb = Math.min(room, Math.max(1, Math.ceil(extra / most - 1e-9))), adds = Math.min(extra, nb * most);
+  let h = (adds / nb + MEANDER_K * c) / 2;
+  if (h < 2 * c) { c = Math.max(0.01, adds / nb / (4 - MEANDER_K)); h = 2 * c; }
+  const start = (L - (2 * nb - 1) * gap - 2 * c) / 2;
   const P = (s0, o) => [a[0] + ux * s0 + nx * o, a[1] + uy * s0 + ny * o];
   const out = [a];
   for (let i = 0; i < nb; i++) {
-    const s0 = start + i * 2 * pitch;
-    out.push(P(s0, 0), P(s0 + c, c), P(s0 + c, hgt - c), P(s0 + 2 * c, hgt), P(s0 + pitch - 2 * c, hgt), P(s0 + pitch - c, hgt - c), P(s0 + pitch - c, c), P(s0 + pitch, 0));
+    const s0 = start + i * 2 * gap;
+    out.push(P(s0, 0), P(s0 + c, c), P(s0 + c, h - c), P(s0 + 2 * c, h), P(s0 + gap, h), P(s0 + c + gap, h - c), P(s0 + c + gap, c), P(s0 + gap + 2 * c, 0));
   }
   out.push(b);
   const pts = [out[0]];
   for (const q of out.slice(1)) { const r = pts[pts.length - 1]; if (Math.hypot(q[0] - r[0], q[1] - r[1]) > 1e-6) pts.push(q); }
-  return { pts, bumps: nb, height: hgt, added: pathLength(pts) - L, short: Math.max(0, short) };
+  return { pts, bumps: nb, height: h, added: pathLength(pts) - L, short: Math.max(0, extra - adds) };
 }
 
 // ------------------------------------------------------------------ the two-segment posture and the walkaround

@@ -1100,10 +1100,10 @@ export class BoardEditor {
     if (!(extra > 0.01)) { this.flash("It is that long already: a meander only adds length"); return; }
     const a = [t[0], t[1]], b = [t[2], t[3]], w = t[4], cl = netClass(d.rules || {}, net).cl;
     const obs = new Obstacles(this.v, t[5], net, { ignore: new Set(["t:" + d.tid[i]]) });
-    const pitch = Math.max(4 * w, 2 * w + cl, 0.6);
+    const gap = Math.max(w + Math.max(cl, 2 * w), 0.4);     // between the legs, edge to edge: two widths, or the clearance
     let found = null;
-    for (const sd of [side, -side]) for (const amp of [6 * w, 4.5 * w, 3 * w, 2 * w].map((v) => Math.max(v, 0.4))) {
-      const m = serpentine(a, b, extra, pitch, amp, sd);
+    for (const sd of [side, -side]) for (const amp of [6 * w, 1.5, 2.2, 4.5 * w, 3 * w].map((v) => Math.max(v, 0.4))) {
+      const m = serpentine(a, b, extra, gap, amp, sd);
       if (m && !m.short && !obs.hitPath(m.pts, w, cl)) { found = m; break; }
       if (m && !found && m.short < extra && !obs.hitPath(m.pts, w, cl)) found = m;            // as much as fits
     }

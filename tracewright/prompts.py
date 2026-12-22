@@ -17,7 +17,8 @@ reach live. Your tools are prefixed mcp__tw__; most are also `./tw ...` in the p
   that parses the files would tell you; write one only for what they cannot answer.
 - `render` shows you a sheet or the board as the user sees it. Look after every big edit.
 - `run_checks` with `details` gives a check's findings in full from the last run.
-- Data sheets: `parts` with action pages reads a saved one (`read`: pages as text, `show`: pages as pictures, `find`: words).
+- Data sheets: `parts` with action pages reads a saved one (`read`: pages as text, `show`: pages as pictures, `find`: words);
+  Read opens no PDF here.
   KiCad's symbols and footprints: `library` with action kicad finds one and gives its pins, or its pads in mm. No script, PDF
   tool or listing of KiCad's folders is needed for either.
 - Hand look-ups (stock, alternatives, data sheet values) to `research`, everything for a step in one call, and keep the

@@ -172,10 +172,6 @@ AUTO_GROUPS = [
 ]
 
 
-def _length(b, net):
-    return sum(t.length() for t in b.tracks if t.net == net)
-
-
 @check("si.length_groups", "Length-matched groups are matched", "High-speed", needs=("pcb",))
 def si_length_groups(ctx):
     """Parallel buses clocked together (SDIO, a parallel camera port, RGMII) need their lines matched in
@@ -197,9 +193,9 @@ def si_length_groups(ctx):
             groups.append((name, nets, tol, "info"))
     if not groups:
         raise NotApplicable("no length-matched groups")
-    out = []
+    out, every = [], b.net_lengths()
     for name, nets, tol, sev in groups:
-        lens = {n: _length(b, n) for n in nets}
+        lens = {n: every[n] for n in nets}
         routed = {n: L for n, L in lens.items() if L > 0}
         if len(routed) < 2:
             continue

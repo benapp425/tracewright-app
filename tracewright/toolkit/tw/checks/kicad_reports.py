@@ -1,4 +1,6 @@
 """KiCad's own checks: ERC, DRC (with zone refill) and schematic <-> board parity."""
+import collections, re
+
 from . import check, Finding, examined, plural, NotApplicable
 
 # DRC types that are style advice rather than defects (reported as info)
@@ -6,6 +8,28 @@ INFO_TYPES = {"lib_footprint_issues", "lib_footprint_mismatch", "footprint_symbo
               "silk_edge_clearance", "text_height", "text_thickness"}
 WARN_TYPES = {"silk_over_copper", "silk_overlap", "courtyards_overlap", "missing_courtyard", "isolated_copper",
               "starved_thermal", "creepage", "solder_mask_bridge", "footprint_filters_mismatch"}
+
+
+SILK_TYPES = {"silk_overlap": "printed outlines touch", "silk_over_copper": "its printed outline crosses bare copper (the fab clips it)",
+              "silk_edge_clearance": "its printed outline runs to the board's edge (the fab clips it)"}
+SILK_SHAPE = re.compile(r"^(?:Segment|Circle|Arc|Rectangle|Polygon|Bezier|Line|Curve)\b.*? of (\S+) on [FB]\.Silk")
+
+
+def _printed(violations):
+    """KiCad reports a printed outline line by line (two hatched capacitors side by side: 60 times). Outlines that touch
+    each other, copper or the edge are one note for the parts; anything with text in it is a finding of its own, since
+    text that is drawn over cannot be read. Returns (notes, the rest)."""
+    notes, rest = collections.OrderedDict(), []
+    for v in violations:
+        t, items = v.get("type", ""), v.get("items", [])
+        silk = [m.group(1) for m in (SILK_SHAPE.match(i.get("description", "")) for i in items) if m]
+        other = [i for i in items if not SILK_SHAPE.match(i.get("description", "")) and "Silk" in i.get("description", "")]
+        if t not in SILK_TYPES or not silk or other:
+            rest.append(v)
+            continue
+        k = (t, tuple(sorted(set(silk))))
+        notes.setdefault(k, [items[0], 0])[1] += 1
+    return notes, rest
 
 
 def _where(item, extra=None):
@@ -63,7 +87,11 @@ def drc(ctx):
                     out.append(Finding("drc", "error", f"custom rules (.kicad_dru): {why}", {"type": "rules"},
                                        hint="Open the Rules tab: it shows the file with its problems.", key="drc:dru"))
     d = ctx.drc
-    for v in d.get("violations", []):
+    notes, rest = _printed(d.get("violations", []))
+    for (t, refs), (item, n) in notes.items():
+        out.append(Finding("drc", "info", f"{' and '.join(refs)}: {SILK_TYPES[t]}" + (f", {n} lines" if n > 1 else ""),
+                           _where(item, {"type": t, "ref": refs[0]}), key=f"drc:{t}:{':'.join(refs)}"))
+    for v in rest:
         t = v.get("type", "")
         sev = "info" if t in INFO_TYPES else ("warning" if t in WARN_TYPES or v.get("severity") == "warning" else "error")
         items = v.get("items", [])

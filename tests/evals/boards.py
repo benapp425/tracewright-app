@@ -109,7 +109,8 @@ async def drive(name, args):
                 await c.post(f"/api/projects/{pid}/start", headers=hd, json={})
             else:
                 stages = {s["id"]: s["status"] for s in rt.p.stages()}
-                if stages.get("release") == "done" or nudges >= args.nudges:
+                last = stages.pop("release", None)            # blocked with all else done: only the user's sign-off is left
+                if last == "done" or nudges >= args.nudges or last == "blocked" and all(v == "done" for v in stages.values()):
                     break
                 nudges += 1
                 say(f"nudge {nudges}: {stages}")

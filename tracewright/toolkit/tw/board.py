@@ -7,7 +7,7 @@ coordinates. Pads carry a copper polygon, so checks and the viewer never re-deri
     b.footprints["U1"].pads[0].poly      # [(x, y), ...] in board mm
     b.outline                            # closed loops from Edge.Cuts, largest first
 """
-import math, os
+import collections, math, os
 from .sexp import parse, find, findall, value, flag, Q
 from . import geom
 
@@ -374,6 +374,24 @@ class Board:
     def size(self):
         x0, y0, x1, y1 = self.bbox()
         return (x1 - x0, y1 - y0)
+
+    def net_lengths(self):
+        """{net: mm of track}, with the way each via carries the signal through the board as KiCad counts it: between the
+        outermost layers the net's tracks and pads meet it on (nothing without a stackup)."""
+        out, ends = collections.defaultdict(float), collections.defaultdict(set)
+        near = lambda x, y: (round(x, 2), round(y, 2))
+        for t in self.tracks:
+            out[t.net] += t.length()
+            for q in (t.a, t.b):
+                ends[(t.net, near(*q))].add(t.layer)
+        for v in self.vias if self.stackup else ():
+            ls = ends.get((v.net, near(v.x, v.y)))
+            if ls and len(ls) > 1:
+                names = [l["name"] for l in self.stackup]
+                at = sorted(names.index(l) for l in ls if l in names)
+                if len(at) > 1:
+                    out[v.net] += sum(self.stackup[k]["thickness"] for k in range(at[0] + 1, at[-1]))
+        return out
 
     def copper_mm(self, layer):
         """The copper thickness the stackup gives a layer (mm), or None when the board has no stackup."""

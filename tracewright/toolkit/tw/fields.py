@@ -577,7 +577,7 @@ def heat(ctx, sources=None, ambient=None, air="still", cell=None):
             parts.append({"ref": fp.ref, "max_c": round(float(sub.max()), 1)})
     parts.sort(key=lambda x: -x["max_c"])
     hottest = parts[0] if parts else None
-    lines = [f"{s['ref']}: {s['watts']:g} W ({s['why']})" for s in used]
+    lines = [f"{s['ref']}: {s['watts']:g} W" + (f" ({s['why']})" if s.get("why") else "") for s in used]
     lines.append(f"air {ambient:g} °C, {'still' if air == 'still' else 'moving'}: the hottest spot {float(grid[on].max()):.0f} °C"
                  + (f" at {hottest['ref']}" if hottest else ""))
     return {"grid": _rows_out(grid, on, 1), "parts": parts[:40], "sources": used, "ambient": ambient, "air": air,
