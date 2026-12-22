@@ -628,3 +628,73 @@ void gr_legal(const int32_t *T, const int32_t *V, const int32_t *Tn, const int32
         }
     }
 }
+
+/* ---------------------------------------------------------------- a cell path pulled tight (Router._pull_tight)
+ * Runs of the path replaced by the fewest straight or 45-degree pieces that stay on legal cells, no corner sharper than
+ * a right angle. lt: [N] legal cells of the layer; pts: n cells (j, i); out: room for 4 * n cells. Returns how many. */
+typedef struct { int j, i; } cell_t;
+
+static int seg_ok(const uint8_t *lt, int nx, cell_t a, cell_t b)
+{
+    const int dj = b.j - a.j, di = b.i - a.i, aj = abs(dj), ai = abs(di), n = aj > ai ? aj : ai;
+    if (!n) return 1;
+    if (dj && di && aj != ai) return 0;
+    const int sj = (dj > 0) - (dj < 0), si = (di > 0) - (di < 0);
+    const long step = (long)sj * nx + si;
+    const uint8_t *c = lt + (long)a.j * nx + a.i;
+    if (sj && si) {
+        for (int k = 0; k < n; k++, c += step) if (!c[0] || !c[si] || !c[(long)sj * nx]) return 0;
+        return c[0] != 0;
+    }
+    for (int k = 0; k <= n; k++, c += step) if (!*c) return 0;
+    return 1;
+}
+
+static int dogleg(const uint8_t *lt, int nx, cell_t a, cell_t b, int chamfer, cell_t *w)      /* the corners between, or -1 */
+{
+    const int dj = b.j - a.j, di = b.i - a.i, aj = abs(dj), ai = abs(di);
+    if (!dj || !di || aj == ai) return seg_ok(lt, nx, a, b) ? 0 : -1;
+    const int sj = dj > 0 ? 1 : -1, si = di > 0 ? 1 : -1, m = aj < ai ? aj : ai, c = chamfer < m ? chamfer : m;
+    if (m > chamfer)
+        for (int h = 1; h >= 0; h--) {
+            const cell_t p = h ? (cell_t){a.j, b.i - si * c} : (cell_t){b.j - sj * c, a.i};
+            const cell_t q = h ? (cell_t){a.j + sj * c, b.i} : (cell_t){b.j, a.i + si * c};
+            if (seg_ok(lt, nx, a, p) && seg_ok(lt, nx, p, q) && seg_ok(lt, nx, q, b)) { w[0] = p; w[1] = q; return 2; }
+        }
+    const cell_t two[2] = {{b.j - sj * m, b.i - si * m}, {a.j + sj * m, a.i + si * m}};        /* straight first, diagonal first */
+    for (int k = 0; k < 2; k++)
+        if (seg_ok(lt, nx, a, two[k]) && seg_ok(lt, nx, two[k], b)) { w[0] = two[k]; return 1; }
+    return -1;
+}
+
+long gr_pull(const uint8_t *lt, int nx, const int32_t *pts, long n, int chamfer, int32_t *out)
+{
+    const cell_t *p = (const cell_t *)pts; cell_t *o = (cell_t *)out;
+    long m = 0, i = 0;
+    if (n <= 0) return 0;
+    o[m++] = p[0];
+    while (i < n - 1) {
+        cell_t w[2]; int k = 0; long j;
+        for (j = n - 1; j > i; j--) {
+            k = dogleg(lt, nx, p[i], p[j], chamfer, w);
+            if (k < 0) continue;
+            if (m >= 2) {                                             /* the corner it makes with the piece before */
+                const cell_t u = o[m - 2], v = o[m - 1], x = k ? w[0] : p[j];
+                if ((long)(u.j - v.j) * (x.j - v.j) + (long)(u.i - v.i) * (x.i - v.i) > 0) continue;
+            }
+            break;
+        }
+        if (j == i) { j = i + 1; k = 0; m--; o[m++] = p[i]; }         /* no way: one step along the path */
+        for (int q = 0; q < k; q++) o[m++] = w[q];
+        o[m++] = p[j];
+        i = j;
+    }
+    long s = 1;                                                       /* points on a straight line taken out */
+    for (long k = 1; k < m - 1; k++) {
+        const cell_t a = o[s - 1], b = o[k], c = o[k + 1];
+        if ((long)(b.j - a.j) * (c.i - b.i) == (long)(b.i - a.i) * (c.j - b.j)) continue;
+        o[s++] = b;
+    }
+    if (m > 1) o[s++] = o[m - 1];
+    return s;
+}

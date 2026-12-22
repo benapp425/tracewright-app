@@ -13,7 +13,9 @@ The routing layers are F.Cu and B.Cu (inner layers taken to be planes), or the s
 stack-up plan (tracewright.json "stackup", see tw/stackup.py), each in its direction. `on_progress` is called after
 every net so the caller can show routing as it happens.
 """
+import copy
 import json, math, random, re, time, collections
+from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 from .. import env, geom
 from ..board import Board
@@ -22,9 +24,11 @@ from . import router as R
 
 VIA_COST = 1000.0          # a via costs as much as 10 mm of track: change layer to reach a pin or cross a bus
 CHEAP_VIA = 500.0
+SIDE_BY_SIDE = ThreadPoolExecutor(4, "route")      # searches that do not touch run at once (the C core lets go of Python's lock)
 PF_PRES = 4.0              # negotiation: a cell another net holds, at first (a free cell costs 10 a step)
 PF_GROW = 1.2              # ... and each round dearer by this
 PF_HIST = 100.0            # a cell contested in a round, dearer from then on: whoever has another way takes it
+PF_MULT = 0.0              # ... and sharing such a cell again dearer still: this much of the price for each unit of it
 PF_MAX = 1e5               # the price of a held cell stops rising here
 PF_STALL = 24              # this many rounds without a better one: what is left is settled one net at a time
 V2_FCU_CROSS = 1.10        # F.Cu along y (B.Cu along x already); off by default: longer routes on SMD boards
@@ -935,7 +939,12 @@ class GridRoute:
         escape = None
         if layers is None and getattr(job, "layers", None):     # the layer plan, with its pads' escapes
             layers, escape = job.layers, job.escape
-        isl = islands(B, Rt, job.net, job.pads, self.dump, ports=self.ports.get(job.net), prof=job.prof)
+        known = Rt.pf.get("islands") if Rt._light() else None      # a negotiation: the copper there before it does not change
+        isl = known.get((job.net, job.prof)) if known is not None else None
+        if isl is None:
+            isl = islands(B, Rt, job.net, job.pads, self.dump, ports=self.ports.get(job.net), prof=job.prof)
+            if known is not None:
+                known[(job.net, job.prof)] = isl
         if len(isl) < 2:
             return None
         full = B.profiles[job.prof].w
@@ -1135,7 +1144,7 @@ class GridRoute:
                                 include_routed=bool(getattr(self, "escapes_first", False) and self.ports),
                                 cost_of=lambda n: P.guide(n) if n in P.paths else None,
                                 replan=lambda conf: P.replan(conf, by_net), keep=bus_nets,
-                                wide_of=lambda n: P.corridor(n, PLAN_WIDE, True))
+                                wide_of=lambda n: P.corridor(n, PLAN_WIDE, True), box_of=lambda n: P.box(n, PLAN_GROW))
         self.log(f"  {len(planned) - len([n for n in planned if n in failed])} of {len(planned)} planned nets routed")
         left = unplanned + [n for n in planned if n in failed]
         if left:
@@ -1310,13 +1319,14 @@ class GridRoute:
         return done
 
     def _pathfinder(self, queue, by_net, failed, done, total, rounds=120, within_of=None, include_routed=True, cost_of=None,
-                    replan=None, keep=(), wide_of=None):
+                    replan=None, keep=(), wide_of=None, box_of=None):
         """Negotiated congestion (PathFinder, McMurchie and Ebeling), for boards too full for rip-up one net at a time.
         Every net is routed on the fixed copper alone: a cell another net's track holds is not a wall but costs more,
         the price rising each round, and cells contested in earlier rounds stay dearer for good. Round after round the
         nets that still share copper are routed again, until none do or the time budget is spent; then the nets
         still sharing are ripped (the most contested first, until the rest are clear) and routed on what is free.
         The nets already routed (pairs, the escapes' first pass) take part: one in another's way moves too.
+        box_of(net): the cells (j0, j1, i0, i1) its corridor covers: nets far enough apart are routed at the same time.
         Returns the routed count; failed gets the nets that found no way."""
         B, Rt = self.B, self.Rt
         # within_of(net): the cells a net may use (a route plan's corridor), or None; include_routed: the nets routed
@@ -1335,7 +1345,7 @@ class GridRoute:
         B.snapshot()
         # the nets taking part are counted, not stamped: ripping one subtracts it (nothing to redraw); the raster is
         # stamped again once, when the rounds end
-        Rt.pf = {"hist": np.zeros(len(B.layers) * B.N, dtype=np.float32), "pres": PF_PRES, "light": True}
+        Rt.pf = {"hist": np.zeros(len(B.layers) * B.N, dtype=np.float32), "pres": PF_PRES, "light": True, "mult": PF_MULT, "islands": {}}
         Rt.occ_start()
         Rt.routes += theirs
         Rt.rebuild()
@@ -1344,18 +1354,19 @@ class GridRoute:
         best = None                                     # the round with the fewest contested cells: the one legalised
         try:
             for rnd in range(rounds):
-                for net in todo:
-                    Rt.rip([net])
+                for batch in self._apart(todo, box_of):
+                    Rt.rip(batch)
                     Rt.rebuild()
-                    fail = self.route_job(by_net[net], keep_going=True, within=win(net), cell_cost=guide(net))
-                    if fail is not None and wide_of is not None:     # no way in its corridor: a wider one at once
-                        Rt.rip([net])
-                        Rt.rebuild()
-                        fail = self.route_job(by_net[net], keep_going=True, within=wide_of(net), cell_cost=guide(net))
-                    if fail is not None:
-                        failed[net] = fail[2]
-                    else:
-                        failed.pop(net, None)
+                    args = [(net, by_net[net], win(net), guide(net), wide_of) for net in batch]
+                    for net, (fail, side) in zip(batch, SIDE_BY_SIDE.map(self._aside, args) if len(batch) > 1 else map(self._aside, args)):
+                        Rt.routes += [r for r in side.routes if not r.get("fixed")]
+                        Rt.work = getattr(Rt, "work", 0) + side.work
+                        Rt.halted = Rt.halted or side.halted
+                        if fail is not None:
+                            failed[net] = fail[2]
+                        else:
+                            failed.pop(net, None)
+                    Rt.rebuild()
                 conf = self._conflicts(mine)
                 n_cells = sum(len(c) for c in conf.values())
                 self.log(f"  round {rnd + 1}: {len(conf)} nets share copper, {n_cells} cells ({time.time() - t_round:.0f} s)")
@@ -1425,6 +1436,39 @@ class GridRoute:
                                            "vias": [v for r in recs for v in r["vias"]]}, done=done, total=total,
                            note="negotiated")
         return done
+
+    def _aside(self, arg):
+        """One net of a negotiation's round on a router of its own that only reads the claims (several run at once): (how it
+        failed or None, that router with the net's new routes)."""
+        net, job, within, guide, wide_of = arg
+        g = copy.copy(self)
+        g.Rt = self.Rt.fork(net)
+        fail = g.route_job(job, keep_going=True, within=within, cell_cost=guide)
+        if fail is not None and wide_of is not None:     # no way in its corridor: a wider one at once
+            work = g.Rt.work
+            g.Rt = self.Rt.fork(net)
+            fail = g.route_job(job, keep_going=True, within=wide_of(net), cell_cost=guide)
+            g.Rt.work += work
+        return fail, g.Rt
+
+    @staticmethod
+    def _apart(nets, box_of, most=4, ahead=16):
+        """The nets of a round in groups that can be routed at the same time: no two of a group have corridors that touch, so
+        it comes out as if they had been routed one after the other. The same groups on any computer."""
+        left = list(nets)
+        while left:
+            group, boxes = [left.pop(0)], []
+            if box_of:
+                boxes.append(box_of(group[0]))
+                k = 0
+                while boxes[0] and k < min(ahead, len(left)) and len(group) < most:
+                    b = box_of(left[k])
+                    if b and all(b[0] >= q[1] or q[0] >= b[1] or b[2] >= q[3] or q[2] >= b[3] for q in boxes):
+                        group.append(left.pop(k))
+                        boxes.append(b)
+                    else:
+                        k += 1
+            yield group
 
     def _contested(self, conf, cell=1.0):
         """Where nets still share copper after a negotiation, the busiest places first: [{at, layer, nets, names}] on a

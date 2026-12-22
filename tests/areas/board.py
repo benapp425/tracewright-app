@@ -294,6 +294,9 @@ def net_model_declared_over_inferred():
     assert changed and not again, (changed, again)                          # writing it twice changes nothing
     pro = ProjectSettings.load(p.pro)
     assert pro.class_of("+5V") == "Power 2.5 A" and pro.cls("Power 2.5 A")["track_width"] >= 0.8
+    netmodel.declare(p, "+5V", current=12)                                     # more than a track carries: a pour, and it says so
+    heavy, _ = netmodel.suggest_classes(netmodel.for_project(env.Project(p.root)), Board.load(p.pcb))
+    assert heavy["Power 12 A"]["track_width"] == netmodel.POUR_W and "pour" in heavy["Power 12 A"]["_note"], heavy
     netmodel.declare(p, "NOT_A_NET", kind=None, voltage=None)                 # clearing every field removes it
     assert "NOT_A_NET" not in (json.load(open(os.path.join(p.root, "tracewright.json"))).get("nets") or {})
 

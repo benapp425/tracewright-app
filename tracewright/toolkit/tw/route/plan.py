@@ -416,6 +416,17 @@ class Plan:
             cache[key] = self._corridor(net, grow, all_layers)
         return cache[key]
 
+    def box(self, net, grow=1):
+        """The cells (j0, j1, i0, i1) round a net's corridor, a tile more on each side for its copper's clearance; None
+        when it has no plan."""
+        p = self.paths.get(net)
+        if p is None:
+            return None
+        t = np.array([t for _, t in p["nodes"]] + list(p["pins"]), dtype=np.int64)
+        tj, ti = t // self.nx, t % self.nx
+        g = grow + 1 + int(1.0 / self.tile)
+        return ((int(tj.min()) - g) * self.k, (int(tj.max()) + g + 1) * self.k, (int(ti.min()) - g) * self.k, (int(ti.max()) + g + 1) * self.k)
+
     def _corridor(self, net, grow, all_layers):
         p = self.paths.get(net)
         B, k = self.B, self.k

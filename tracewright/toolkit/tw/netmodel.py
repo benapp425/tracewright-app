@@ -375,10 +375,14 @@ def _up(x, step=0.05):
     return round(math.ceil(x / step - 1e-9) * step, 3)
 
 
+POUR_W = 2.0        # mm: a current that wants more copper than this is carried by a pour, not by a track
+
+
 def suggest_classes(model, board, rise_c=10.0, min_w=0.2, clearance=0.2, pro=None):
     """Net classes the declarations call for: {class: {track_width, clearance, via_diameter, via_drill,
     diff_pair_width?, diff_pair_gap?}} and {net short name: class}. A supply with a current gets the
-    IPC-2221 width on its outer layers (10 C rise, the board's copper weight); a pair or RF line with an
+    IPC-2221 width on its outer layers (10 C rise, the board's copper weight), up to POUR_W: beyond that the current
+    belongs in a pour, and the class is for its taps (its _note says how wide the pour must be); a pair or RF line with an
     impedance gets the width (and gap) for it over the board's stackup. A net's declared "class" wins."""
     from .checks.power import ipc2221_width
     from .checks.signal import z_microstrip, zdiff
@@ -410,9 +414,17 @@ def suggest_classes(model, board, rise_c=10.0, min_w=0.2, clearance=0.2, pro=Non
             if not want and float(cur.get("track_width") or 0) >= w - 1e-6:
                 continue                             # its class is already wide enough
             name = want or f"Power {amps:g} A"
+            if w > POUR_W:
+                note = (f"{amps:g} A wants {w:.1f} mm of outer copper: draw it as a pour (copper op zone) that wide at its "
+                        f"narrowest, on two layers with vias between where one is too narrow. The class's {POUR_W:g} mm tracks are for taps off it.")
+                w = POUR_W
+            else:
+                note = None
             c = classes.setdefault(name, {"track_width": w, "clearance": max(clearance, 0.2 if amps < 3 else 0.25),
                                           "via_diameter": 0.8 if amps >= 1 else 0.6, "via_drill": 0.4 if amps >= 1 else 0.3})
             c["track_width"] = max(c["track_width"], w)
+            if note:
+                c["_note"] = note
             assign[s] = name
         elif r["kind"] == "pair" and (r.get("impedance") or (model.get(r.get("pair") or "") or {}).get("impedance")):
             z = r.get("impedance") or model.get(r["pair"])["impedance"]          # one half declared: both halves

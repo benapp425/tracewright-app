@@ -1120,6 +1120,24 @@ def the_compiled_raster_is_the_plain_one():
         R._LIB = core
     for i, (a, b) in enumerate(zip(fast, slow)):
         assert (a == b).all(), (i, int((a != b).sum()), a.size)
+    rnd = random.Random(5)                                    # paths pulled tight: the same corners either way
+    for _ in range(300):
+        free = np.array([rnd.random() > 0.004 for _ in range(B.N)], np.uint8) if _ % 30 == 0 else free
+        j, i = rnd.randrange(60, B.ny - 60), rnd.randrange(60, B.nx - 60)
+        pts, d = [(j, i)], rnd.randrange(8)
+        for _k in range(rnd.randrange(3, 50)):
+            d = (d + rnd.choice((0, 0, 0, 1, 7))) % 8
+            dx, dy = R.DIRS[d]
+            pts.append((pts[-1][0] + dy, pts[-1][1] + dx))
+        for q in pts:
+            free[q[0] * B.nx + q[1]] = 1
+        a = Rt._pull_tight(free, pts)
+        R._LIB = False
+        try:
+            b = Rt._pull_tight(free, pts)
+        finally:
+            R._LIB = core
+        assert a == b, (a, b, pts)
     fast = B.legal(names[0], prof)
     win = (20, 90, 30, 140)
     lt, lv = B.legal(names[0], prof, win=win)

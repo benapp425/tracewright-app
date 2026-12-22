@@ -26,7 +26,7 @@ Style rules, as a person would route:
 Rip-up and reroute: the rasters of the fixed copper (pads, rule areas, hand geometry, pours) are
 kept, so routed nets can be removed and the board re-stamped (Router.rip / Router.rebuild).
 """
-import collections, heapq, json, math, os, time, ctypes
+import collections, copy, heapq, math, time, ctypes
 import numpy as np
 
 RES = 0.1
@@ -58,6 +58,8 @@ def _lib():
         L.gr_stamp.restype = L.gr_claim.restype = L.gr_legal.restype = None
         L.gr_stamp.argtypes = [V, V] + [I] * 4 + [D] * 3 + [I, V, ctypes.c_long] + [I] * 4 + [V, V, ctypes.c_uint32, ctypes.c_int32, ctypes.c_int32]
         L.gr_claim.argtypes = [V, V] + [I] * 3 + [D] * 3 + [I, V] + [I] * 4 + [D] * 3 + [ctypes.c_uint32, I]
+        L.gr_pull.restype = ctypes.c_long
+        L.gr_pull.argtypes = [V, I, V, ctypes.c_long, I, V]
         L.gr_legal.argtypes = [V] * 7 + [I] * 3 + [ctypes.c_int32] + [I] * 4 + [V, V]
         _LIB = L
     return _LIB
@@ -803,6 +805,13 @@ class Router:
         pts = [p for k, p in enumerate(pts) if k == 0 or p != pts[k - 1]]
         if len(pts) <= 2:
             return pts
+        L = _lib()
+        if L:
+            a = np.array(pts, dtype=np.int32)
+            out = np.zeros(8 * len(pts) + 8, dtype=np.int32)
+            lt = np.ascontiguousarray(lt, dtype=np.uint8)
+            m = L.gr_pull(_addr(lt), self.B.nx, _addr(a), len(pts), 10, _addr(out))
+            return [(int(j), int(i)) for j, i in out[:2 * m].reshape(-1, 2)]
         out = [pts[0]]; i = 0
         while i < len(pts) - 1:
             best = None
@@ -868,7 +877,8 @@ class Router:
                 lt_d, lv_d = B.legal(net, prof, win=win)
                 ht, hv = cut(lt) > cut(lt_d), lv.reshape(B.ny, B.nx)[sl] > lv_d.reshape(B.ny, B.nx)[sl]
             pres = np.float32(self.pf["pres"])
-            cost = cut(self.pf["hist"]) + ht * pres
+            h = cut(self.pf["hist"])
+            cost = h + ht * (pres + (pres * np.float32(self.pf.get("mult", 0.0))) * h)
             vca = np.zeros(B.N, dtype=np.float32)        # a via there: every layer
             vca.reshape(B.ny, B.nx)[sl] = hv * np.float32(pres * PF_VIA)
             held = np.zeros((nl, B.N), dtype=np.uint8)
@@ -956,8 +966,9 @@ class Router:
         rec = {"net": net, "profile": prof, "segments": segs, "vias": vias, "fixed": fixed}
         self.routes.append(rec)
         if self._light():                                # a negotiation: its copper is a count, not a wall
-            self._occ(rec, 1)
-            self._on_occ[id(rec)] = rec
+            if not getattr(self, "alone", False):
+                self._occ(rec, 1)
+                self._on_occ[id(rec)] = rec
             return rec
         for lname, a, b, w in segs:
             B.stamp_track(net, lname, a, b, w)
@@ -967,6 +978,14 @@ class Router:
         return rec
 
     # ------------------------------------------------------------------ a negotiation's claim counts
+    def fork(self, net):
+        """This router for one net of a negotiation, whose claims are out: it reads the others' claims and keeps the net's
+        new routes to itself, so several can work at the same time."""
+        f = copy.copy(self)
+        f.routes = [r for r in self.routes if r["net"] == net]
+        f._on_occ, f.alone, f.work = {}, True, 0
+        return f
+
     def _light(self):
         return self.pf is not None and self.pf.get("light")
 
