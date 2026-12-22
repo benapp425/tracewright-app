@@ -58,6 +58,16 @@ def build(out, log=print):
 KEEP = ("tracewright.json", "hardware", "sourcing", os.path.join("build", "demo.net"), os.path.join("build", "sch_svg"))
 
 
+def forget_stock(fixture):
+    """Today's stock would be wrong for whoever opens the demo later; what the parts are stays."""
+    for f in glob.glob(os.path.join(fixture, "sourcing", "cache", "lcsc_*.json")):
+        with open(f, encoding="utf-8") as h:
+            d = json.load(h)
+        if isinstance(d, dict) and d.pop("lcsc_stock", None) is not None:
+            with open(f, "w", encoding="utf-8") as h:
+                json.dump(d, h, indent=1)
+
+
 def install(out):
     """Make the rebuilt copy the fixture: the files the app ships, without this machine's paths."""
     from ..checks.runner import run_all
@@ -71,6 +81,7 @@ def install(out):
         a, b = os.path.join(out, k), os.path.join(fixture, k)
         os.makedirs(os.path.dirname(b), exist_ok=True)
         shutil.copytree(a, b) if os.path.isdir(a) else shutil.copy(a, b)
+    forget_stock(fixture)
     net = os.path.join(fixture, "build", "demo.net")
     s = open(net, encoding="utf-8").read().replace(os.path.realpath(out) + os.sep, "").replace(out.rstrip(os.sep) + os.sep, "")
     open(net, "w", encoding="utf-8").write(s)

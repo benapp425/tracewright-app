@@ -94,8 +94,8 @@ async def drive(name, args):
                     say("  ", x["text"][:300].replace("\n", " "))
                 elif x["kind"] == "tool":
                     say("  >", x["name"].replace("mcp__tw__", ""), json.dumps(x.get("input"))[:200])
-                elif x["kind"] == "error":
-                    say("  ERROR", x["text"][:300])
+                elif x["kind"] == "error" or (x["kind"] == "tool_result" and x.get("is_error")):
+                    say("  ERROR", str(x.get("text"))[:300].replace("\n", " "))
             seen = len(recs)
             if ag.busy:
                 idle = 0
@@ -108,7 +108,7 @@ async def drive(name, args):
                 say("START")
                 await c.post(f"/api/projects/{pid}/start", headers=hd, json={})
             else:
-                stages = {s["id"]: s["status"] for s in rt.p.stages()} if callable(getattr(rt.p, "stages", None)) else {}
+                stages = {s["id"]: s["status"] for s in rt.p.stages()}
                 if stages.get("release") == "done" or nudges >= args.nudges:
                     break
                 nudges += 1
@@ -139,7 +139,7 @@ def report(T, name, root, recs=None):
             n = x["name"].replace("mcp__tw__", "")
             tools[n] += 1
             again[n + json.dumps(x.get("input"), sort_keys=True)[:300]] += 1
-        elif x.get("kind") in ("tool_result", "result") and x.get("error"):
+        elif x.get("kind") == "tool_result" and x.get("is_error"):
             bad.append(str(x.get("text") or x.get("content"))[:400])
     out["tools"], out["failed_calls"], out["said_again"] = dict(tools.most_common()), bad, {k[:160]: v for k, v in again.items() if v >= 4}
     done = [x for x in recs if x.get("kind") == "done"]

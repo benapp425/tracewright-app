@@ -764,6 +764,8 @@ def _text(c, kind, X, Y, A, owner):
         tx.x, tx.y = X + dx, Y + dy
     else:
         tx.x, tx.y = lx, ly
+    if owner is not None and not flag(c, "unlocked") and "unlocked" not in (at or ()):
+        ang = 90 - (90 - ang) % 180                            # KiCad keeps a footprint's text readable: in (-90, 90]
     tx.angle = ang
     tx.layer = str(value(c, "layer", ""))
     tx.hidden = flag(c, "hide")

@@ -5,7 +5,6 @@
  "name": "1A Low Dropout (LDO) Regulator",
  "category": "Voltage Regulators - Linear, Low Drop Out (LDO) Regulators",
  "package": "SOT-223",
- "lcsc_stock": 98425,
  "price_1": 0.2032,
  "discontinued": null,
  "datasheet": "https://datasheet.lcsc.com/datasheet/pdf/e6935943fc6b1bbf350a1a0f3e90dc4a.pdf?productCode=C6186",

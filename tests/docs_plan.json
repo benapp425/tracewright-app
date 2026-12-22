@@ -1,0 +1,354 @@
+{
+ "phase": "ready",
+ "requirements": {
+  "items": [
+   {
+    "label": "Function",
+    "value": "Weather station node, solar powered, reports over LoRa"
+   },
+   {
+    "label": "MCU",
+    "value": "ESP32-S3-MINI-1"
+   },
+   {
+    "label": "Power",
+    "value": "6 V panel, 1S LiPo, 3.3 V buck-boost"
+   },
+   {
+    "label": "Sensors",
+    "value": "BME280, wind (pulse), rain (reed)"
+   },
+   {
+    "label": "Size",
+    "value": "60 x 40 mm, 4 layers"
+   },
+   {
+    "label": "Assembly",
+    "value": "JLC, 10 boards"
+   },
+   {
+    "label": "Sleep",
+    "value": "under 30 uA"
+   }
+  ]
+ },
+ "diagram": {
+  "title": "",
+  "blocks": [
+   {
+    "id": "pv",
+    "label": "Solar input",
+    "note": "6 V 2 W",
+    "kind": "power"
+   },
+   {
+    "id": "chg",
+    "label": "Charger",
+    "note": "CN3791 MPPT",
+    "kind": "power"
+   },
+   {
+    "id": "bb",
+    "label": "3.3 V buck-boost",
+    "note": "TPS63020",
+    "kind": "power"
+   },
+   {
+    "id": "mcu",
+    "label": "ESP32-S3",
+    "note": "MINI-1 module",
+    "kind": "mcu"
+   },
+   {
+    "id": "lora",
+    "label": "LoRa radio",
+    "note": "SX1262, 915 MHz",
+    "kind": "rf"
+   },
+   {
+    "id": "env",
+    "label": "BME280",
+    "note": "temp, humidity, pressure",
+    "kind": "sensor"
+   },
+   {
+    "id": "wind",
+    "label": "Wind and rain",
+    "note": "pulse inputs",
+    "kind": "io"
+   }
+  ],
+  "links": [
+   {
+    "from": "pv",
+    "to": "chg",
+    "label": "6 V"
+   },
+   {
+    "from": "chg",
+    "to": "bb",
+    "label": "VBAT"
+   },
+   {
+    "from": "bb",
+    "to": "mcu",
+    "label": "3V3"
+   },
+   {
+    "from": "mcu",
+    "to": "lora",
+    "label": "SPI"
+   },
+   {
+    "from": "mcu",
+    "to": "env",
+    "label": "I2C"
+   },
+   {
+    "from": "wind",
+    "to": "mcu",
+    "label": "GPIO"
+   }
+  ]
+ },
+ "floorplan": {
+  "board": {
+   "w": 60,
+   "h": 40,
+   "radius": 3
+  },
+  "holes": [
+   {
+    "id": "H0",
+    "x": 4,
+    "y": 4,
+    "d": 3.2
+   },
+   {
+    "id": "H1",
+    "x": 56,
+    "y": 4,
+    "d": 3.2
+   },
+   {
+    "id": "H2",
+    "x": 4,
+    "y": 36,
+    "d": 3.2
+   },
+   {
+    "id": "H3",
+    "x": 56,
+    "y": 36,
+    "d": 3.2
+   }
+  ],
+  "items": [
+   {
+    "id": "pv",
+    "label": "Solar",
+    "ref": "J1",
+    "kind": "connector",
+    "edge": "left",
+    "at": 13,
+    "w": 7,
+    "h": 6
+   },
+   {
+    "id": "bat",
+    "label": "Battery",
+    "ref": "J2",
+    "kind": "connector",
+    "edge": "left",
+    "at": 27,
+    "w": 7,
+    "h": 6
+   },
+   {
+    "id": "usb",
+    "label": "USB-C",
+    "ref": "J3",
+    "kind": "connector",
+    "edge": "bottom",
+    "at": 30,
+    "w": 9,
+    "h": 7.3
+   },
+   {
+    "id": "wind",
+    "label": "Wind / rain",
+    "ref": "J4",
+    "kind": "connector",
+    "edge": "top",
+    "at": 22,
+    "w": 14,
+    "h": 6
+   },
+   {
+    "id": "ant",
+    "label": "u.FL",
+    "ref": "J5",
+    "kind": "connector",
+    "edge": "right",
+    "at": 12,
+    "w": 3,
+    "h": 3
+   },
+   {
+    "id": "mcu",
+    "label": "ESP32-S3-MINI",
+    "kind": "mcu",
+    "x": 33,
+    "y": 18,
+    "w": 15.4,
+    "h": 20.5
+   },
+   {
+    "id": "lora",
+    "label": "SX1262",
+    "kind": "rf",
+    "x": 49,
+    "y": 15,
+    "w": 10,
+    "h": 10
+   },
+   {
+    "id": "chg",
+    "label": "Charger",
+    "kind": "power",
+    "x": 17,
+    "y": 15,
+    "w": 10,
+    "h": 9
+   },
+   {
+    "id": "bb",
+    "label": "3.3 V",
+    "kind": "power",
+    "x": 17,
+    "y": 27,
+    "w": 10,
+    "h": 9
+   },
+   {
+    "id": "env",
+    "label": "BME280",
+    "kind": "sensor",
+    "x": 50,
+    "y": 29,
+    "w": 5,
+    "h": 5
+   }
+  ],
+  "keepouts": []
+ },
+ "connectors": {
+  "items": [
+   {
+    "ref": "J1",
+    "name": "Solar",
+    "part": "JST-PH 2",
+    "pins": [
+     {
+      "n": "1",
+      "signal": "PV+"
+     },
+     {
+      "n": "2",
+      "signal": "GND"
+     }
+    ]
+   },
+   {
+    "ref": "J2",
+    "name": "Battery",
+    "part": "JST-PH 2",
+    "pins": [
+     {
+      "n": "1",
+      "signal": "BAT+"
+     },
+     {
+      "n": "2",
+      "signal": "GND"
+     }
+    ]
+   },
+   {
+    "ref": "J3",
+    "name": "USB-C",
+    "part": "GCT USB4105",
+    "pins": [
+     {
+      "n": "A4",
+      "signal": "VBUS"
+     },
+     {
+      "n": "A6",
+      "signal": "D+"
+     }
+    ]
+   },
+   {
+    "ref": "J4",
+    "name": "Wind / rain",
+    "part": "screw 4",
+    "pins": [
+     {
+      "n": "1",
+      "signal": "WIND"
+     },
+     {
+      "n": "2",
+      "signal": "GND"
+     },
+     {
+      "n": "3",
+      "signal": "RAIN"
+     },
+     {
+      "n": "4",
+      "signal": "GND"
+     }
+    ]
+   }
+  ]
+ },
+ "parts": {
+  "items": [
+   {
+    "name": "ESP32-S3-MINI-1-N8",
+    "role": "MCU and Wi-Fi",
+    "lcsc": "C2913206",
+    "price": 3.1,
+    "stock": 12000,
+    "lib": "Extended"
+   },
+   {
+    "name": "SX1262IMLTRT",
+    "role": "LoRa radio",
+    "lcsc": "C191341",
+    "price": 3.4,
+    "stock": 8000,
+    "lib": "Extended"
+   },
+   {
+    "name": "TPS63020DSJR",
+    "role": "3.3 V buck-boost",
+    "lcsc": "C15483",
+    "price": 1.3,
+    "stock": 15000,
+    "lib": "Extended"
+   }
+  ]
+ },
+ "plan": {
+  "summary": "A 60 x 40 mm solar LoRa weather node on 4 layers.",
+  "steps": [
+   "Schematic: 5 sheets",
+   "Board setup and placement",
+   "Routing, antenna feed first",
+   "Checks, then the fab files"
+  ]
+ }
+}

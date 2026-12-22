@@ -3,8 +3,9 @@
     python3 tests/docs_shots.py [docs/images]
 
 overview, board (with its routing plan), simulate (the board's heat), signal (a net's edge), make (getting it built),
-schematic (a design note open), 3d, checks, then space (where tracks fit, on the copy with its copper cleared).
-Only the demo board: no one's own designs."""
+bringup (the first power-on, a step that failed), schematic (a design note open), 3d, checks, space (where tracks fit, on
+the copy with its copper cleared), then plan (the floorplan of a new board being planned, tests/docs_plan.json).
+Only the demo board and that made-up plan: no one's own designs."""
 import asyncio, glob, os, sys, json
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -86,12 +87,34 @@ async def shoot(out):
             await page.wait("document.querySelector('.sm-svg svg')", 60)
             await snap("signal")
 
-            await t.place("parts", "make")
+            await t.place("bench", "make")
             await page.wait("document.querySelector('.mk-score b') && document.querySelector('[data-sec=tp] table')", 60)
             await page.js("[...document.querySelectorAll('[data-sec=panel] button')].find((b) => b.textContent.includes('Make the panel')).click(); 1")
             await page.wait("document.querySelector('.mk-panel') && document.querySelector('.mk-panel').naturalWidth > 0", 90)
             await page.js("document.querySelector('[data-sec=tp]').scrollIntoView(); 1")
             await snap("make")
+
+            sys.path.insert(0, ROOT)
+            from tracewright import bringup
+            root = s.demo["root"]
+            bringup.write(root, [
+                {"section": "Before power", "do": "Check the polarity marks and look for solder bridges, J1 and U2 first."},
+                {"section": "Before power", "do": "Measure each supply to ground.", "readings": [
+                    {"what": "+5V to GND", "at": "C1.1", "min": 1, "unit": "kΩ"}, {"what": "+3V3 to GND", "at": "C2.1", "min": 1, "unit": "kΩ"}]},
+                {"section": "First power", "do": "Apply 5 V at J1 from a bench supply.", "caution": "Set the limit to 100 mA.", "readings": [
+                    {"what": "Current", "at": "J1", "max": 25, "unit": "mA"}, {"what": "+3V3", "net": "+3V3", "at": "C2.1", "min": 3.23, "max": 3.37, "unit": "V"}]},
+                {"section": "First power", "do": "Check that the power LED is lit and U1 stays cool."},
+                {"section": "Interfaces", "do": "Plug a Qwiic sensor into J2 and read its address."},
+                {"section": "Interfaces", "do": "Plug J1 into a computer and see that the device shows up."}])
+            steps = [i for sec in bringup.plan(root) for i in sec["items"]]
+            bringup.record(root, "1", steps[0]["key"], done=True, ok=True)
+            bringup.record(root, "1", steps[1]["key"], done=True, values_=["18", "6.2"])
+            bringup.record(root, "1", steps[2]["key"], done=True, values_=["11", "2.41"])
+            await t.place("bench", "bringup")
+            await page.wait("document.querySelectorAll('.bb-it').length > 5", 30)
+            await page.js("document.querySelectorAll('.bb-it')[2].click(); 1")
+            await asyncio.sleep(1.5)
+            await snap("bringup")
 
             await t.place("design", "schematic")
             sv = f"{BV}.ws.views.schematic"
@@ -139,6 +162,23 @@ async def shoot(out):
             await asyncio.sleep(0.5)
             await page.shot(os.path.join(out, "space.png"))
             print("  space")
+
+            # a board being planned: the floorplan step of the guided start
+            p = s.post("api/projects", {"name": "Weather node", "brief": ""})
+            os.makedirs(os.path.join(p["root"], ".tracewright"), exist_ok=True)
+            with open(os.path.join(p["root"], ".tracewright", "canvas.json"), "w") as f, open(os.path.join(ROOT, "tests", "docs_plan.json")) as g:
+                f.write(g.read())
+            cfgp = os.path.join(p["root"], "tracewright.json")
+            cfg = json.load(open(cfgp))
+            cfg["start"] = {"mode": "guided", "phase": "ready"}
+            with open(cfgp, "w") as f:
+                json.dump(cfg, f, indent=1)
+            await page.goto("about:blank")
+            await page.goto(s.url + f"#/p/{p['id']}")
+            await page.wait("document.querySelector('.gd-step[data-step=floorplan]')", 30)
+            await page.js("document.querySelector('.gd-step[data-step=floorplan]').click(); 1")
+            await asyncio.sleep(1.5)
+            await snap("plan")
     finally:
         s.stop()
 

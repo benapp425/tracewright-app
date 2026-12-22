@@ -78,6 +78,10 @@ live in KiCad, then sends it to the fab.</p>
   <img src="docs/images/checks.png" width="440" alt="Design checks">
   <img src="docs/images/3d.png" width="440" alt="The 3D view">
 </p>
+<p align="center">
+  <img src="docs/images/plan.png" width="440" alt="Planning a new board's floorplan before the design starts">
+  <img src="docs/images/bringup.png" width="440" alt="Bringing up the first board, step by step">
+</p>
 
 ## Download
 
