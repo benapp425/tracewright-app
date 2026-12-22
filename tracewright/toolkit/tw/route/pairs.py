@@ -217,7 +217,7 @@ def _slide(pts, s, line, t0, t1, clear, step):
     mid = tidy([_at(pts, s, k0)] + way0 + _part(line, q, u0, u1) + way1 + [_at(pts, s, k1)])
     new = tidy(_part(pts, s, 0.0, k0) + mid + _part(pts, s, k1, L))
     more = turning(new) - turning(pts)
-    if u1 - u0 < max(LEAST, PER_TURN * more) or not _sound(new) or not all(clear(a, b) for a, b in zip(mid, mid[1:])):
+    if u1 - u0 < max(LEAST, PER_TURN * more) or _sharp(new) > _sharp(pts) or not all(clear(a, b) for a, b in zip(mid, mid[1:])):
         return None
     return new, k0 + sum(geom.dist(a, b) for a, b in zip(mid, mid[1:])), u1 - u0
 
@@ -261,7 +261,7 @@ def _join(pts, s, line, q, u0, u1, clear):
     for t, way, u in cands:
         new = tidy(_part(pts, s, start, t) + way + _part(line, q, u, u1)) if t > start else tidy([_at(pts, s, t)] + way + _part(line, q, u, u1))
         cost = turning(new) + 0.5 * (u - u0)
-        if (best is None or cost < best[0] - 1e-9) and _sound(new):
+        if (best is None or cost < best[0] - 1e-9) and not _sharp(new):
             leg = tidy([_at(pts, s, t)] + way + [_at(line, q, u)])
             if all(clear(a, b) for a, b in zip(leg, leg[1:])):
                 best = (cost, t, way, u)
@@ -277,12 +277,9 @@ def turning(pts):
     return out / (math.pi / 4)
 
 
-def _sound(pts):
-    """No corner sharper than a right angle."""
-    for a, b, c in zip(pts, pts[1:], pts[2:]):
-        if (b[0] - a[0]) * (c[0] - b[0]) + (b[1] - a[1]) * (c[1] - b[1]) < -1e-6:
-            return False
-    return True
+def _sharp(pts):
+    """How many of its corners are sharper than a right angle."""
+    return sum((b[0] - a[0]) * (c[0] - b[0]) + (b[1] - a[1]) * (c[1] - b[1]) < -1e-6 for a, b, c in zip(pts, pts[1:], pts[2:]))
 
 
 # ---------------------------------------------------------------- a route's copper
@@ -327,7 +324,9 @@ def _held(layer, pts, w, segments, points):
             if not reach and any(geom.dist(q, c) < 1e-3 for c in corners) and \
                     sum(1 for l2, a, b, _ in segments if l2 == layer and (geom.dist(a, q) < 1e-3 or geom.dist(b, q) < 1e-3)) <= 2:
                 continue                                      # one of its own corners
-            cuts.add(round(t, 4))
+            t = min(s, key=lambda u: abs(u - t)) if min(abs(u - t) for u in s) < 0.06 else t      # at the corner beside it
+            if 1e-3 < t < s[-1] - 1e-3:
+                cuts.add(round(t, 4))
     marks = [0.0] + sorted(cuts) + [s[-1]]
     return [_part(pts, s, a, b) for a, b in zip(marks, marks[1:]) if b - a > 1e-6]
 

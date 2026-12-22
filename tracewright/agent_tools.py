@@ -564,8 +564,9 @@ def tool_list(rt, app):
 
     @reg("arrange", "The placement solver places the parts for you: the main chips where their connections pull them (inside "
          "their floorplan blocks), each decoupling capacitor, pull-up or series part at the chip pin it serves (the "
-         "placement plan's near constraints first), nothing overlapping, then the moves, quarter turns and swaps of like "
-         "parts that shorten the connections; support parts in a row are lined up. Locked parts, connectors, holes and the "
+         "placement plan's near constraints first), then every part moved, turned and swapped until the connections are "
+         "short, the rules kept and the channels between the chips open, nothing overlapping, small parts in rows. It takes "
+         "about ten seconds. Good for the small parts of a whole board at once, after you have placed the main ones. Locked parts, connectors, holes and the "
          "fixed stage stay where they are. Set the rules first (place with constraints: near, together, away, edge, side): "
          "the solver keeps them. refs: only these parts; keep: refs to leave as they are; propose: true draws the result as "
          "ghosts for the user to take (nothing moves); routable (default on boards of four or more layers): the result "
@@ -626,6 +627,7 @@ def tool_list(rt, app):
                      f"{r['parts']['fixed']} left as they were); placement score {before} -> {after}"
                      + (f"; the route plan finds {po:.0f} tracks more than the channels hold" if po else
                         "; the route plan fits every channel" if po == 0 else "")
+                     + (f". Rules it could not keep: {'; '.join(r['rules'][:12])}" if r.get("rules") else "; every rule kept")
                      + ". Look at the board and move what you would place otherwise (place); then route.")
 
     @reg("copper", "Board operations, in mm: ops, a list of {op: tracks, items: [{net, layer, a: [x, y], b: [x, y], w}]} | "

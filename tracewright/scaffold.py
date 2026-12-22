@@ -6,7 +6,7 @@ from tw import env as twenv, kicad, dfm, __version__ as TW_VERSION
 PKG = os.path.dirname(os.path.abspath(__file__))
 TOOLKIT_SRC = os.path.join(PKG, "toolkit", "tw")
 TPL = os.path.join(PKG, "templates", "project")
-IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc", "libastar.so", ".DS_Store", "fixtures_out")
+IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc", "lib*.so", ".DS_Store", "fixtures_out")
 
 GITIGNORE = """# Tracewright
 build/

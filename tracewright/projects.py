@@ -27,7 +27,7 @@ RUN_MODES = ("autonomous", "check_in")
 PKG = os.path.dirname(os.path.abspath(__file__))
 TOOLKIT_SRC = os.path.join(PKG, "toolkit", "tw")
 TEMPLATES = os.path.join(PKG, "templates", "project")
-IGNORE_COPY = shutil.ignore_patterns("__pycache__", "*.pyc", "libastar.so", ".DS_Store")
+IGNORE_COPY = shutil.ignore_patterns("__pycache__", "*.pyc", "lib*.so", ".DS_Store")
 
 
 SF_DATALESS = 0x40000000          # macOS: the file's contents are in iCloud (or another file provider) only

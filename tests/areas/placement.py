@@ -600,3 +600,82 @@ def placement_solver_keeps_rules_and_supports_at_pins():
                 raise AssertionError(f"{f.ref} overlaps {g_.ref}")
     assert all(b.on_board(f) for f in b.fp_list if f.ref in {m["ref"] for m in r["moves"]})
     assert sc() >= before - 2, (before, sc())
+
+
+@test()
+def the_boards_edge_is_kept_on_a_rounded_outline():
+    """The solver's ground: a box is on the board when it is clear of the outline (rounded corners too), of a hole and of a
+    keep-out, to a tenth of a millimetre of the exact distance."""
+    import math, random
+    from tw import geom, place
+    arc = lambda cx, cy, a0: [(cx + 4 * math.cos(math.radians(a0 + k * 6)), cy + 4 * math.sin(math.radians(a0 + k * 6))) for k in range(16)]
+    ol = arc(104, 104, 180) + arc(156, 104, 270) + arc(156, 136, 0) + arc(104, 136, 90)
+    hole = [(130 + 3 * math.cos(math.radians(k * 15)), 120 + 3 * math.sin(math.radians(k * 15))) for k in range(24)]
+    G = place.Ground(ol, [hole], [(140, 100, 150, 110)])
+    edges = [(ol[i], ol[(i + 1) % len(ol)]) for i in range(len(ol))] + [(hole[i], hole[(i + 1) % len(hole)]) for i in range(len(hole))]
+    rnd = random.Random(3)
+    wrong = 0
+    for _ in range(1200):
+        x, y, w, h = rnd.uniform(98, 162), rnd.uniform(98, 142), rnd.uniform(0.5, 4), rnd.uniform(0.5, 4)
+        b = (x - w / 2, y - h / 2, x + w / 2, y + h / 2)
+        pts = [(b[0] + w * i / 12, b[1] + h * j / 12) for i in range(13) for j in range(13)]
+        inside = all(geom.inside(q, ol) and not geom.inside(q, hole) for q in pts)
+        d = min(geom.seg_point_dist(q, *e) for q in pts[:13] + pts[-13:] + pts[::13] + pts[12::13] for e in edges)
+        inkeep = b[0] < 150 and 140 < b[2] and b[1] < 110 and 100 < b[3]
+        if abs(d - place.EDGE) < 0.12 or (inkeep and min(150 - b[0], b[2] - 140, 110 - b[1], b[3] - 100) < 0.12):
+            continue                                     # too near the line to call
+        wrong += G.any(b) != (not inside or d < place.EDGE or inkeep)
+    assert wrong == 0, wrong
+
+
+@test(needs=("kicad", "kpy"))
+def the_solver_places_a_board_from_a_heap():
+    """Every part that may move starts in a heap beside the demo's board, as a sync leaves them: the solver puts each on the
+    board, nothing overlapping, a capacitor at the supply pins, the plan's rules kept and named when they are not; the same
+    seed gives the same board; without the compiled core the plain Python still ends with a legal placement."""
+    from tw import place, placeplan, native
+    from tw.board import Board
+    from tw.pcb import client
+    from tw.checks.placement import _polys_overlap
+    p = fixture_copy("heap")
+    b0 = Board.load(p.pcb)
+    x1 = max(q[0] for q in b0.outline[0])
+    small = [f for f in b0.fp_list if not f.locked and not place.CONN.match(f.ref)]
+    where = {f.ref: (f.x, f.y) for f in small}
+    assert client.apply(p, [{"op": "move", "ref": f.ref, "x": x1 + 10 + 5 * (i % 8), "y": 100 + 6 * (i // 8), "rot": 0}
+                            for i, f in enumerate(small)], live=False).get("ok")
+    placeplan.add_constraint(p, {"kind": "near", "ref": "C3", "to": "U2", "max_mm": 4, "why": "test"}, "user")
+    placeplan.add_constraint(p, {"kind": "near", "ref": "C4", "to": "H1" if "H1" in b0.footprints else "U2", "max_mm": 0.01, "why": "cannot be"}, "user")
+
+    def legal(moves, n=[0]):
+        n[0] += 1
+        q = fixture_copy(f"heap{n[0]}")
+        shutil.copy(p.pcb, q.pcb)
+        assert client.apply(q, [{k: v for k, v in m.items() if k != "why"} for m in moves], live=False).get("ok")
+        b = Board.load(q.pcb)
+        moved = {m["ref"] for m in moves}
+        off = [f.ref for f in b.fp_list if f.ref in moved and not b.on_board(f)]
+        cys = [(f, l) for f in b.fp_list for l in f.courtyard()]
+        over = [(f.ref, g.ref) for i, (f, l) in enumerate(cys) for g, m in cys[i + 1:] if g is not f and g.side == f.side
+                and (f.ref in moved or g.ref in moved) and _polys_overlap(l, m)]
+        assert not off and not over, (off, over)
+        return b
+    t = time.time()
+    r = place.arrange(p)
+    took = time.time() - t
+    assert {m["ref"] for m in r["moves"]} == set(where), set(where) ^ {m["ref"] for m in r["moves"]}
+    b = legal(r["moves"])
+    if native.load("place.c") is not None:
+        assert took < 60, took
+        assert r["fresh"] == len(where) and r["figures"]["clash"] < 0.5, r["figures"]
+        assert r["moves"] == place.arrange(p)["moves"], "the same seed, another placement"
+    c3 = next(e for e in placeplan.evaluate(b, placeplan.load(p)) if e["constraint"]["ref"] == "C3")
+    assert c3["ok"], c3
+    assert any(x.startswith("C4 within") for x in r["rules"]), r["rules"]
+    sc = {x["id"]: x["score"] for x in placeplan.score(b, None, placeplan.load(p))["parts"]}
+    assert sc["length"] >= 60, sc
+    core, place._lib = place._lib, lambda: None
+    try:
+        legal(place.arrange(p, iters=4000)["moves"])
+    finally:
+        place._lib = core

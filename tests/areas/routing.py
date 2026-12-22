@@ -1026,7 +1026,7 @@ def a_pair_is_drawn_at_its_own_gap():
     assert mm > 40 and min(x for x, _ in g) > 0.1495 and sum(L for x, L in g if x < 0.152) > 0.93 * sum(L for _, L in g), (mm, new)
     ends = [q for _, a, b, _ in new for q in (a, b)]
     assert (0.0, 0.7) in ends and (29.3, 25.0) in ends                       # it starts and ends where it did
-    assert all(P._sound([a, b, d]) for (_, a, b, _), (_, c, d, _) in zip(new, new[1:]) if geom.dist(b, c) < 1e-6)
+    assert not any(P._sharp([a, b, d]) for (_, a, b, _), (_, c, d, _) in zip(new, new[1:]) if geom.dist(b, c) < 1e-6)
     # a via of another net in the strip: that stretch stays out, nothing comes nearer to it than its clearance
     copper.add("F.Cu", "dot", (10.0, 1.4), 0.3, "GND", 0.2)
     copper.add("F.Cu", "dot", (24.0, 5.2), 0.02, "X", 0.2)

@@ -1,8 +1,9 @@
 # Python
 __pycache__/
 *.py[cod]
-# the router's C core, compiled on each machine at first use
+# the toolkit's C cores, compiled on each machine at first use
 libastar*.so
+libplace*.so
 *.egg-info/
 /.venv/
 /venv/

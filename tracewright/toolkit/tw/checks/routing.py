@@ -20,6 +20,15 @@ def route_style(ctx):
     b = ctx.board
     out = []
     ends = _ends([t for t in b.tracks if not t.mid])
+    pads = collections.defaultdict(list)
+    for fp in b.fp_list:
+        for pd in fp.pads:
+            if pd.net:
+                pads[pd.net].append(pd)
+
+    def in_pad(net, layer, p):                           # two tracks leaving a pad: its copper covers the corner
+        return any((layer in pd.layers or "*.Cu" in pd.layers) and abs(pd.x - p[0]) < 5 and abs(pd.y - p[1]) < 5
+                   and any(geom.inside(p, pl) for pl in (pd.polys or [pd.poly])) for pd in pads.get(net, ()))
     for (net, layer, x, y), ts in ends.items():
         if len(ts) != 2:
             continue
@@ -28,7 +37,7 @@ def route_style(ctx):
         a = t1.b if geom.dist(t1.a, p) < 1e-3 else t1.a
         c = t2.b if geom.dist(t2.a, p) < 1e-3 else t2.a
         ang = geom.angle_between(a, p, c)
-        if ang < 85.0 and geom.dist(a, p) > 0.05 and geom.dist(c, p) > 0.05:
+        if ang < 85.0 and geom.dist(a, p) > 0.05 and geom.dist(c, p) > 0.05 and not in_pad(net, layer, p):
             out.append(Finding("route.style", "warning", f"acute {ang:.0f} degree corner on {net or 'no net'} ({layer})",
                                {"net": net, "layer": layer, "x": x, "y": y}, key=f"route:acute:{net}:{layer}:{x}:{y}"))
     tiny = [t for t in b.tracks if not t.mid and geom.dist(t.a, t.b) < 0.005]

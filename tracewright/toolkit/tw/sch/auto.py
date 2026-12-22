@@ -1435,7 +1435,10 @@ class Group:
 
     def _keep_near(self, inst, pins, refs, max_mm, caps=None):
         """The layout keeps parts drawn aside at their pin (a placement constraint, rewritten each run). Under a BGA the
-        small capacitors (2.2 uF and less) go on the bottom, beside their ball's via: there is no room on top."""
+        small capacitors (2.2 uF and less) go on the bottom, beside their ball's via: there is no room on top. Beside
+        another small part (a thermistor's filter, a divider's capacitor) the sheet's neighbours need not be the board's."""
+        if re.match(r"^(R|RT|TH|RV|C|L|FB|F|D|LED)\d", inst.ref):
+            return
         bga = _is_bga(inst)
         bottom = bga and _project_limit("assembly_sides") != "top only"
         for i, r in enumerate(refs):

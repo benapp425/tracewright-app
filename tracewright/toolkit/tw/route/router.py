@@ -36,46 +36,12 @@ DIRS = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)]   
 _LIB = None
 
 
-def _build(src, so):
-    """Compile astar.c to `so` for this machine (on a Mac, for the CPU this Python runs as, Rosetta included)."""
-    import subprocess, shutil, platform, sys
-    cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
-    if not cc:
-        return
-    os.makedirs(os.path.dirname(so), exist_ok=True)
-    arch = ["-arch", platform.machine()] if sys.platform == "darwin" else []
-    try:
-        tmp = f"{so}.{os.getpid()}.tmp"           # built aside, then swapped in: a route running on the old copy keeps it
-        subprocess.run([cc, "-O3", "-shared", "-fPIC", *arch, "-o", tmp, src], check=False, capture_output=True, timeout=120)
-        if os.path.exists(tmp):
-            os.replace(tmp, so)
-    except (OSError, subprocess.SubprocessError):
-        pass
-
-
-def _load(so):
-    try:
-        return ctypes.CDLL(so) if os.path.exists(so) else None
-    except OSError:          # built for another machine (another system or CPU)
-        return None
-
-
 def _lib():
     """The C search core (astar.c), compiled on first use (None if it cannot be built or loaded: pure Python)."""
     global _LIB
     if _LIB is None:
-        import platform, sys
-        here = os.path.dirname(os.path.abspath(__file__))
-        src = os.path.join(here, "astar.c")
-        cache = os.path.join(os.path.expanduser("~"), ".cache", "tracewright")
-        L = None
-        for so in (os.path.join(here, "libastar.so") if os.access(here, os.W_OK) else os.path.join(cache, "libastar.so"),
-                   os.path.join(cache, f"libastar-{sys.platform}-{platform.machine()}.so")):
-            if not os.path.exists(so) or os.path.getmtime(so) < os.path.getmtime(src):
-                _build(src, so)
-            L = _load(so)
-            if L is not None:
-                break
+        from .. import native
+        L = native.load("route/astar.c")
         if L is None:
             _LIB = False
             return None
