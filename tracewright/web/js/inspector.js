@@ -59,8 +59,9 @@ export class Inspector {
         h("button.tbtn", { "data-tip": "Close", onclick: () => this.hide() }, icon("x", 13))),
       h("div.in-chips", chips(info, src)),
       info.description && info.description !== sub ? h("div.in-desc", info.description) : null,
-      params(info, 4),
+      info.card ? null : params(info, 4),
       pinsTable(info, 8, (p) => this.goNet(p)),
+      info.card ? h("div.in-card", dataCard(this.ws, info, true)) : null,
       findingsLine(info),
       info.placed_why ? h("div.in-why", icon("move", 12), h("span", h("b", "Placed here: "), info.placed_why)) : null,
       this.notesBox(info.ref),
@@ -129,6 +130,7 @@ export class Inspector {
         h("div.inx-right",
           h("div.in-chips", chips(info, src)),
           info.description ? h("p.inx-desc", info.description) : null,
+          dataCard(this.ws, info) ? h("div.inx-sec", "Data sheet card") : null, dataCard(this.ws, info),
           h("div.inx-sec", "Details"),
           h("div.inx-kv", facts.filter(([, v]) => v).map(([k, v]) => h("div.kv", h("span", k), h("b", String(v))))),
           info.lcsc_detail && Object.keys(info.lcsc_detail.params || {}).length ? h("div.inx-sec", "Parameters (LCSC)") : null,
@@ -149,6 +151,42 @@ export class Inspector {
         info.board ? h("button.btn", { onclick: () => { m.close(); if (this.ws.show) this.ws.show("board"); this.ws.select([{ ref: info.ref }], "inspector"); } }, "Show on the board") : null,
         h("button.btn.primary", { onclick: () => m.close() }, "Done")].filter(Boolean) });
   }
+}
+
+// ------------------------------------------------------------------ the data sheet card (datacard.py)
+const num = (v) => v === null || v === undefined ? "" : String(v);
+function pageLink(ws, c, page, text) {
+  if (!page) return null;
+  if (!c.pdf) return h("span.dc-p", `p. ${page}`);
+  return h("button.dc-p", { "data-tip": `Page ${page} of the data sheet`, onclick: () => {
+    const url = `/api/projects/${encodeURIComponent(ws.pid)}/datasheets/page?path=${encodeURIComponent(c.pdf)}&page=${page}`;
+    const m = modal({ title: `${c.mpn || c.lcsc || "Data sheet"}, page ${page}`, cls: "wide dc-page", body: [h("iframe", { src: url, title: `Page ${page}` })],
+      actions: [h("button.btn", { onclick: () => { m.close(); ws.showFile && ws.showFile(c.pdf); } }, "Whole data sheet"), h("button.btn.primary", { onclick: () => m.close() }, "Done")] });
+  } }, text || `p. ${page}`);
+}
+
+function dataCard(ws, info, short) {
+  const c = info.card, box = h("div.dc");
+  if (!c) {
+    if (short || !(info.datasheet_saved || /^https?:/.test(info.datasheet || "")) || !/^(U|IC|Q|MOD|J|K|T|D|X|Y|L)\d/.test(info.ref)) return null;
+    const b = h("button.btn.sm", { onclick: async () => {
+      b.disabled = true; clear(b).append(h("span.spinner"), "Reading the data sheet");
+      try { const r = await api(`/api/projects/${encodeURIComponent(ws.pid)}/datasheets/card`, { body: { ref: info.ref } }); info.card = r.card; box.replaceWith(dataCard(ws, info)); }
+      catch (e) { toast(e.message, "error"); b.disabled = false; clear(b).append(icon("sparkles", 13), "Make its card"); }
+    } }, icon("sparkles", 13), "Make its card");
+    box.append(h("div.dc-none", h("span", "Its limits, what it needs round it and what catches people out, read from the data sheet with page numbers."), b));
+    return box;
+  }
+  const rows = short ? c.limits.filter((r) => r.kind !== "absolute").slice(0, 4) : c.limits;
+  const line = (r) => h("li", r.text, pageLink(ws, c, r.page));
+  box.append(h("p.dc-what", c.what),
+    rows.length ? h("table.dc-t", short ? null : h("thead", h("tr", ["", "Min", "Typ", "Max", "", ""].map((t) => h("th", t)))), h("tbody", rows.map((r) => h("tr" + (r.kind === "absolute" ? ".abs" : ""),
+      h("td", r.name, !short && r.kind === "absolute" ? h("em", "absolute") : null), h("td.n", num(r.min)), h("td.n", num(r.typ)), h("td.n", num(r.max)), h("td.u", r.unit),
+      h("td.p", r.seen === false ? h("span.dc-odd", { "data-tip": "This number is not in the text of that page: look before you trust it" }, icon("triangle-alert", 12)) : null, pageLink(ws, c, r.page)))))) : null,
+    c.needs.length && !short ? h("div", h("h4", "Needs"), h("ul", c.needs.map(line))) : null,
+    c.traps.length ? h("div.dc-traps", h("h4", "Watch for"), h("ul", c.traps.slice(0, short ? 2 : 9).map(line))) : null,
+    !short && (c.circuit_page || c.layout_page) ? h("div.dc-links", pageLink(ws, c, c.circuit_page, `Typical circuit, p. ${c.circuit_page}`), pageLink(ws, c, c.layout_page, `Layout, p. ${c.layout_page}`)) : null);
+  return box;
 }
 
 // the data sheet: the project's copy when there is one (it opens in Files), else the maker's link with Save

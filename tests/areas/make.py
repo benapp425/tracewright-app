@@ -692,6 +692,132 @@ def bring_up_checklist_reads_the_plan_and_judges_readings():
 
 
 @test()
+def bring_up_plan_finds_the_fault_and_feeds_the_next_revision():
+    """Claude's plan (steps with readings, limits and where to put the probe) reads back as written until the .md is edited;
+    a reading out of range fails its step; the measurements added to find the fault show after it on that board only; and
+    what failed is offered for the next revision, whose list closes with causes and changes and is written out."""
+    from tracewright import bringup, respin, history
+    p = fixture_copy("bench")
+    p.tw = p                                                                       # (the app's project holds the toolkit's)
+    history.init(p.root)
+    history.snapshot(p.root, "start")
+    steps = [{"section": "Before power", "do": "Look the board over."},
+             {"section": "First power", "do": "Apply 5 V.", "caution": "100 mA limit.",
+              "readings": [{"what": "Current", "at": "C1.1", "max": 25, "unit": "mA"}, {"what": "+3V3", "net": "+3V3", "at": "C3.1", "min": 3.23, "max": 3.37, "unit": "V"}]}]
+    assert bringup.write(p.root, steps) == 2
+    secs = bringup.plan(p.root)
+    look, power = [i for s in secs for i in s["items"]]
+    assert [s["title"] for s in secs] == ["Before power", "First power"] and power["caution"] and power["expects"][0]["label"] == "under 25 mA", secs
+    assert abs(power["expects"][0]["hi"] - 0.025) < 1e-12 and power["expects"][1]["at"] == "C3.1", power
+    for bad in ([], [{"do": ""}], [{"do": "x", "readings": [{"unit": "V"}]}], [{"do": "x", "readings": [{"unit": "bananas", "min": 1}]}]):
+        try:
+            bringup.write(p.root, bad)
+            raise AssertionError(f"accepted {bad}")
+        except ValueError:
+            pass
+    bringup.record(p.root, "1", look["key"], done=True, ok=True)
+    bringup.record(p.root, "1", power["key"], done=True, values_=["9", "2.41"])
+    st = bringup.state(p.root)
+    assert (st["done"], st["fails"], st["total"]) == (2, 1, 2), st
+    bringup.diagnose(p.root, "1", power["key"], [{"do": "Measure U1's input.", "readings": [{"what": "VIN", "min": 4.7, "unit": "V"}]}])
+    order = [i.get("for_") for s in bringup.state(p.root)["sections"] for i in s["items"]]
+    assert order == [None, None, power["key"]], order
+    bringup.add_board(p.root, "2")
+    assert bringup.state(p.root)["total"] == 2                                     # the other board has no fault to find
+    txt = bringup.as_text(p.root, "1")
+    assert "FAIL" in txt and "expected 3.23 to 3.37 V, measured 2.41 (fail)" in txt and "(fault finding)" in txt, txt
+    # the next revision
+    st = respin.state(p)
+    assert st["current"] == "A" and st["next"] == "B" and len(st["suggest"]) == 1 and "+3V3 2.41, expected 3.23 to 3.37 V" in st["suggest"][0]["text"], st
+    r = respin.start(p, "B", [st["suggest"][0], "Add a test point on SDA"])
+    assert r["base"] and respin.rev_of(p) == "B" and '(rev "B")' in open(p.pcb, encoding="utf-8").read(), r
+    st = respin.state(p)
+    assert st["current"] == "B" and [i["id"] for i in st["open"]["items"]] == ["c1", "c2"] and not st["suggest"], st
+    for bad in (lambda: respin.start(p, "C", []), lambda: respin.finish(p), lambda: respin.update(p, "c1", status="done"),
+                lambda: respin.update(p, "c2", status="not_needed"), lambda: respin.update(p, "c9", text="x"), lambda: respin.add(p, [" "])):
+        try:
+            bad()
+            raise AssertionError("accepted something it should not")
+        except ValueError:
+            pass
+    respin.update(p, "c1", status="done", cause="The divider is wrong.", change="U1 fixed at 3.3 V.", refs=["U1", "R1"])
+    respin.update(p, "c2", status="not_needed", cause="J2 brings SDA out already.")
+    out = respin.finish(p)
+    md = open(os.path.join(p.root, out["path"]), encoding="utf-8").read()
+    assert "Cause: The divider is wrong." in md and "No change: J2 brings SDA out already." in md and "Found by: Bench" in md, md
+    assert respin.state(p)["open"] is None and [respin.next_rev(x) for x in ("A", "Z", "1", "1.9", "v2", "")] == ["B", "AA", "2", "1.10", "v3", "B"]
+    # a plan edited by hand since is read from the .md
+    with open(os.path.join(p.root, "docs", "bring-up.md"), "a", encoding="utf-8") as f:
+        f.write("- [ ] VOUT = 3.3 V +/- 2 %\n")
+    last = bringup.plan(p.root)[-1]["items"][-1]
+    assert last["expects"][0]["kind"] == "range" and abs(last["expects"][0]["lo"] - 3.234) < 1e-9, last
+
+
+def _small_pdf(path, pages):
+    """A PDF of text pages (each a list of lines), written by hand: no PDF writer is needed to test a reader."""
+    objs, kids = [], []
+    font = 3
+    objs += [None, None, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    for lines in pages:
+        body = b"BT /F1 11 Tf 14 TL 60 740 Td " + b" ".join(b"(" + l.encode("latin-1").replace(b"(", b"[").replace(b")", b"]") + b") Tj T*" for l in lines) + b" ET"
+        objs.append(b"<< /Length %d >>\nstream\n%s\nendstream" % (len(body), body))
+        objs.append(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents %d 0 R /Resources << /Font << /F1 %d 0 R >> >> >>" % (len(objs), font))
+        kids.append(len(objs))
+    objs[0] = b"<< /Type /Catalog /Pages 2 0 R >>"
+    objs[1] = b"<< /Type /Pages /Count %d /Kids [%s] >>" % (len(kids), b" ".join(b"%d 0 R" % k for k in kids))
+    out, at = b"%PDF-1.4\n", []
+    for i, o in enumerate(objs):
+        at.append(len(out))
+        out += b"%d 0 obj\n%s\nendobj\n" % (i + 1, o)
+    x = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1) + b"".join(b"%010d 00000 n \n" % a for a in at)
+    out += b"trailer << /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, x)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(out)
+
+
+@test()
+def data_sheet_card_numbers_are_looked_for_on_their_page():
+    """A card's figures are searched for on the page each cites: one that is not there is marked and named, a card whose
+    figures all check out serves other projects too, and a page opens as a PDF of its own."""
+    import io
+    from pypdf import PdfReader
+    from tracewright import datacard
+    p = fixture_copy("cards")
+    p.tw = p
+    filler = ["This page describes the regulator in the usual words, long enough to be read as text and not as a picture."] * 4
+    _small_pdf(os.path.join(p.root, "docs", "datasheets", "TLV75533.pdf"),
+               [["TLV755 500 mA low-dropout regulator"] + filler, ["Input voltage 1.45 to 5.5 V", "Output current 500 mA", "Quiescent current 25 uA"] + filler,
+                ["Typical application: COUT 1.0 uF or more, X5R"] + filler])
+    card = {"what": "500 mA LDO, 3.3 V", "limits": [
+        {"name": "Input voltage", "min": 1.45, "max": 5.5, "unit": "V", "page": 2}, {"name": "Output current", "max": "500", "unit": "mA", "page": 2},
+        {"name": "Quiescent current", "typ": 35, "unit": "uA", "page": 2}, {"name": "Nothing", "unit": "V", "page": 2}],
+        "needs": [{"text": "1 uF X5R at the output", "page": 3}], "traps": [], "circuit_page": 3, "layout_page": 9}
+    c, odd = datacard.save(p, card, "TLV75533", "C2861882")
+    assert len(c["limits"]) == 3 and [r["seen"] for r in c["limits"]] == [True, True, False], c["limits"]
+    assert odd == ["Quiescent current: 35 uA is not in the text of page 2"] and c["layout_page"] is None and c["circuit_page"] == 3, (odd, c)
+    other = fixture_copy("cards-other")
+    other.tw = other
+    assert datacard.find(other, "TLV75533") is None                              # a doubtful card stays where it is
+    card["limits"][2]["typ"] = 25
+    c, odd = datacard.save(p, card, "TLV75533", "C2861882")
+    got = datacard.find(other, "TLV75533")
+    assert not odd and got and got["from"] == "another project" and got["pdf"] is None, (odd, got)
+    assert datacard.find(p, "", "c2861882") is None and datacard.find(p, "TLV75533")["pdf"].endswith("TLV75533.pdf")
+    txt = datacard.as_text(c)
+    assert "Input voltage [operating]: min 1.45, max 5.5 V (p. 2)" in txt and "Typical circuit: page 3" in txt, txt
+    one = datacard.one_page(os.path.join(p.root, c["pdf"]), 2)
+    assert len(PdfReader(io.BytesIO(one)).pages) == 1 and "5.5 V" in PdfReader(io.BytesIO(one)).pages[0].extract_text()
+    for bad in ({}, {"what": "x"}, {"what": "", "needs": [{"text": "y"}]}):
+        try:
+            datacard.save(p, bad, "TLV75533")
+            raise AssertionError(f"accepted {bad}")
+        except ValueError:
+            pass
+
+
+@test()
 def savings_finds_only_exact_basic_equivalents():
     """An Extended 0402 10k gets the Basic 10k; a 50 V capacitor never gets a 25 V one; C0G stays C0G."""
     from tracewright import savings, bom as bomlib

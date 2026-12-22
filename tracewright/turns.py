@@ -92,13 +92,19 @@ def _schematic_diff(root, rev_a, rev_b, files):
     sheets = [p for s, p in files if p.endswith(".kicad_sch")]
     if not sheets:
         return None
-    before, after = {}, {}
+    before, after, drawn = {}, {}, False
+    bare = lambda t: re.sub(r'\(rev\s+"[^"]*"\)|\(date\s+"[^"]*"\)|\s+', "", t or "")          # the title block's letter and date aside
     for p in sheets:
         a, b = _show(root, rev_a, p), _show(root, rev_b, p)
+        if bare(a) == bare(b):
+            continue
+        drawn = True
         if a:
             before.update(_symbols(a))
         if b:
             after.update(_symbols(b))
+    if not drawn:
+        return None
     # a part that moved to another sheet in this turn is neither added nor removed
     return {"added": sorted(set(after) - set(before), key=_natural), "removed": sorted(set(before) - set(after), key=_natural),
             "values": [[r, before[r], after[r]] for r in sorted(set(before) & set(after), key=_natural) if before[r] != after[r]]}

@@ -9,19 +9,43 @@ const enc = encodeURIComponent;
 const GREEN = "rgba(67,194,131,.95)", RED = "rgba(240,101,96,.95)", BLUE = "rgba(99,164,248,.95)";
 
 export class Compare {
-  // from: a checkpoint {hash, message, date}; to: "now"
-  constructor(ws, from) { this.ws = ws; this.pid = ws.pid; this.from = from; this.mode = "changes"; }
+  // from: a checkpoint {hash, message, date}; opts.to: another one's hash, or the board as it is now
+  constructor(ws, from, opts = {}) { this.ws = ws; this.pid = ws.pid; this.from = from; this.to = opts.to || "now"; this.mode = "changes"; }
+
+  modes() {
+    return this.modeEl = h("div.seg.cmp-mode", [["before", "Before"], ["changes", "Changes"], ["after", this.to === "now" ? "Now" : "After"]].map(([v, l]) =>
+      h("button" + (v === this.mode ? ".on" : ""), { "data-mode": v, onclick: () => this.setMode(v) }, l)));
+  }
+
+  async load() {
+    const [a, b, board] = await Promise.all([api(`/api/projects/${enc(this.pid)}/board-at/${enc(this.from.hash)}`),
+      api(`/api/projects/${enc(this.pid)}/board-at/${enc(this.to)}`), api(`/api/projects/${enc(this.pid)}/board`)]);
+    this.before = a.picture; this.after = b.picture;
+    this.film.setShapes(partShapes(board));
+    this.diff = diff(this.before, this.after);
+    this.film.fit({ ...this.after, ol: this.after.ol.length ? this.after.ol : this.before.ol });
+  }
+
+  // the picture inside a page (History), instead of over it
+  inline() {
+    this.canvas = h("canvas.tl-canvas");
+    this.film = new Film(this.canvas, [10, 10, 10, 10]);
+    this.el = h("div.cmp-inline", h("div.cmp-stage", this.canvas), h("div.cmp-foot", this.modes(), h("div.grow"),
+      h("span.cmp-keys", key(GREEN, "added"), key(RED, "removed"), key(BLUE, "moved"))));
+    this.ro = new ResizeObserver(() => this.draw());
+    this.ro.observe(this.canvas);
+    this.load().then(() => this.draw()).catch(() => this.el.remove());
+    return this.el;
+  }
 
   async open() {
     this.canvas = h("canvas.tl-canvas");
     this.film = new Film(this.canvas, [14, 60, 14, 14]);
     this.statsEl = h("div.cmp-stats");
-    this.modeEl = h("div.seg.cmp-mode", [["before", "Before"], ["changes", "Changes"], ["after", "Now"]].map(([v, l]) =>
-      h("button" + (v === this.mode ? ".on" : ""), { onclick: (e) => { this.mode = v; for (const b of this.modeEl.children) b.classList.toggle("on", b === e.currentTarget); this.draw(); } }, l)));
     this.el = h("div.tl-overlay", { onclick: (e) => { if (e.target === this.el) this.close(); } },
       h("div.tl-win",
-        h("div.tl-head", h("div.tl-title", icon("history", 16), h("b", "Compare versions"),
-          h("span.muted.ellipsis", `${this.from.hash} · ${this.from.message}`)), h("div.grow"), this.modeEl,
+        h("div.tl-head", h("div.tl-title", icon("history", 16), h("b", this.to === "now" ? "Then and now" : "Before and after"),
+          this.to === "now" ? h("span.muted.ellipsis", this.from.message) : null), h("div.grow"), this.modes(),
           btn("x", null, { onclick: () => this.close(), "data-tip": "Close", "data-kbd": "esc" }, "sm ghost")),
         h("div.tl-stage", this.canvas, this.statsEl, h("div.cmp-legend", key(GREEN, "added"), key(RED, "removed"), key(BLUE, "moved")))));
     document.body.appendChild(this.el);
@@ -31,18 +55,14 @@ export class Compare {
     this.ro = new ResizeObserver(() => this.draw());
     this.ro.observe(this.canvas);
     try {
-      const [a, b, board] = await Promise.all([api(`/api/projects/${enc(this.pid)}/board-at/${enc(this.from.hash)}`),
-        api(`/api/projects/${enc(this.pid)}/board-at/now`), api(`/api/projects/${enc(this.pid)}/board`)]);
-      this.before = a.picture; this.after = b.picture;
-      this.film.setShapes(partShapes(board));
-      this.diff = diff(this.before, this.after);
-      this.film.fit({ ...this.after, ol: this.after.ol.length ? this.after.ol : this.before.ol });
+      await this.load();
+      if (!this.el) return;
       this.stats();
       this.draw();
     } catch (e) { toast(e.message, "error"); this.close(); }
   }
 
-  setMode(m) { this.mode = m; for (const b of this.modeEl.children) b.classList.toggle("on", b.textContent === { before: "Before", changes: "Changes", after: "Now" }[m]); this.draw(); }
+  setMode(m) { this.mode = m; for (const b of this.modeEl.children) b.classList.toggle("on", b.dataset.mode === m); this.draw(); }
 
   close() {
     if (!this.el) return;
@@ -80,7 +100,7 @@ export class Compare {
 
   stats() {
     const d = this.diff, a = this.before.stats || {}, b = this.after.stats || {};
-    const ch = (x, y, unit = "") => { const n = (y || 0) - (x || 0); return n ? `${n > 0 ? "+" : "−"}${Math.abs(n)}${unit} since then` : "unchanged"; };
+    const ch = (x, y, unit = "") => { const n = (y || 0) - (x || 0); return n ? `${n > 0 ? "+" : "−"}${Math.abs(n)}${unit}` : "unchanged"; };
     clear(this.statsEl).append(
       stat("Parts moved", String(d.moved.length), d.partsNew.length || d.partsGone.length ? `${d.partsNew.length} added, ${d.partsGone.length} removed` : "none added or removed"),
       stat("Tracks", String(b.tracks ?? 0), `+${d.tracksNew.length} / −${d.tracksGone.length} segments`),

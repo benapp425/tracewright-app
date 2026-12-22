@@ -165,7 +165,7 @@ async def new_project_offers_every_layer_count(t):
     new = "[...document.querySelectorAll('.page-head button')].find((b) => b.textContent.trim() === 'New project')"
     await t.page.wait(f"!!{new}", 30)
     await t.page.js(f"{new}.click(); 1")
-    got = await t.page.wait("(() => { const s = document.querySelector('.modal .opts .seg'); "
+    got = await t.page.wait("(() => { const s = document.querySelector('.modal .np-basics .seg'); "
                             "return s && [...s.querySelectorAll('button')].map((b) => b.textContent); })()", 10)
     check(got == [str(n) for n in stackup.COUNTS], f"layer choices {got}; the toolkit builds {list(stackup.COUNTS)}")
     await t.page.js("[...document.querySelectorAll('.modal button')].find((b) => b.textContent.trim() === 'Cancel').click(); 1")
@@ -214,11 +214,11 @@ async def home_says_when_projects_are_in_icloud_only(t):
 
 
 @test
-async def six_places_and_the_address_follows(t):
+async def seven_places_and_the_address_follows(t):
     await t.open_project()
     places = await t.page.js("[...document.querySelectorAll('.places .tab[data-place]')].map((e) => e.dataset.place)")
-    check(places == ["overview", "design", "parts", "checks", "simulate", "project"], f"places: {places}")
-    for place, views in (("design", ["board", "schematic", "3d"]), ("parts", ["bom", "outputs", "make"]),
+    check(places == ["overview", "design", "parts", "checks", "simulate", "bench", "project"], f"places: {places}")
+    for place, views in (("design", ["board", "schematic", "3d"]), ("parts", ["bom", "outputs"]), ("bench", ["make", "bringup", "revisions"]),
                          ("checks", ["checks", "signoff", "rules"]), ("project", ["docs", "files", "history"])):
         await t.place(place)
         sub = await t.page.js("[...document.querySelectorAll('.subnav button')].map((b) => b.dataset.view)")
@@ -234,7 +234,7 @@ async def six_places_and_the_address_follows(t):
 async def no_ask_claude_buttons_anywhere(t):
     await t.open_project()
     seen = []
-    for place, views in (("overview", [None]), ("design", ["board", "schematic", "3d"]), ("parts", ["bom", "outputs", "make"]),
+    for place, views in (("overview", [None]), ("design", ["board", "schematic", "3d"]), ("parts", ["bom", "outputs"]), ("bench", ["make", "bringup", "revisions"]),
                          ("checks", ["checks", "signoff", "rules"]), ("simulate", [None]), ("project", ["docs", "files", "history"])):
         for v in views:
             await t.place(place, v)
@@ -507,7 +507,7 @@ async def signoff_reads_like_a_review(t):
         check(got["titles"][0] == "J201 and J202 share a land pattern on purpose" and got["titles"][1].startswith("u-blox SAM-M10Q integration manual"), got["titles"])
         check(not any(":" in ti and " " not in ti for ti in got["titles"]), f"a finding key used as a title: {got['titles']}")
         check(got["groups"][0].startswith("WAITING FOR YOUR APPROVAL") or got["groups"][0].lower().startswith("waiting for your approval"), got["groups"])
-        check(any("AMS1117 at 120 mA" in x for x in got["reqs"]) and any("No evidence yet" in x for x in got["reqs"]), got["reqs"])
+        check(any("AMS1117 at 120 mA" in x for x in got["reqs"]) and any("None yet" in x for x in got["reqs"]), got["reqs"])
         check(any("PDS 10164227 rev C sheet 4" in x for x in got["srcs"]) and any("UBX-22020019" in x for x in got["srcs"]), got["srcs"])
         check(got["approve"] and got["sign"] is True, got)
         # the reasoning, a click away
@@ -626,6 +626,49 @@ async def floorplan_shows_on_the_board_until_there_is_one(t):
 
 
 @test
+async def bench_steps_faults_and_the_next_revision(t):
+    """Bring-up one step at a time: a reading is judged as it is typed, one out of range says so and offers to find out why;
+    what failed waits on the Revisions page, where a list is started, added to and shown."""
+    sys.path.insert(0, ROOT)
+    from tracewright import bringup
+    root, base = t.s.demo["root"], f"api/projects/{t.pid}"
+    bringup.write(root, [{"section": "First power", "do": "Apply 5 V to C1.", "caution": "100 mA limit.",
+                          "readings": [{"what": "Current", "at": "C1.1", "max": 25, "unit": "mA"}, {"what": "+3V3", "at": "C3.1", "min": 3.23, "max": 3.37, "unit": "V"}]},
+                         {"section": "Interfaces", "do": "Plug a sensor into J2."}])
+    try:
+        await t.open_project("bringup")
+        await t.page.wait("document.querySelectorAll('.bb-read input').length === 2 && document.querySelector('.bb-pic canvas')", 15)
+        typ = lambda k, v: t.page.js("(() => { const x = document.querySelectorAll('.bb-read input')[%d]; x.value = %s; x.dispatchEvent(new Event('input')); x.dispatchEvent(new Event('change')); return 1; })()" % (k, json.dumps(v)))
+        await typ(0, "9")
+        await t.page.wait("document.querySelectorAll('.bb-read')[0].classList.contains('pass')", 5)
+        await typ(1, "2.41")
+        await t.page.wait("document.querySelector('.bb-fault') && document.querySelector('.bb-fault').innerText.includes('+3V3 reads 2.41 V')", 5)
+        await t.shot("bench-fault")
+        await t.page.wait("document.querySelector('.bb-it.fail')", 5)
+        await t.page.js("[...document.querySelectorAll('.bb-foot button')].find((b) => b.textContent.trim() === 'Next').click(); 1")
+        await t.page.wait("document.querySelector('.bb-yesno')", 5)
+        await t.page.js("document.querySelector('.bb-yesno button').click(); 1")
+        await t.page.wait("document.querySelector('.bb-end') && document.querySelector('.bb-end').innerText.includes('1 step out of range')", 5)
+        await t.page.js("[...document.querySelectorAll('.bb-end button')].find((b) => b.textContent.includes('Start the next revision')).click(); 1")
+        await t.page.wait("document.querySelector('.rv-sug') && document.querySelector('.rv-sug').innerText.includes('expected 3.23 to 3.37 V')", 10)
+        await t.page.js("(() => { document.querySelector('.rv-new textarea').value = 'Add a test point on SDA'; [...document.querySelectorAll('.rv-go button')].pop().click(); return 1; })()")
+        await t.page.wait("document.querySelectorAll('.rv-it').length === 2 && document.querySelector('.rv h1').innerText === 'Rev B'", 15)
+        st = t.s.get(base + "/revisions")
+        check(st["open"]["from"] == "A" and [i["source"] for i in st["open"]["items"]] == ["bench", "you"], st)
+        await t.shot("next-revision")
+    finally:
+        for f in ("bring-up.md", "bring-up.json", "revisions.json"):
+            try:
+                os.remove(os.path.join(root, "docs", f))
+            except OSError:
+                pass
+        from tracewright import respin
+        import types
+        from tw import env as twenv
+        respin.set_rev(types.SimpleNamespace(root=root, tw=twenv.Project(root)), "A")
+
+
+@test
 async def turn_changes_card(t):
     await t.open_project("board")
     await t.page.wait("[...document.querySelectorAll('*')].some((e) => e.__chat)", 10)
@@ -635,12 +678,12 @@ async def turn_changes_card(t):
     await t.page.js("(() => { const c = [...document.querySelectorAll('*')].find((e) => e.__chat).__chat; c.changesCard(%s, false);"
                     " c.changesCard(Object.assign({}, %s, { turn: 'T2' }), false); return 1; })()" % (json.dumps(card), json.dumps(card)))
     txt = await t.page.js("[...document.querySelectorAll('.changes')].map((e) => e.innerText)")
-    check(len(txt) == 2 and "moved 2 parts" in txt[1] and "routed 3 nets" in txt[1] and "+48 tracks, +6 vias" in txt[1] and "R8 4.7k → 10k" in txt[1]
+    check(len(txt) == 2 and "moved J1, U1" in txt[1] and "routed 3 nets" in txt[1] and "48 tracks more, 6 vias more" in txt[1] and "R8 from 4.7k to 10k" in txt[1]
           and "decisions.md" in txt[1], txt)
     check(await t.page.js("document.querySelectorAll('.changes .undo').length") == 1 and
           await t.page.js("!!document.querySelector('.changes[data-turn=T2] .undo')"), "Undo should be on the latest turn only")
     await t.shot("turn-changes")
-    await t.page.js("[...document.querySelectorAll('.changes[data-turn=T2] button')].find((b) => b.textContent.includes('Show on the board')).click(); 1")
+    await t.page.js("[...document.querySelectorAll('.changes[data-turn=T2] button')].find((b) => b.textContent.includes('Show on board')).click(); 1")
     hl = await t.page.wait("(() => { const v = document.querySelector('.viewer canvas').__view; return v.hl && [...v.hl.refs]; })()", 5)
     check(sorted(hl) == ["C12", "J1", "U1"], hl)
 

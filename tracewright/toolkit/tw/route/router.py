@@ -285,7 +285,7 @@ class Board:
             for pname, pr in self.profiles.items():
                 cl = extra if bare else self.clearance(cls, pname) + extra
                 tt.append(cl + pr.hw - 1e-6 + (POLY_EPS_TRACK if poly and not bare else 0.0))
-                v = cl + pr.vr
+                v = cl + pr.vr + (POLY_EPS_TRACK if poly and not bare else 0.0)
                 if hc and not bare:                       # a via's hole keeps the board's hole clearance from it too
                     v = max(v, hc + pr.via_drill / 2 + extra + (POLY_EPS if poly else 0.0))
                 vv.append(v - 1e-6)
@@ -418,6 +418,7 @@ class Board:
                            via_only=True, block_all_vias=True)
 
     def stamp_rules(self):
+        reach = max([1.0] + [max(pr.hw, pr.vr) + 2 * RES for pr in self.profiles.values()])      # a wide track's half width
         for r in self.d["rules"]:
             if not (r["no_tracks"] or r["no_vias"]):
                 continue
@@ -425,7 +426,7 @@ class Board:
             for poly in r["poly"]:
                 pts = poly["outline"]
                 xs = [q[0] for q in pts]; ys = [q[1] for q in pts]
-                j0, j1, i0, i1 = self._window(min(xs) - 1, min(ys) - 1, max(xs) + 1, max(ys) + 1)
+                j0, j1, i0, i1 = self._window(min(xs) - reach, min(ys) - reach, max(xs) + reach, max(ys) + reach)
                 sl = (slice(j0, j1), slice(i0, i1))
                 dist = _poly_dist(self.GX[sl], self.GY[sl], pts)
                 for pname, pr in self.profiles.items():
@@ -519,6 +520,17 @@ class Board:
             lv = lv & ~nv
         return lt, lv.astype(np.uint8)
 
+    def ok_at(self, net, prof, li, idx):
+        """Which of the cells idx on layer li a track of `net` at `prof` may run through (as legal(), for a few cells)."""
+        c = self.code(net)
+        pr = self.profiles[prof]
+        a = self.TA[self.pidx[prof], li].ravel()[idx]
+        ok = (a == -1) | (a == c)
+        if pr.neck:
+            n = self.TA[self.pidx[pr.neck], li].ravel()[idx]
+            ok = np.where(self.neck_mask.ravel()[idx], (n == -1) | (n == c), ok)
+        return ok
+
     def forbid_vias(self, net, pts):
         """No vias of `net` inside the polygon (the GNSS lines near the antenna, say)."""
         if not hasattr(self, "no_vias"):
@@ -546,6 +558,8 @@ class Router:
         self.last_status = 0
         self.hist = np.zeros(len(board.layers) * board.N, dtype=np.float32)    # PathFinder history: contested cells
         self.use_hist = False
+        self.avoid = None    # [layers * N] net code of a small pour there (else -1): other nets go round it when they can
+        self._avoid_of = {}
         self.pf = None       # a negotiation's prices: {"hist": [layers * N], "pres": cost of a cell another net holds}
         self._on_occ = {}    # in a light negotiation: the routes counted in occ_t / occ_v, not stamped
         self.deadline = None     # time.time() past which no search starts: the route's time limit
@@ -855,6 +869,12 @@ class Router:
             lt = lt & within
         if cell_cost is None and self.use_hist and self.pf is None:
             cell_cost = self.hist
+        if self.avoid is not None:                       # through another net's small pour only when it is worth it
+            code = self.B.code(net)
+            bc = self._avoid_of.get(code)
+            if bc is None:
+                bc = self._avoid_of[code] = np.where((self.avoid >= 0) & (self.avoid != code), np.float32(AVOID_K), np.float32(0))
+            cell_cost = bc if cell_cost is None else cell_cost + bc
         path = self.astar(net, prof, sources, targets, fcu_factor, allow_vias, _legal=(lt, lv), cell_cost=cell_cost,
                           margin=margin, via_cost_at=vca)
         if path is None and self.last_status == -2 and not getattr(self, "hurry", False):   # search budget ran out:
@@ -1130,6 +1150,59 @@ class Router:
             if hit:
                 found.add(r["net"])
         return found
+
+
+AVOID_K = 12.0      # price of a cell in another net's small pour (a step is 10): twice the way round before cutting it
+PAD_CORE = 1.0      # mm: a pad wider than twice this takes a track anywhere this far inside its edge
+
+
+def pad_core(board, pad):
+    """{layer index: cells} where a person would end a track on a pad: along its middle line (its centre, when it is round
+    or square); in a large pad anywhere well inside. Empty where the pad is an odd shape or smaller than the grid."""
+    cache = board.__dict__.setdefault("_cores", {})
+    key = (pad["ref"], pad["num"], tuple(pad["pos"]))
+    got = cache.get(key)
+    if got is not None:
+        return got
+    out = {}
+    for li, lname in enumerate(board.layers):
+        polys = pad["shape"].get(lname) or []
+        if len(polys) != 1:                                  # none here, or several pieces: any cell of it will do
+            continue
+        pts = polys[0]["outline"]
+        xs = [q[0] for q in pts]; ys = [q[1] for q in pts]
+        j0, j1, i0, i1 = board._window(min(xs), min(ys), max(xs), max(ys))
+        PX, PY = board.GX[j0:j1, i0:i1], board.GY[j0:j1, i0:i1]
+        inside = _poly_dist(PX, PY, pts) == 0
+        if not inside.any():
+            continue
+        edge = np.full(PX.shape, np.inf)
+        for k in range(len(pts)):
+            (ax, ay), (bx, by) = pts[k], pts[(k + 1) % len(pts)]
+            edge = np.minimum(edge, _seg_dist(PX, PY, ax, ay, bx, by))
+        edge = np.where(inside, edge, -1.0)
+        jj, ii = np.nonzero(edge >= min(edge.max() - 0.012, PAD_CORE))
+        order = np.argsort((PX[jj, ii] - pad["pos"][0]) ** 2 + (PY[jj, ii] - pad["pos"][1]) ** 2, kind="stable")
+        out[li] = ((jj + j0) * board.nx + (ii + i0))[order].astype(np.int64)
+    cache[key] = out
+    return out
+
+
+def pad_ports(board, pad, prof, net):
+    """Cells a route of `net` starts and ends on at a pad: its core where a track of `prof` fits there, else any of its
+    cells (a fine-pitch pad, a wide track)."""
+    core, out, rest = pad_core(board, pad), [], None
+    for li, lname in enumerate(board.layers):
+        if lname not in pad["shape"]:
+            continue
+        idx = core.get(li)
+        ok = board.ok_at(net, prof, li, idx) if idx is not None and len(idx) else None
+        if ok is not None and ok.any():
+            out += [(li, int(v)) for v in idx[ok]]
+        else:
+            rest = rest if rest is not None else pad_cells(board, pad, prof)
+            out += [c for c in rest if c[0] == li]
+    return out
 
 
 def pad_cells(board, pad, prof, shrink=0.04):

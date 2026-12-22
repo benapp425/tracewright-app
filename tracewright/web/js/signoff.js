@@ -18,13 +18,18 @@ export class SignoffView {
     this.box = h("div.page-inner.so");
     el.appendChild(h("div.panel", this.box));            // .panel scrolls inside the view (.page only in a flex column)
     for (const e of ["waivers", "signoff", "checks.done", "stages"]) ws.ev.on(e, () => { if (this.el.classList.contains("on")) this.load(); else this.stale = true; });
+    ws.ev.on("design.review", (e) => {                 // a review under way, started here or by Claude
+      this.rv = e.findings !== undefined ? e : { ...(this.rv || {}), running: e.state === "running", steps: e.steps || 0, tool: e.tool };
+      if (e.state === "failed") toast(`The design review stopped: ${e.error || "no reason given"}`, "error");
+      if (this.s && this.el.classList.contains("on")) this.render();
+    });
     this.load();
   }
 
   shown() { this.stale = false; this.load(); }
 
   async load() {
-    try { this.s = await api(`/api/projects/${enc(this.pid)}/signoff`); } catch (e) { toast(e.message, "error"); return; }
+    try { [this.s, this.rv] = await Promise.all([api(`/api/projects/${enc(this.pid)}/signoff`), api(`/api/projects/${enc(this.pid)}/design-review`)]); } catch (e) { toast(e.message, "error"); return; }
     this.render();
   }
 
@@ -41,6 +46,7 @@ export class SignoffView {
       h("span.badge.lg." + state[0], icon(state[1], 13), state[2])));
     box.appendChild(this.verdict(s, so, state));
     box.appendChild(this.requirements(s.requirements || []));
+    box.appendChild(this.review());
     box.appendChild(this.waivers(s.waivers || []));
     box.appendChild(this.bringup(s));
     box.appendChild(this.stages(s.stages || []));
@@ -63,8 +69,8 @@ export class SignoffView {
     const reqs = s.requirements || [], withEv = reqs.filter((r) => r.evidence.length).length;
     const bu = s.bringup_steps;
     const facts = h("div.so-facts",
-      h("span", icon("list-checks", 13), !c.generated ? "Checks not run" : [`Checks ${fmtTime(c.generated)}`, c.fresh ? "" : " (before the last change)", ": ",
-        h("b" + (n.error ? ".t-err" : ""), `${n.error || 0} error${n.error === 1 ? "" : "s"}`), `, ${n.warning || 0} warning${n.warning === 1 ? "" : "s"}`, waived ? `, ${waived} waived` : ""]),
+      h("span", icon("list-checks", 13), !c.generated ? "Checks not run" : h("span", `Checks ${fmtTime(c.generated)}${c.fresh ? "" : " (before the last change)"}: `,
+        h("b" + (n.error ? ".t-err" : ""), `${n.error || 0} error${n.error === 1 ? "" : "s"}`), `, ${n.warning || 0} warning${n.warning === 1 ? "" : "s"}${waived ? `, ${waived} waived` : ""}`)),
       reqs.length ? h("span", icon("badge-check", 13), `${withEv} of ${reqs.length} requirement${reqs.length === 1 ? "" : "s"} with evidence`) : null,
       bu ? h("span", icon("wrench", 13), `${bu.steps} bring-up step${bu.steps === 1 ? "" : "s"}`) : null);
     const note = h("input", { placeholder: "A note with the sign-off (optional)", maxLength: 400 });
@@ -102,9 +108,28 @@ export class SignoffView {
       h("div.so-rq", h("div.so-rqt", r.text, r.kind === "limit" ? h("span.so-tag", "Limit") : null), r.value ? h("div.so-rqv", r.value) : null),
       h("div.so-evs", r.evidence.length ? r.evidence.map((e) => h("div.so-ev." + (e.status || "ok"),
         h("span.so-evd"), h("span.so-evk", EV_KIND[e.kind] || "Note"), h("span.so-evl", e.label || ""), this.evRef(e)))
-        : h("div.so-ev.none", h("span.so-evd"), h("span.so-evl", "No evidence yet")))));
+        : h("div.so-ev.none", { "aria-label": "No evidence yet" }, "None yet"))));
     const n = reqs.filter((r) => r.evidence.length).length;
     return this.section("badge-check", "Requirements", h("div.so-reqs", rows), `${n} of ${reqs.length} with evidence`);
+  }
+
+  // ------------------------------------------------------------------ the independent review (reviewer.py)
+  review() {
+    const d = this.rv || {}, fs = d.findings || [], run = async () => {
+      try { await api(`/api/projects/${enc(this.pid)}/design-review`, { body: {} }); this.rv = { ...d, running: true, steps: 0 }; this.render(); }
+      catch (e) { toast(e.message, "error"); }
+    };
+    const title = (t) => this.section("scan-search", "Independent review", t, d.running ? null : d.findings ? (d.stale ? "Before the last change" : fmtTime(d.at)) : null);
+    if (d.running) return title(h("div.so-line", h("span.spinner"), h("span", d.steps ? `A second Claude is reading the design: ${d.steps} step${d.steps === 1 ? "" : "s"}` : "A second Claude is starting on the design")));
+    const again = btn("scan-search", d.findings ? "Review again" : "Review the design", { onclick: run }, "sm");
+    if (!d.findings) return title(h("div.so-line", h("span", "A second Claude that has not seen the work reads the schematic, the board and the data sheets, and looks for what is wrong."), h("span.grow"), again));
+    const left = fs.filter((f) => f.state === "open");
+    const row = (f) => h("div.so-rf." + (f.state === "open" ? f.severity : "done"), icon(f.state === "open" ? (SEV[f.severity] || SEV.info || ["circle-dot"])[0] : f.state === "fixed" ? "check" : "minus", 14),
+      h("div", h("b", f.title), f.where ? h("span.so-rw", f.where) : null, f.state === "open" ? [f.why ? h("p", f.why) : null, f.fix ? h("p.muted", f.fix) : null]
+        : h("p.muted", `${f.state === "fixed" ? "Fixed" : "Kept as it is"}: ${f.answer || ""}`)));
+    return title([d.summary ? h("p.so-rs", d.summary) : null, fs.length ? h("div.so-rfs", [...left, ...fs.filter((f) => f.state !== "open")].map(row)) : null,
+      h("div.so-line", h("span.muted", fs.length ? (left.length ? `${left.length} of ${fs.length} still open` : `All ${fs.length} answered`) : "It found nothing to change."), h("span.grow"),
+        left.length ? btn("send", "Ask Claude to answer them", { onclick: () => { const c = this.ws.chat; c.input.value = "Go through the open findings of the design review: fix each one that is right, and answer the others with why."; c.grow(); c.input.focus(); } }, "sm") : null, again)]);
   }
 
   // ------------------------------------------------------------------ waivers as cards, grouped by what they need
@@ -148,7 +173,7 @@ export class SignoffView {
   // ------------------------------------------------------------------ the built board, stages, the run
   bringup(s) {
     const bu = s.bringup_steps;
-    const open = btn("arrow-right", s.bringup ? "Open the bring-up plan" : "Bring-up", { onclick: () => this.ws.show("docs") }, "sm ghost");
+    const open = btn("arrow-right", "Bring-up", { onclick: () => this.ws.show("bringup") }, "sm ghost");
     if (!bu) return this.section("wrench", "Needs the built board", h("div.so-line", h("span", "No bring-up plan yet (docs/bring-up.md): what to measure on the first board, power first."), h("span.grow"), open));
     const pct = bu.steps ? Math.round(100 * bu.done / bu.steps) : 0;
     return this.section("wrench", "Needs the built board", [h("div.so-line",

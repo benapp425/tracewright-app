@@ -163,8 +163,9 @@ def routing_plan_says_who_routes_each_net():
     from tw.route import driver
     from tw.board import Board
     fake = types.SimpleNamespace(cfg={"route": {"modes": {"DATA": "hand"}}})
-    nl = types.SimpleNamespace(parts={}, nets={
-        "/ANT": [("U1", "3"), ("AE1", "1")], "/ISENSE_P": [("R1", "1"), ("U2", "4")], "/MAINS_L": [("F1", "1"), ("T1", "1")],
+    nl = types.SimpleNamespace(parts={"R8": types.SimpleNamespace(value="100k"), "R9": types.SimpleNamespace(value="R005")}, nets={
+        "/ANT": [("U1", "3"), ("AE1", "1")], "/ISENSE_P": [("R1", "1"), ("U2", "4")], "/IMU_CS_N": [("U1", "8"), ("U4", "5")], "/VBAT_SENSE": [("R8", "2"), ("U1", "9")],
+        "/CS_P": [("R9", "1"), ("U5", "1")], "/MAINS_L": [("F1", "1"), ("T1", "1")],
         "/USB_DP": [("J1", "3"), ("U1", "9")], "/XTAL_IN": [("Y1", "1"), ("U1", "5")], "/SW": [("U3", "2"), ("L1", "1")],
         "/MOTOR_A": [("Q1", "3"), ("J2", "1")], "/CLK": [("U1", "7"), ("U4", "2")], "/DATA": [("U1", "8"), ("U4", "3")],
         "/LED": [("U1", "10"), ("D1", "1")], "GND": [("U1", "1"), ("U2", "1")], "/+3V3": [("U1", "2"), ("U2", "2")]})
@@ -173,7 +174,7 @@ def routing_plan_says_who_routes_each_net():
             "/CLK": {"kind": "clock"}, "GND": {"kind": "ground"}, "/+3V3": {"kind": "power"}}
     plan = routeplan.classify(fake, nl, types.SimpleNamespace(records=recs))
     mode = {n.rsplit("/", 1)[-1]: m["mode"] for n, m in plan.items()}
-    assert mode == {"ANT": "hand", "ISENSE_P": "hand", "MAINS_L": "hand", "USB_DP": "guided", "XTAL_IN": "guided", "SW": "guided",
+    assert mode == {"ANT": "hand", "ISENSE_P": "hand", "IMU_CS_N": "auto", "VBAT_SENSE": "auto", "CS_P": "hand", "MAINS_L": "hand", "USB_DP": "guided", "XTAL_IN": "guided", "SW": "guided",
                     "MOTOR_A": "guided", "CLK": "guided", "DATA": "hand", "LED": "auto"}, mode
     assert "50 Ω" in plan["/ANT"]["rules"] and "90 Ω" in plan["/USB_DP"]["rules"] and "no vias" in plan["/XTAL_IN"]["rules"], plan
     assert plan["/DATA"]["why"].startswith("set by you") and "2.5 A" in plan["/MOTOR_A"]["why"], plan

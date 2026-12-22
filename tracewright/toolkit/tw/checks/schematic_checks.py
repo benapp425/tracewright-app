@@ -379,7 +379,7 @@ def sch_text(ctx):
             (x, y), (w, hh) = c["at"], c["size"]
             # (one short line on what the sheet holds, inside its box, is how a block diagram reads)
             inside = [t for t in sf.texts if x < t["x"] < x + w and y < t["y"] < y + hh]
-            if len(inside) == 1 and len(inside[0]["text"]) <= 200 and \
+            if len(inside) == 1 and len(inside[0]["text"]) <= 200 and not re.search(r"\b\d+\s+(parts?|components?|symbols?)\b", inside[0]["text"], re.I) and \
                     inside[0]["y"] + 2.1 * len(inside[0]["text"].splitlines()) <= y + hh + 0.5:
                 inside = []
             if inside:

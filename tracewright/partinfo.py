@@ -121,6 +121,8 @@ def part_info(p, board, ref, fetch=False):
     # the project's data sheet library: the saved PDF, and the pin table read from it against the symbol's pins
     from tw import datasheets
     info["datasheet_saved"] = datasheets.pdf_for(p.tw, info["mpn"], lcsc, info["value"])
+    from . import datacard
+    info["card"] = datacard.find(p, info["mpn"], lcsc, info["value"])
     names, source, pfile = datasheets.pins_for(p.tw, lcsc=lcsc, mpn=info["mpn"], value=info["value"])
     if names:
         from tw.checks.integrity import compare_pin

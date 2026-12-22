@@ -1185,14 +1185,33 @@ def tool_list(rt, app):
          "need | pins (mpn, query: its LCSC code if it has one, pins: {number: name} from the data sheet's pin table, "
          "source: the table and page) -- record the part's pinout as its data sheet gives it; the pinout check trusts "
          "it over the parts library's | pages (mpn or query: the part) -- where its data sheet shows the typical "
-         "application circuit and the layout example: read those pages before drawing the part's circuit or placing it.",
-         {"type": "object", "properties": {"action": {"type": "string", "enum": ["search", "detail", "datasheet", "pins", "pages"]},
+         "application circuit and the layout example: read those pages before drawing the part's circuit or placing it | card "
+         "(mpn, query: its LCSC code) -- the part's data sheet card: its limits, what it needs round it and what catches people "
+         "out, with pages. Look here before opening a data sheet. Once you have read one for a chip, a module or a connector, "
+         "save its card for the user and for later: card: {what, limits: [{name, min, typ, max, unit, kind: absolute | operating "
+         "| typical, page}], needs: [{text, page}], traps: [{text, page}], circuit_page, layout_page}; page: the PDF's page, from 1. "
+         "Each number is looked for on the page you give.",
+         {"type": "object", "properties": {"action": {"type": "string", "enum": ["search", "detail", "datasheet", "pins", "pages", "card"]},
                                            "query": {"type": "string"}, "n": {"type": "integer"}, "mpn": {"type": "string"},
-                                           "pins": {"type": "object"}, "source": {"type": "string"}}, "required": ["action"]})
+                                           "pins": {"type": "object"}, "source": {"type": "string"}, "card": {"type": "object"}},
+          "required": ["action"]})
     async def parts(args):
         from tw.jlc import Parts, LookupFailed
         from tw import datasheets
         P = Parts(p.root)
+        if args["action"] == "card":
+            from . import datacard
+            mpn, code = args.get("mpn") or "", (args.get("query") or "").strip()
+            if not args.get("card"):
+                c = await run(datacard.find, p, mpn, code, mpn or code)
+                return _text(datacard.as_text(c) if c else "no card for that part yet: read its data sheet (action datasheet, then pages), then save one")
+            try:
+                c, odd = await run(datacard.save, p, args["card"], mpn, code)
+            except ValueError as e:
+                return _text(str(e), error=True)
+            hub.emit("datasheets")
+            return _text("card saved" + (". Look at these again, and save it once more:\n- " + "\n- ".join(odd) if odd else
+                                         "; every number is on the page you gave" if any(r.get("seen") for r in c["limits"]) else ""))
         if args["action"] == "pins":
             try:
                 f = await run(datasheets.save_pins, p.tw, args.get("pins") or {}, args.get("source") or "", args.get("mpn") or "", args.get("query") or "")
@@ -1731,6 +1750,57 @@ def tool_list(rt, app):
         hub.emit("project.start", phase="ready")
         return _text("The Start card is showing. Stop here and wait: the user starts the design with the Start button "
                      "(or keeps talking to change the plan -- then call ready_to_start again).")
+
+    @reg("bringup", "Testing the built board, step by step, with the user at the bench. action: write (steps: the plan, in the order "
+         "to do it, unpowered checks first, then power with a current limit, each rail, then each interface; intro: one or two "
+         "lines; it replaces docs/bring-up.md) | results (what each step expected and what the user measured; board: which one, "
+         "else the current one) | diagnose (step: the key of a step that failed, steps: the next measurements that tell the "
+         "possible causes apart, most likely first, at most five; the app shows them to the user after that step and sends "
+         "you the readings). A step: {do: what to do, in one or two sentences for someone holding the probe, section, caution: "
+         "what could be damaged, readings: [{what, net, at: where to put the probe (a test point or a pin: TP3, C210.1), min, "
+         "max, unit}]}. Give limits that a good board meets and a faulty one does not; name an easy place to touch.",
+         {"type": "object", "properties": {"action": {"type": "string", "enum": ["write", "results", "diagnose"]}, "intro": {"type": "string"},
+                                           "steps": {"type": "array", "items": {"type": "object"}}, "step": {"type": "string"},
+                                           "board": {"type": "string"}}, "required": ["action"]})
+    async def bringup_tool(args):
+        from . import bringup
+        a = args["action"]
+        try:
+            if a == "write":
+                n = await run(bringup.write, p.root, args.get("steps") or [], args.get("intro") or "")
+                hub.emit("bringup")
+                return _text(f"wrote docs/bring-up.md: {n} steps. The user works through them under Project > Bring-up.")
+            if a == "diagnose":
+                n = await run(bringup.diagnose, p.root, args.get("board") or bringup.load(p.root)["current"], args.get("step") or "", args.get("steps") or [])
+                hub.emit("bringup", step=args.get("step"))
+                return _text(f"{n} measurements added after that step: the user takes them and you are told the readings. Stop here.")
+        except ValueError as e:
+            return _text(str(e), error=True)
+        return _text(await run(bringup.as_text, p.root, args.get("board")))
+
+    @reg("revision", "The change list of the board's next revision (Project > Revisions): what was wrong with the board that was "
+         "built, and what changes. action: list | add (text: a problem you found that belongs on it) | update (id, status: done "
+         "| not_needed | open, cause: why it went wrong, change: what you changed, refs: the parts touched). On a revision, make "
+         "the smallest change that cures each cause and leave the rest of the board as it is -- it is known to work: do not "
+         "redraw, re-place or re-route what no item asks for. Close every item with its cause and its change.",
+         {"type": "object", "properties": {"action": {"type": "string", "enum": ["list", "add", "update"]}, "id": {"type": "string"},
+                                           "text": {"type": "string"}, "status": {"type": "string", "enum": ["done", "not_needed", "open"]},
+                                           "cause": {"type": "string"}, "change": {"type": "string"},
+                                           "refs": {"type": "array", "items": {"type": "string"}}}, "required": ["action"]})
+    async def revision_tool(args):
+        from . import respin
+        try:
+            if args["action"] == "add":
+                ids = await run(respin.add, p, [{"text": args.get("text") or "", "source": "claude"}])
+                hub.emit("revisions")
+                return _text(f"added as {ids[0]}")
+            if args["action"] == "update":
+                it = await run(lambda: respin.update(p, args.get("id") or "", **{k: args[k] for k in ("status", "cause", "change", "refs") if k in args}))
+                hub.emit("revisions")
+                return _text(f"{it['id']} is {it['status'].replace('_', ' ')}")
+        except ValueError as e:
+            return _text(str(e), error=True)
+        return _text(await run(respin.as_text, p))
 
     @reg("lessons", "The knowledge base of lessons from real boards. action: search (query) | get (id) | add (title, body, "
          "tags: record a trap you just hit so every future project knows) | list.",

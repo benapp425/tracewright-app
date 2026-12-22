@@ -7,6 +7,8 @@ import { icon } from "./icons.js";
 import { markdown } from "./markdown.js";
 import { native, isNative } from "./native.js";
 import { Dictation, dictationAvailable } from "./dictation.js";
+import { changeRows } from "./changes.js";
+import { Compare } from "./compare.js";
 
 // attachments by type: the icon, and where in the project they go (attach.py decides; this is for the chip)
 const FILE_KIND = { image: ["image", "Picture: Claude sees it"], pdf: ["file-text", "Saved to docs/datasheets"],
@@ -597,6 +599,8 @@ export class Chat {
     ev.on("usage.plan", (e) => this.planPill(e));
     api("/api/usage").then((d) => this.planPill(d.plan)).catch(() => {});
     ev.on("agent.changes", (e) => { if (!e.sid || e.sid === this.sid) this.changesCard(e, false); });
+    ev.on("agent.compacted", (e) => { if (!e.sid || e.sid === this.sid) this.put(h("div.noteline", icon("layers", 13), "Earlier messages were summed up to make room")); });
+    ev.on("research", (e) => this.researchLine(e));
     ev.on("agent.review", (e) => { if (!e.sid || e.sid === this.sid) this.reviewCard(e); });
     ev.on("agent.undone", (e) => { if (!e.sid || e.sid === this.sid) this.undoneLine(e); });
     ev.on("agent.error", (e) => { this.closeSteps(); if (e.message !== "stopped") this.errorLine(e.message, this.lastUserText); else this.put(h("div.noteline", icon("circle-stop", 13), "Stopped.")); });
@@ -606,44 +610,29 @@ export class Chat {
   // After each turn: what it changed on the board, in the schematic and in the docs (turns.py), with the
   // parts shown on the board and, for the latest turn, Undo (the files back as they were before it).
   changesCard(r, undone) {
-    const refs = (list, n = 8) => list.length > n ? list.slice(0, n).join(", ") + ` and ${list.length - n} more` : list.join(", ");
-    const rows = [];
-    const b = r.board;
-    if (b && !b.error) {
-      const bits = [];
-      if (b.outline) bits.push("new outline");
-      if (b.added.length) bits.push(`added ${refs(b.added)}`);
-      if (b.removed.length) bits.push(`removed ${refs(b.removed)}`);
-      if (b.moved.length) bits.push(`moved ${b.moved.length} part${b.moved.length === 1 ? "" : "s"}`);
-      if (b.routed && b.routed.length) bits.push(`routed ${b.routed.length} net${b.routed.length === 1 ? "" : "s"}`);
-      if (b.tracks || b.vias) bits.push([b.tracks ? `${b.tracks > 0 ? "+" : ""}${b.tracks} tracks` : null, b.vias ? `${b.vias > 0 ? "+" : ""}${b.vias} vias` : null].filter(Boolean).join(", "));
-      if (bits.length) rows.push(["circuit-board", "Board", bits.join(" · ")]);
-    }
-    const sc = r.schematic;
-    if (sc && !sc.error) {
-      const bits = [];
-      if (sc.added.length) bits.push(`added ${refs(sc.added)}`);
-      if (sc.removed.length) bits.push(`removed ${refs(sc.removed)}`);
-      for (const [ref, a, z] of sc.values.slice(0, 4)) bits.push(`${ref} ${a} → ${z}`);
-      if (sc.values.length > 4) bits.push(`${sc.values.length - 4} more values`);
-      rows.push(["waypoints", "Schematic", bits.join(" · ") || "edited"]);
-    }
-    if (r.docs && r.docs.length) rows.push(["file-text", "Docs", r.docs.map((d) => d.split("/").pop()).join(", ")]);
-    if (r.other && r.other.length) rows.push(["folder", "Other", `${r.other.length} file${r.other.length === 1 ? "" : "s"}`]);
+    const rows = changeRows(r), b = r.board;
     if (!rows.length) return;
     const show = [...new Set([...(b && b.added || []), ...(b && b.moved || [])])];
-    const undoBtn = undone ? null : h("button.btn.sm.ghost.undo", { onclick: () => this.undoTurn(r, card) }, icon("undo-2", 13), "Undo this turn");
+    const undoBtn = undone ? null : h("button.btn.sm.ghost.undo", { onclick: () => this.undoTurn(r, card) }, icon("undo-2", 13), "Undo");
     for (const old of this.msgs.querySelectorAll(".changes .undo")) old.remove();      // only the latest turn can be undone
     for (const acts of this.msgs.querySelectorAll(".changes .ch-acts")) if (!acts.children.length) acts.remove();
-    const showBtn = show.length && !undone ? h("button.btn.sm.ghost", { onclick: () => { this.ws.show("board"); this.ws.view("board").highlight({ refs: show }); } }, icon("target", 13), "Show on the board") : null;
+    const seeBtn = b && !b.error && r.base && r.head ? h("button.btn.sm.ghost", { onclick: () => new Compare(this.ws, { hash: r.base, message: "Before and after this turn" }, { to: r.head }).open() }, icon("columns-2", 13), "Before and after") : null;
+    const showBtn = show.length && !undone ? h("button.btn.sm.ghost", { onclick: () => { this.ws.show("board"); this.ws.view("board").highlight({ refs: show }); } }, icon("target", 13), "Show on board") : null;
     const card = h("div.changes" + (undone ? ".undone" : ""), { "data-turn": r.turn },
-      h("div.ch-h", icon("history", 13), h("b", undone ? "Undone" : "Changed in this turn")),
+      h("div.ch-h", icon("history", 13), h("b", undone ? "Undone" : "What changed")),
       h("div.ch-rows", rows.map(([ic, t, text]) => h("div.ch-row", icon(ic, 12), h("span.ch-k", t), h("span.ch-v", text)))),
-      r.other && r.other.length ? h("div.ch-files", { "data-tip": r.other.join("\n") }, r.other.slice(0, 3).map((f) => f.split("/").pop()).join(", ") + (r.other.length > 3 ? " …" : "")) : null,
-      showBtn || undoBtn ? h("div.ch-acts", showBtn, undoBtn) : null,
+      seeBtn || showBtn || undoBtn ? h("div.ch-acts", seeBtn, showBtn, undoBtn) : null,
       r.approvals && r.approvals.length && this.ws.approvals ? this.ws.approvals.list(r.approvals) : null);
     this.put(card);
     this.scroll();
+  }
+
+  // look-ups under way side by side (research.py): one line that counts them off
+  researchLine(e) {
+    const n = e.total || 0, text = e.state === "done" ? `Looked up ${n} thing${n === 1 ? "" : "s"}` : `Looking up ${n} thing${n === 1 ? "" : "s"}, ${e.done || 0} done`;
+    const el = h("div.noteline.rsline", e.state === "done" ? icon("search", 13) : h("span.spinner"), h("span", { "data-tip": (e.questions || []).slice(0, 8).join("\n") || null }, text));
+    if (this.rsEl && this.rsEl.isConnected) this.rsEl.replaceWith(el); else { this.put(el); this.scroll(); }
+    this.rsEl = e.state === "done" ? null : el;
   }
 
   // a second opinion on the run (reviewer.py): a line while it reads, then its verdict under the run's card

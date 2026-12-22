@@ -143,10 +143,9 @@ class Plan:
         """The net's islands (driver.islands) as sets of (layer, tile) nodes, largest first; and its pin tiles."""
         from .driver import islands
         g = self.g
-        isl = islands(self.B, self.Rt, job.net, job.pads, {"tracks": g.dump["tracks"], "vias": g.dump["vias"]},
-                      ports=g.ports.get(job.net))
+        isl = islands(self.B, self.Rt, job.net, job.pads, g.dump, ports=g.ports.get(job.net), whole=True)
         out = []
-        for cells, pts, n in sorted(isl, key=lambda x: (x[2], len(x[0])), reverse=True):
+        for cells, pts, n, _ in sorted(isl, key=lambda x: (x[2], len(x[0])), reverse=True):
             nodes = {(l, self.tile_of(idx)) for l, idx in cells}
             if nodes:
                 out.append(nodes)

@@ -27,6 +27,23 @@ PRESETS = {
 SAYS = {"auto": "the router takes it", "guided": "it is routed first with its rules", "hand": "it is left for hand routing"}
 I2C = re.compile(r"(^|[_/])(SCL|SDA|I2C\w*)([_\d]|$)", re.I)       # a bus clock, but slow: no special care
 SENSE = re.compile(r"(^|[_/])(I?SENSE|ISNS|SNS|CS[PN+-]?|KELVIN)([_\d]|$)", re.I)
+I_SENSE = re.compile(r"(^|[_/])(ISENSE|ISNS|I_SENSE|I_SNS|KELVIN)([_\d+-]|$)", re.I)     # a current's, by its name alone
+
+
+def _shunt(refs, parts):
+    """True when one of the parts is a current shunt: a resistor of an ohm or less (R005, 5m, 0R1, 0.02)."""
+    for ref in refs:
+        if not re.fullmatch(r"R[S\d]\w*", ref or ""):
+            continue
+        v = str(getattr(parts.get(ref), "value", "") or "").strip().split(" ")[0].replace("\u03a9", "R").replace("ohm", "R")
+        m = re.fullmatch(r"(\d*)([Rrm.]?)(\d*)([mR]?)", v)
+        if not m or not (m.group(1) or m.group(3)) or v in ("0", "0R"):
+            continue
+        a, mark, b, tail = m.groups()
+        ohms = float(f"{a or 0}.{b or 0}") * (1e-3 if "m" in (mark, tail) else 1.0)
+        if 0 < ohms <= 1.0:
+            return True
+    return False
 
 
 def _cfg(project):
@@ -137,7 +154,8 @@ def classify(project, nl=None, model=None):
         if kind == "rf":
             mode, why = "hand", "RF line: its impedance kept the whole way, short and straight, nothing beside it"
             rules = [f"{r.get('impedance', 50):g} Ω", "no vias", "ground on both sides"]
-        elif SENSE.search(name) and kind in ("analog", "signal"):
+        elif SENSE.search(name) and kind in ("analog", "signal") and (I_SENSE.search(name) or _shunt(refs, parts)):
+            # (a chip select CS_N, or a divider's VBAT_SENSE, is an ordinary net)
             mode, why = "hand", "current sense: a Kelvin pair read at the resistor's pads, away from the current path"
             rules = ["from the resistor's pads", "side by side", "away from switching nodes"]
         elif volts is not None and abs(float(volts)) >= 60:

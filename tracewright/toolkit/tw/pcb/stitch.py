@@ -96,7 +96,8 @@ def _others(b, net):
     pads = [(pl, geom.bbox(pl)) for p in b.pads() if p.net != net or not p.net for pl in p.polys]
     holes = [((p.x, p.y), max(p.drill_w, p.drill_h) / 2) for p in b.pads() if p.drill]
     holes += [((v.x, v.y), v.drill / 2) for v in b.vias if v.net == net]          # its own vias' holes too
-    return segs, vias, pads, holes
+    pads += [(pl, geom.bbox(pl)) for z in b.zones if z.is_rule_area and (z.keepout or {}).get("vias") for pl in z.outline]
+    return segs, vias, pads, holes                         # (an area that allows no vias counts as a pad)
 
 
 def _clear(q, r, hole_r, others, clearance, h2h=0.25):

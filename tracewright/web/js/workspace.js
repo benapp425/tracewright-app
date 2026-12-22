@@ -23,27 +23,31 @@ import { limitsPanel } from "./limits.js";
 import { SignoffView } from "./signoff.js";
 import { SimulateView } from "./simulate.js";
 import { MakeView } from "./make.js";
+import { BringUpPanel } from "./bringup.js";
+import { RevisionsView } from "./revisions.js";
 
 const enc = encodeURIComponent;
 export const TABS = [
   ["overview", "Overview", "layout-grid"], ["board", "Board", "circuit-board"], ["schematic", "Schematic", "waypoints"], ["3d", "3D", "box"],
   ["bom", "BOM", "list"], ["checks", "Checks", "list-checks"], ["signoff", "Sign-off", "badge-check"], ["outputs", "Order", "shopping-cart"], ["rules", "Rules", "sliders-horizontal"],
-  ["simulate", "Simulate", "activity"], ["make", "Make", "wrench"], ["docs", "Docs", "file-text"], ["files", "Files", "folder"], ["history", "History", "history"],
+  ["simulate", "Simulate", "activity"], ["make", "Assembly", "wrench"], ["bringup", "Bring-up", "activity"], ["revisions", "Revisions", "git-branch"],
+  ["docs", "Docs", "file-text"], ["files", "Files", "folder"], ["history", "History", "history"],
 ];
-// Six places, each holding one or more views (Design: the board, schematic and 3D model ...).
+// Seven places, each holding one or more views (Design: the board, schematic and 3D model ...).
 export const PLACES = [
   ["overview", "Overview", "layout-grid", ["overview"]],
   ["design", "Design", "circuit-board", ["board", "schematic", "3d"]],
-  ["parts", "Parts", "list", ["bom", "outputs", "make"]],
+  ["parts", "Parts", "list", ["bom", "outputs"]],
   ["checks", "Checks", "list-checks", ["checks", "signoff", "rules"]],
   ["simulate", "Simulate", "activity", ["simulate"]],
+  ["bench", "Bench", "wrench", ["make", "bringup", "revisions"]],
   ["project", "Project", "folder", ["docs", "files", "history"]],
 ];
-const SUB = { board: "Board", schematic: "Schematic", "3d": "3D", bom: "BOM", outputs: "Order", checks: "Checks", signoff: "Sign-off", rules: "Design rules", simulate: "Simulate", make: "Make",
+const SUB = { board: "Board", schematic: "Schematic", "3d": "3D", bom: "BOM", outputs: "Order", checks: "Checks", signoff: "Sign-off", rules: "Design rules", simulate: "Simulate", make: "Assembly", bringup: "Bring-up", revisions: "Revisions",
   docs: "Docs", files: "Files", history: "History" };
 export const placeOf = (view) => (PLACES.find((p) => p[3].includes(view)) || PLACES[1])[0];
 export const tabKey = (i) => i < 9 ? `mod+${i + 1}` : null;
-const VIEWS = { overview: OverviewPanel, board: BoardView, schematic: SchematicView, "3d": Viewer3D, bom: BomView, checks: ChecksPanel, signoff: SignoffView, rules: RulesView, simulate: SimulateView, make: MakeView,
+const VIEWS = { overview: OverviewPanel, board: BoardView, schematic: SchematicView, "3d": Viewer3D, bom: BomView, checks: ChecksPanel, signoff: SignoffView, rules: RulesView, simulate: SimulateView, make: MakeView, bringup: BringUpPanel, revisions: RevisionsView,
   files: FilesPanel, history: HistoryPanel, outputs: OutputsPanel, docs: DocsPanel };
 const mark = (el, on, attr) => { el.classList.toggle("on", on); if (attr === "aria-current") { if (on) el.setAttribute(attr, "page"); else el.removeAttribute(attr); } else el.setAttribute(attr, String(on)); };
 const clock = (ms) => { const s = Math.max(0, Math.round(ms / 1000)), m = Math.floor(s / 60); return m >= 60 ? `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}` : `${m}:${String(s % 60).padStart(2, "0")}`; };
@@ -671,7 +675,8 @@ export class Workspace {
     });
   }
 
-  ask(text) { if (this.chatPane.classList.contains("collapsed")) this.toggleChat(); this.chat.prefill(text); }
+  // a message put in the chat for the user to send, or sent at once (now)
+  ask(text, now) { if (this.chatPane.classList.contains("collapsed")) this.toggleChat(); this.chat.prefill(text); if (now) this.chat.send(); }
   locate(where) {
     if (!where) return;
     if (where.sheet && !where.x && where.x !== 0) { this.show("schematic"); this.view("schematic").highlight({ refs: where.ref ? [where.ref] : [], sheet: where.sheet }); return; }

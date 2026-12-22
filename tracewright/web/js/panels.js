@@ -6,7 +6,7 @@ import { native, isNative } from "./native.js";
 import { state } from "./app.js";
 import { OrderPanel } from "./order.js";
 import { Compare } from "./compare.js";
-import { BringUpView } from "./bringup.js";
+import { changeRows, ofTheAppPath } from "./changes.js";
 import { SimView, simRuns, simState } from "./sims.js";
 
 const enc = encodeURIComponent;
@@ -178,12 +178,12 @@ export class HistoryPanel {
     let d;
     try { d = await api(`/api/projects/${enc(this.pid)}/history`); } catch (e) { toast(e.message, "error"); return; }
     clear(this.list);
+    this.latest = d.length ? d[0].hash : null;
     if (!d.length) this.list.appendChild(h("div.small.muted", { style: { padding: "14px" } }, "No history yet"));
     for (const c of d) {
       const who = /^(Claude|Before):/.test(c.message) ? "claude" : /^(Imported|Restored)/.test(c.message) ? "" : "user";
-      const stat = (c.stat || "").replace(/ files? changed/, " files").replace(/ insertions?\(\+\)/, " +").replace(/ deletions?\(-\)/, " −");
       const it = h("div.hitem", { onclick: () => { this.list.querySelectorAll(".hitem").forEach((x) => x.classList.remove("on")); it.classList.add("on"); this.show(c); } },
-        h("span.hdot." + who), h("div.grow", h("div.hm", c.message), h("div.hd", h("span", fmtTime(c.date)), stat ? h("span", stat) : null)));
+        h("span.hdot." + who), h("div.grow", h("div.hm", c.message), h("div.hd", h("span", fmtTime(c.date)))));
       this.list.appendChild(it);
     }
     const items = [...this.list.querySelectorAll(".hitem")], at = d.findIndex((c) => this.shownRev && c.hash === this.shownRev);
@@ -195,19 +195,26 @@ export class HistoryPanel {
 
   async show(c) {
     this.shownRev = c.hash;
-    const files = await api(`/api/projects/${enc(this.pid)}/history/${c.hash}`).catch(() => []);
+    const r = await api(`/api/projects/${enc(this.pid)}/history/${c.hash}/changes`).catch(() => ({}));
     if (this.shownRev !== c.hash) return;                  // another one was picked meanwhile
-    clear(this.view).appendChild(h("div", { style: { padding: "22px 26px" } },
-      h("h3", { style: { margin: "0 0 4px", fontSize: "var(--fs-lg)" } }, c.message), h("div.small.muted", `${c.hash} · ${new Date(c.date).toLocaleString()} · ${c.author}`),
-      h("div.row", { style: { margin: "16px 0 18px" } }, this.ws.p.has_pcb ? btn("git-branch", "Compare with now", { onclick: () => new Compare(this.ws, c).open() }, "primary") : null,
-        btn("rotate-ccw", "Restore", { onclick: async () => {
-        if (!await confirmDialog({ title: "Restore this version?", text: `Files return to ${c.hash}. The current state is saved first, so you can undo this.`, ok: "Restore" })) return;
-        const r = await api(`/api/projects/${enc(this.pid)}/history/restore`, { body: { rev: c.hash } });
-        toast(`Restored (checkpoint ${r.hash})`, "ok"); this.reload();
-      } })),
-      h("div.label", { style: { marginBottom: "6px" } }, `${files.length} file${files.length === 1 ? "" : "s"} changed`),
-      h("div", files.map(([st, f]) => h("div.row.small", { style: { padding: "4px 0", borderTop: "1px solid var(--line)" } },
-        h("span.badge." + (st === "A" ? "ok" : st === "D" ? "err" : "warn"), { style: { minWidth: "22px", justifyContent: "center" } }, st), icon(fileIcon(f), 13), h("span.mono", f))))));
+    const rows = changeRows(r), files = r.files || [], mine = files.filter(([, f]) => !ofTheAppPath(f)), app = files.length - mine.length;
+    const word = { A: "Added", D: "Removed", M: "Changed" };
+    const fileRow = ([st, f]) => h("button.hfile", { disabled: st === "D" || undefined, onclick: () => { this.ws.show("files"); const v = this.ws.view("files"); v.open && v.open(f); } },
+      icon(fileIcon(f), 14), h("span.ellipsis", f), h("em." + st, word[st] || "Changed"));
+    const older = this.latest !== c.hash;
+    clear(this.view).appendChild(h("div.hview",
+      h("div.hv-head", h("div.grow", h("h2", c.message), h("div.small.muted", new Date(c.date).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }))),
+        older && this.ws.p.has_pcb ? btn("columns-2", "Compare with now", { onclick: () => new Compare(this.ws, c).open() }, "sm") : null,
+        older ? btn("rotate-ccw", "Go back to this", { onclick: async () => {
+          if (!await confirmDialog({ title: "Go back to this version?", text: "The project's files return to how they were then. What you have now is saved first, so you can come back to it.", ok: "Go back" })) return;
+          const x = await api(`/api/projects/${enc(this.pid)}/history/restore`, { body: { rev: c.hash } });
+          toast("The project is back at that version", "ok"); this.shownRev = x.hash; this.reload();
+        } }, "sm") : null),
+      r.board && !r.board.error && r.base ? new Compare(this.ws, { hash: r.base }, { to: c.hash }).inline() : null,
+      rows.length ? h("dl.hv-rows", rows.map(([ic, t, text]) => h("div", h("dt", icon(ic, 14), t), h("dd", text))))
+        : h("p.muted", files.length ? "Only the app's own files changed." : "Nothing changed in this one."),
+      mine.length ? h("details.hv-files", { open: !rows.some((x) => x[1] === "Board" || x[1] === "Schematic") || undefined }, h("summary", `${mine.length} file${mine.length === 1 ? "" : "s"}`), mine.map(fileRow),
+        app ? h("div.small.muted.hv-app", `and ${app} of the app's own`) : null) : null));
   }
 }
 
@@ -293,9 +300,9 @@ export class DocsPanel {
     list.appendChild(h("div.listhead", h("b", "Brief & docs")));
     if (!docs.length) list.appendChild(h("div.small.muted", { style: { padding: "12px 14px" } }, "No documents yet."));
     const title = (n) => n.replace(/\.md$/, "").replace(/^(\w)/, (c) => c.toUpperCase()).replace(/-/g, " ");
-    const open = (path) => path === "docs/bring-up.md" ? new BringUpView(this.ws, clear(this.view)) : viewFile(this.ws, path, this.view);
+    const open = (path) => path === "docs/bring-up.md" ? this.ws.show("bringup") : viewFile(this.ws, path, this.view);
     const bu = docs.find((e) => e.path === "docs/bring-up.md");
-    if (bu) { docs.splice(docs.indexOf(bu), 1); docs.unshift({ ...bu, name: "Bring-up checklist", special: true }); }
+    if (bu) docs.splice(docs.indexOf(bu), 1);                       // it has a page of its own: Bench, Bring-up
     let first = null;
     for (const e of docs) {
       const it = h("div.fitem" + (e.special ? ".special" : ""), { onclick: () => { pick(it); this.current = e.path; open(e.path); } },

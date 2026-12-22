@@ -1971,6 +1971,52 @@ def make_app():
         rt.hub.emit("datasheets")
         return jresp({"saved": f})
 
+    @routes.post("/api/projects/{pid}/datasheets/card")
+    async def datacard_make(request):
+        """{ref}: a helper reads the part's data sheet and makes its card (the data sheet saved first when it is not)."""
+        from . import partinfo, datacard
+        from tw import datasheets
+        rt = app.rt(request.match_info["pid"])
+        ref = str((await request.json()).get("ref") or "")
+        look = lambda: partinfo.part_info(rt.p, rt.board() if rt.p.tw.has_pcb() else None, ref, True)
+        info = await asyncio.to_thread(look)
+        if not info:
+            return err(f"no part {ref}", 404)
+        busy = rt.__dict__.setdefault("cards_under_way", set())
+        k = info.get("mpn") or info.get("lcsc") or ref
+        if k in busy:
+            return err("Its card is being made", 409)
+        busy.add(k)
+        try:
+            if not info.get("datasheet_saved"):
+                try:
+                    info["datasheet_saved"] = await asyncio.to_thread(datasheets.fetch, rt.p.tw, info.get("datasheet") or "", info.get("mpn") or "", info.get("lcsc") or "")
+                except (ValueError, OSError) as e:
+                    return err(f"Its data sheet could not be saved: {e}")
+            c, odd = await datacard.make(app, rt, info)
+        except Exception as e:
+            app.log(f"data sheet card: {type(e).__name__}: {e}")
+            return err(f"No card: {str(e)[:200] or type(e).__name__}", 502)
+        finally:
+            busy.discard(k)
+        rt.hub.emit("datasheets")
+        return jresp({"card": c, "odd": odd})
+
+    @routes.get("/api/projects/{pid}/datasheets/page")
+    async def datasheet_page(request):
+        """One page of a data sheet in the project (?path=&page=), as a PDF."""
+        from . import datacard
+        rt = app.rt(request.match_info["pid"])
+        path = os.path.realpath(os.path.join(rt.p.root, request.query.get("path") or ""))
+        root = os.path.realpath(os.path.join(rt.p.root, "docs", "datasheets"))
+        if os.path.commonpath([path, root]) != root or not path.lower().endswith(".pdf") or not os.path.isfile(path):
+            return err("no such data sheet", 404)
+        try:
+            data = await asyncio.to_thread(datacard.one_page, path, int(request.query.get("page") or 1))
+        except Exception as e:
+            return err(str(e)[:200])
+        return web.Response(body=data, content_type="application/pdf", headers={"Cache-Control": "private, max-age=3600"})
+
     @routes.get("/api/projects/{pid}/simulate")
     async def simulate_get(request):
         """What the Simulate tab can run: the supply rails (voltage, declared current), the signal nets (fast ones
@@ -3007,6 +3053,27 @@ def make_app():
         rt = app.rt(request.match_info["pid"])
         return jresp(await asyncio.to_thread(history.changed_files, rt.p.root, request.match_info["rev"]))
 
+    rev_changes = {}                             # (project, git rev) -> what it changed (revs never change)
+
+    @routes.get("/api/projects/{pid}/history/{rev}/changes")
+    async def get_rev_changes(request):
+        """What a checkpoint changed against the one before it: the board, the schematic, the docs, the files."""
+        from . import turns
+        rt = app.rt(request.match_info["pid"])
+        rev = request.match_info["rev"]
+        if not re.fullmatch(r"[0-9a-fA-F]{4,40}", rev):
+            return err("not a checkpoint")
+        key = (rt.p.id, rev)
+        if key not in rev_changes:
+            def work():
+                r = history._git(rt.p.root, "rev-parse", "--short", rev + "~1")
+                base = r.stdout.strip() if r.returncode == 0 else ""
+                return (turns.summary(rt.p, base, rev) if base else {"files": history.changed_files(rt.p.root, rev)}) or {}
+            rev_changes[key] = await asyncio.to_thread(work)
+            if len(rev_changes) > 200:
+                rev_changes.pop(next(iter(rev_changes)))
+        return jresp(rev_changes[key])
+
     board_pictures = {}                          # (project, git rev) -> the board's picture then (revs never change)
 
     @routes.get("/api/projects/{pid}/board-at/{rev}")
@@ -3141,7 +3208,7 @@ def make_app():
 
     @routes.post("/api/projects/{pid}/bringup")
     async def bringup_post(request):
-        """A step's result on one board: {board, key, done?, value?, note?}; or {add_board: serial}."""
+        """A step's result on one board: {board, key, done?, value? | values?, ok?, note?}; or {add_board: serial}."""
         from . import bringup
         rt = app.rt(request.match_info["pid"])
         body = await request.json()
@@ -3153,7 +3220,8 @@ def make_app():
             d["current"] = str(body["select"])
             await asyncio.to_thread(bringup.save, rt.p.root, d)
             return jresp(await asyncio.to_thread(bringup.state, rt.p.root))
-        r = await asyncio.to_thread(bringup.record, rt.p.root, body.get("board") or "1", body["key"], body.get("done"), body.get("value"), body.get("note"))
+        r = await asyncio.to_thread(bringup.record, rt.p.root, body.get("board") or "1", body["key"], body.get("done"), body.get("value"), body.get("note"),
+                                    body.get("values") if isinstance(body.get("values"), list) else None, body.get("ok"))
         return jresp(r)
 
     @routes.get("/api/projects/{pid}/bringup/report")
@@ -3162,6 +3230,60 @@ def make_app():
         rt = app.rt(request.match_info["pid"])
         return web.Response(text=await asyncio.to_thread(bringup.report, rt.p.root), content_type="text/markdown",
                             headers={"Content-Disposition": _disposition(f"{rt.p.id}-bring-up-results.md", True)})
+
+    @routes.get("/api/projects/{pid}/revisions")
+    async def revisions_get(request):
+        """The change list of the revision under way, what differs from the board that was built, and the past ones."""
+        from . import respin, turns
+        rt = app.rt(request.match_info["pid"])
+
+        def work():
+            st = respin.state(rt.p.reload())
+            r = st["open"]
+            if r and r.get("base"):
+                st["changed"] = turns.summary(rt.p, r["base"], turns.head(rt.p.root)) or {}
+            return st
+        return jresp(await asyncio.to_thread(work))
+
+    @routes.post("/api/projects/{pid}/revisions")
+    async def revisions_post(request):
+        """{action: start (rev, items) | add (items) | edit (id, text, status?, cause?) | remove (id) | finish}"""
+        from . import respin
+        rt = app.rt(request.match_info["pid"])
+        body = await request.json()
+        p, a = rt.p.reload(), body.get("action")
+        try:
+            if a == "start":
+                rt.mark_self(10)
+                out = await asyncio.to_thread(respin.start, p, body.get("rev"), body.get("items"))
+                rt.user_changes.append(f"the user started rev {out['rev']}, from rev {out['from']} as built (checkpoint {out['base']}): its change list is in the revision tool")
+                if out["files"]:
+                    rt.hub.emit("schematic.changed", source="tracewright")
+            elif a == "add":
+                out = {"ids": await asyncio.to_thread(respin.add, p, body.get("items"))}
+            elif a == "edit":
+                out = await asyncio.to_thread(lambda: respin.update(p, body.get("id"), **{k: body[k] for k in ("text", "status", "cause", "change") if k in body}))
+            elif a == "remove":
+                out = {"ok": True}
+                await asyncio.to_thread(respin.remove, p, body.get("id"))
+            elif a == "finish":
+                out = await asyncio.to_thread(respin.finish, p)
+            else:
+                return err("action: start, add, edit, remove or finish")
+        except ValueError as e:
+            return err(str(e), 409)
+        rt.hub.emit("revisions")
+        return jresp(out)
+
+    @routes.get("/api/projects/{pid}/revisions/{rev}/list")
+    async def revisions_list(request):
+        from . import respin
+        rt = app.rt(request.match_info["pid"])
+        r = next((x for x in respin.load(rt.p.root)["revisions"] if x["rev"] == request.match_info["rev"]), None)
+        if r is None:
+            return err("no such revision", 404)
+        return web.Response(text=respin.as_markdown(r), content_type="text/markdown",
+                            headers={"Content-Disposition": _disposition(f"{rt.p.id}-changes-rev-{r['rev']}.md", True)})
 
     @routes.get("/api/projects/{pid}/overview")
     async def project_overview(request):
@@ -3413,6 +3535,36 @@ def make_app():
         rt.user_changes.append("the user took their sign-off back")
         rt.hub.emit("signoff", signoff=None)
         return jresp(await asyncio.to_thread(signoff.status, p))
+
+    @routes.get("/api/projects/{pid}/design-review")
+    async def design_review_get(request):
+        """The last independent review of the design and how each finding stands; running while one is under way."""
+        from . import reviewer
+        rt = app.rt(request.match_info["pid"])
+        d = await asyncio.to_thread(reviewer.load, rt.p.reload())
+        return jresp({**d, "running": bool(getattr(rt, "reviewing", False))})
+
+    @routes.post("/api/projects/{pid}/design-review")
+    async def design_review_post(request):
+        """{focus?}: the user asks for a review; its progress and findings arrive as design.review events."""
+        from . import reviewer
+        rt = app.rt(request.match_info["pid"])
+        body = await request.json() if request.can_read_body else {}
+        if getattr(rt, "reviewing", False):
+            return err("A review is under way already", 409)
+        if not rt.p.tw.has_sch():
+            return err("There is no schematic to review yet", 409)
+        rt.reviewing = True
+
+        async def go():
+            try:
+                await reviewer.design_review(app, rt, str(body.get("focus") or ""))
+            except Exception:                        # said to the app already, as a failed review
+                pass
+            finally:
+                rt.reviewing = False
+        rt.review_task = asyncio.create_task(go())
+        return jresp({"ok": True, "running": True})
 
     @routes.post("/api/projects/{pid}/waivers")
     async def waivers_post(request):
