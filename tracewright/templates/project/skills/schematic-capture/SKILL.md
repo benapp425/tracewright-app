@@ -25,6 +25,11 @@ in full: no need to read the engine's source. Say what connects, grouped by func
   `g.crystal(u, "XI", "XO", "Y16M", ["C18p", "C18p"])`, `g.net(u, pins, "I2C_SDA")`, `g.nc(u, pins)`.
 - Alone in a group: `g.led("+3V3", "R1k", "LED_R")`; a divider: `g.divider("VBAT", "VBAT_SENSE", "R100k", "R33k",
   cap="C100n", kind="analog")` (rail, resistor, the tap labelled, resistor, ground; the filter capacitor beside);
+  a signal through two-pin parts, on one line: `g.chain("SNS_N", "R470", "AMP_INN", "R10k", "AMP_OUT",
+  taps={"AMP_OUT": [("TP", None)]})` -- filters, feedback, sense lines, an LED (`g.chain("LED_RUN", "R1k", "LED_RUN_A",
+  "LED_G", "GND")`), a buck's output (`g.chain("SW", "L22u", "+5V", taps={"SW": [("D_SS34", "GND")], "+5V": [("C22u",
+  "GND")]})`): use it rather than placing the parts one by one; half a bridge: `g.bridge_leg("NMOS", "NMOS", "GATE_UH",
+  "GATE_UL", "PHASE_U", "+24V", shunt="SHUNT", sense=("SNS_U_P", "SNS_U_N"), caps=["C10u"])`;
   notes: `g.note("C2 22u keeps the LDO stable.", near="C2")`.
 - Notes come in two layers. On the sheet: one plain line an engineer reads at a glance, beside the part it is about:
   `g.note("Boot straps: IO2, IO8 high", near=r202, why="IO2 must be high at reset (ESP32-C3 data sheet ch. 4); IO8 ...")`.

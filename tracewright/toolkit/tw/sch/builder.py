@@ -370,6 +370,10 @@ class Design:
             with open(os.path.join(hw_dir, ".tracewright-nets.json"), "w") as f:
                 json.dump({"attrs": self.net_attrs}, f, indent=1)
         _no_duplicate_refs(self.p.sheets)
+        hung = {id(x[0]) for sh in self.p.sheets for x in sh.subsheets}
+        loose = [sh for sh in self.p.sheets if sh is not self.p.root and id(sh) not in hung]
+        for i, sh in enumerate(loose if self.p.root is not None else []):        # a sheet nobody put on the cover would hold nothing
+            self.p.root.subsheet(sh, (25.4 + 71.12 * (i % 3), 40.64 + 35.56 * (i // 3)), (50.8, 25.4), [])      # (finish composes it)
         for sh in self.p.sheets:
             sh.write(hw_dir)
         self.p.write_symbol_lib(os.path.join(hw_dir, "lib", f"{self.libname}.kicad_sym"))

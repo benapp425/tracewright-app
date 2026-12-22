@@ -985,11 +985,13 @@ def _bus_label_on_child(d, path, text, members, rep, shape="bidirectional"):
     placed = doc.__dict__.setdefault("bus_labels", [])             # this run's bus labels: two on one bus would join
     obstacles = [o[2] for o in _obstacles(doc, sh)] + [(min(a[0], b[0]) - MM // 2, min(a[1], b[1]) - MM // 2,
                                                           max(a[0], b[0]) + MM // 2, max(a[1], b[1]) + MM // 2) for _, a, b in doc.wires] + placed
+    frames = []
     for r in findall(doc.tree, "rectangle"):                       # block frames: a label must not cross one
         st, en = find(r, "start"), find(r, "end")
         if st and en:
             ax, ay, bx, by = (round(float(v) * UNIT) for v in (st[1], st[2], en[1], en[2]))
             ax, bx, ay, by = min(ax, bx), max(ax, bx), min(ay, by), max(ay, by)
+            frames.append((ax, ay, bx, by))
             m = MM // 2
             obstacles += [(ax - m, ay - m, bx + m, ay + m), (ax - m, by - m, bx + m, by + m),
                           (ax - m, ay - m, ax + m, by + m), (bx - m, ay - m, bx + m, by + m)]
@@ -1007,6 +1009,11 @@ def _bus_label_on_child(d, path, text, members, rep, shape="bidirectional"):
     starts = [(x1 + round((15.24 + 2.54 * k) * MM), y0 + j * PITCH) for k in range(0, 30, 2) for j in range(0, 40)]
     starts += [(x0 + k * PITCH, y1 + round(7.62 * MM) + j * PITCH) for j in range(0, 30) for k in range(0, 40, 2)]
     starts += [(round(20.32 * MM) + k * PITCH * 2, round(20.32 * MM) + j * PITCH) for j in range(0, 120) for k in range(0, 60)]
+    if text.startswith("{") and frames:                             # a bundle whose names stand apart: in a row under the blocks,
+        L, R, low = min(f[0] for f in frames), max(f[2] for f in frames), max(f[3] for f in frames)     # the same place on every
+        paper = {"A4": 210, "A3": 297, "A2": 420}.get(str(value(doc.tree, "paper", "A4")), 210) * MM     # sheet, not inside a block
+        if low + round(20 * MM) < paper:
+            starts = [(L + PITCH + k * PITCH, low + round(5.08 * MM) + j * 2 * PITCH) for j in range(0, 3) for k in range(0, max(1, (R - L) // PITCH))] + starts
     for a in starts:
         a = (a[0] // PITCH * PITCH, a[1] // PITCH * PITCH)
         end = (a[0] + stub, a[1])

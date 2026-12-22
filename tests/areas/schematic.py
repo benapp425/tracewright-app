@@ -1202,3 +1202,70 @@ def names_become_lines_where_a_line_reads_better():
     tees = wires._tees(segs)
     dots = [op[1] for op in g.ops if op[0] == "junction"]
     assert all(any(abs(t_[0] - k[0]) + abs(t_[1] - k[1]) < 0.01 for k in dots) for t_ in tees), (tees, dots)
+
+
+@test(needs=("kicad",))
+def chains_and_bridge_legs_are_drawn_as_a_person_draws_them():
+    """A signal through two-pin parts on one straight line, what hangs from it below and above, diodes the right way round;
+    half a bridge standing; parts asked for one by one joined straight under the net's name. KiCad's netlist is as asked and
+    nothing overlaps on the plot."""
+    from tw import env
+    from tw.netlist import Netlist
+    from tw.sch import Design, stock, finish
+    from tw.sch.builder import Part
+    from tw.sch.auto import Page
+    import glob
+    p = fixture_copy("chains")
+    for f in glob.glob(p.hw + "/*.kicad_sch"):
+        os.remove(f)
+    two = lambda sym, v: Part(stock("Device", sym), "Resistor_SMD:R_0402_1005Metric", v)
+    cat = {"R1k": two("R", "1k"), "R20k": two("R", "20k"), "C100n": two("C", "100n"), "C10u": two("C", "10u 50V"), "L22u": two("L", "22u"),
+           "LED": Part(stock("Device", "LED"), "LED_SMD:LED_0603_1608Metric", "green"), "DS": Part(stock("Device", "D_Schottky"), "Diode_SMD:D_SMA", "SS34"),
+           "TP": Part(stock("Connector", "TestPoint"), "TestPoint:TestPoint_Pad_D1.0mm", "TP"), "NMOS": Part(stock("Device", "Q_NMOS"), "Package_TO_SOT_SMD:TDSON-8-1", "BSC014"),
+           "SHUNT": Part(stock("Device", "R_Shunt"), "Resistor_SMD:R_2512_6332Metric", "2m"), "J": Part(stock("Connector", "Conn_01x04_Pin"), "Connector_PinHeader_2.54mm:PinHeader_1x04_P2.54mm_Vertical", "IO")}
+    d = Design(p.stem, title="Patterns")
+    d.root("Cover", paper="A4")
+    one, two_ = d.sheet("Bridge", "bridge.kicad_sch", "Bridge", paper="A4"), d.sheet("Sense", "sense.kicad_sch", "Sense", paper="A4")
+    a = Page(d, one, base=100, catalog=cat)                              # (neither sheet is put on the cover by hand)
+    g = a.group("PHASE U")
+    leg = g.bridge_leg("NMOS", "NMOS", "GATE_H", "GATE_L", "PHASE_U", "+24V", shunt="SHUNT", sense=("SNS_P", "SNS_N"), caps=["C10u", "C10u"])
+    g = a.group("BUCK OUTPUT")
+    buck = g.chain("SW", "L22u", "+5V", taps={"SW": [("DS", "GND")], "+5V": [("C10u", "GND")]})
+    g = a.group("IO")
+    j = g.part("J", "J")
+    g.power(j, "1", "+24V", flag=True)
+    g.power(j, "4", "GND", flag=True)
+    g.net(j, "2", "SW")
+    g.net(j, "3", "PHASE_U")
+    b = Page(d, two_, base=200, catalog=cat)
+    g = b.group("SENSE")
+    sense = g.chain("SNS_P", "R1k", "AMP_P", "R20k", "AMP_OUT", taps={"AMP_P": [("R20k", "+5V"), ("C100n", "GND")], "AMP_OUT": [("TP", None)]})
+    g.chain("SNS_N", "R1k", "AMP_N", "C100n", "GND")
+    g = b.group("LEDS")
+    led = g.chain("GATE_H", "R1k", "LED_A", "LED", "GND")
+    r = g.part("R1k", "R", rot=90)                                        # the same by hand
+    g.net(r, "1", "GATE_L")
+    g.net(r, "2", "LED_BLUE_ANODE")
+    x = g.part("LED", "D", rot=180)
+    g.net(x, "2", "LED_BLUE_ANODE")
+    g.power(x, "1", "GND")
+    assert not [op for op in g.ops if op[0] == "wire" and len(op[1]) > 2], "a line steps round its own name"
+    for q in (a, b):
+        q.layout()
+    d.write(p.hw)
+    s = finish(env.Project(p.root))
+    assert s["connections"] == "as asked" and s["plot"]["count"] == 0, (s["connections"], s["plot"])
+    nl = Netlist.load(os.path.join(p.build, p.stem + ".net"))
+    short = lambda ref, pin: (nl.net_of(ref, pin) or "").rsplit("/", 1)[-1]
+    q1, q2, rs, c1, c2 = leg
+    assert short(q1, "D") == "+24V" and short(q1, "S") == short(q2, "D") == "PHASE_U" and short(q2, "S") == short(rs, "1") == "PHASE_U_LS" and short(rs, "4") == "GND", leg
+    assert short(rs, "2") == "SNS_P" and short(rs, "3") == "SNS_N" and short(c1, "1") == "+24V"
+    assert short(buck[0], "1") == "SW" and short(buck[0], "2") == "+5V" and short(buck[1], "1") == "SW", buck       # the diode's cathode at the switch node
+    assert short(led[1], "2") == "LED_A" and short(led[1], "1") == "GND", led                                      # lit from the signal
+    assert short(sense[4], "1") == "AMP_OUT" and sense[4].startswith("TP") and short(sense[2], "2") in ("+5V", "AMP_P"), sense
+    for bad, say in ((("A", "R1k"), "net, part, net"),):
+        try:
+            g.chain(*bad)
+            raise SystemExit("drawn")
+        except ValueError as e:
+            assert say in str(e)
