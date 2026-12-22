@@ -405,21 +405,37 @@ def in_pour(pt, pour):
     return geom.inside(pt, pour["outline"]) and not any(geom.inside(pt, q) for q in pour["holes"])
 
 
+def _inside_and_edge(px, py, pts, reach):
+    """For the points of a grid (px, py: its columns' x and rows' y): inside the polygon or not, and how far its edge is, to
+    `reach` (farther counts as endless). Each edge touches only the rows it crosses and the points near it, so a ground pour of
+    thousands of corners takes a moment, not minutes."""
+    d = np.full((len(py), len(px)), np.inf)
+    flips = np.zeros((len(py), len(px) + 1), dtype=np.uint8)
+    for (ax, ay), (bx, by) in zip(pts, list(pts[1:]) + [pts[0]]):
+        j0, j1 = np.searchsorted(py, [min(ay, by) - reach, max(ay, by) + reach])
+        i0, i1 = np.searchsorted(px, [min(ax, bx) - reach, max(ax, bx) + reach])
+        if j1 > j0 and i1 > i0:
+            X, Y = np.meshgrid(px[i0:i1], py[j0:j1])
+            d[j0:j1, i0:i1] = np.minimum(d[j0:j1, i0:i1], R._seg_dist(X, Y, ax, ay, bx, by))
+        rows = np.nonzero((ay > py) != (by > py))[0]
+        if len(rows):
+            x = (bx - ax) * (py[rows] - ay) / (by - ay) + ax
+            np.bitwise_xor.at(flips, (rows, np.searchsorted(px, x)), 1)            # every point left of it changes sides
+    inside = np.bitwise_xor.accumulate(flips[:, ::-1], axis=1)[:, ::-1][:, 1:].astype(bool)
+    return inside, d
+
+
 def pour_cells(B, pour, inset=0.35):
     """Where a track or via may join a small pour: the ring of cells `inset` inside its edge, and a coarse grid across it
     (for a via coming down into it). Cached on the board."""
     cache = B.__dict__.setdefault("_pour_cells", {})
-    key = id(pour)
-    got = cache.get(key)
+    key = (pour["net"], pour["layer"], len(pour["outline"]), hash(tuple(tuple(q) for q in pour["outline"])), len(pour["holes"]))
+    got = cache.get(key)                                 # (by what it is: a pour made up on the spot has no lasting id)
     if got is None:
         x0, y0, x1, y1 = geom.bbox(pour["outline"])
         j0, j1, i0, i1 = B._window(x0, y0, x1, y1)
         PX, PY = B.GX[j0:j1, i0:i1], B.GY[j0:j1, i0:i1]
-        d = np.full(PX.shape, np.inf)
-        pts = pour["outline"]
-        for k in range(len(pts)):
-            d = np.minimum(d, R._seg_dist(PX, PY, *pts[k], *pts[(k + 1) % len(pts)]))
-        inside = R._poly_dist(PX, PY, pts) == 0
+        inside, d = _inside_and_edge(PX[0], PY[:, 0], [tuple(q) for q in pour["outline"]], inset + 0.1)
         for ins in (inset, 0.15, 0.05):                 # a narrow piece: as far in as it goes
             m = inside & (d >= ins)
             for q in pour["holes"]:

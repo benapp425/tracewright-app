@@ -90,7 +90,11 @@ export class GuidedCanvas {
       h("span.gd-num", this.filled(k) ? icon("check", 11) : String(i + 1)), h("span.gd-st", h("b", t), h("em", this.brief(k))),
       this.news.has(k) ? h("i.gd-new", { "data-tip": "Changed by Claude" }) : k === "floorplan" && bad ? h("i.gd-new.bad", { "data-tip": `${bad} overlapping` }) : null)));
     const body = h("div.gd-body." + this.step);
-    const keep = this.body && this.body.dataset.step === this.step ? this.body.scrollTop : 0;
+    // drawn again, the page stays where it was read: the row at the top of the view keeps its place on the screen
+    const ROWS = ".gd-rq, tr, .gd-card", old = this.body && this.body.dataset.step === this.step && this.body.isConnected && this.body.scrollTop ? this.body : null;
+    const topOf = (b, el) => el.getBoundingClientRect().top - b.getBoundingClientRect().top;
+    const keep = old ? old.scrollTop : 0, was = old ? [...old.querySelectorAll(ROWS)] : [];
+    const at = was.findIndex((el) => topOf(old, el) >= 0), off = at >= 0 ? topOf(old, was[at]) : 0;
     body.dataset.step = this.step;
     if (this.step === "requirements") body.append(...[this.reqCard(c.requirements || { items: [] }), this.planCard(c.plan)].filter(Boolean));
     else if (this.step === "diagram") body.append(this.diagramCard(c.diagram));
@@ -99,6 +103,8 @@ export class GuidedCanvas {
     this.body = body;
     clear(this.el).append(...[steps, c.feasibility && c.feasibility.length ? this.feasCard(c.feasibility) : null, body, this.startBar(c)].filter(Boolean));
     body.scrollTop = keep;
+    const same = at >= 0 ? body.querySelectorAll(ROWS)[at] : null;
+    if (same) body.scrollTop += topOf(body, same) - off;
     this.fit();
     if (fpFocus && this.fpView && this.fpView.el.isConnected) this.fpView.el.focus({ preventScroll: true });
     this.ws.guidedChanged && this.ws.guidedChanged(this.hasContent, c.phase);

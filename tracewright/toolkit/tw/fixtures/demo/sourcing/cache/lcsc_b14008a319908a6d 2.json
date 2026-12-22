@@ -1,0 +1,30 @@
+{
+ "lcsc": "C25131",
+ "mpn": "0402WGF680JTCE",
+ "brand": "UNI-ROYAL",
+ "name": "RES 68\u03a9 \u00b11% 62.5mW 0402",
+ "category": "Chip Resistor - Surface Mount",
+ "package": "0402",
+ "price_1": 0.0011,
+ "discontinued": null,
+ "datasheet": "https://datasheet.lcsc.com/datasheet/pdf/0a975aaa49b7c97f38a963127be4a823.pdf?productCode=C25131",
+ "description": "68\u03a9 \u00b11% 62.5mW 0402 Thick Film Resistor",
+ "images": [
+  "https://assets.lcsc.com/images/lcsc/900x900/20221229_UNI-ROYAL-Uniroyal-Elec-0402WGF680JTCE_C25131_front.jpg",
+  "https://assets.lcsc.com/images/lcsc/900x900/20221229_UNI-ROYAL-Uniroyal-Elec-0402WGF680JTCE_C25131_back.jpg",
+  "https://assets.lcsc.com/images/lcsc/900x900/20221229_UNI-ROYAL-Uniroyal-Elec-0402WGF680JTCE_C25131_blank.jpg"
+ ],
+ "params": {
+  "Resistance": "68\u03a9",
+  "Power(Watts)": "62.5mW",
+  "Voltage Rating": "50V",
+  "Type": "Thick Film Resistor",
+  "Temperature Coefficient": "\u00b1100ppm/\u2103",
+  "Tolerance": "\u00b11%",
+  "Operating Temperature": "-55\u2103~+155\u2103"
+ },
+ "_query": "C25131",
+ "_kind": "lcsc",
+ "_epoch": 1797929574.042007,
+ "_utc": "2026-12-22T08:52:54Z"
+}

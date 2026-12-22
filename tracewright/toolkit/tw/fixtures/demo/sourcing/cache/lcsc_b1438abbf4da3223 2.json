@@ -1,0 +1,29 @@
+{
+ "lcsc": "C25867",
+ "mpn": "0402WGF1501TCE",
+ "brand": "UNI-ROYAL",
+ "name": "RES 1.5k\u03a9 \u00b11% 62.5mW 0402",
+ "category": "Chip Resistor - Surface Mount",
+ "package": "0402",
+ "price_1": 0.0018,
+ "discontinued": null,
+ "datasheet": "https://datasheet.lcsc.com/datasheet/pdf/0a975aaa49b7c97f38a963127be4a823.pdf?productCode=C25867",
+ "description": "1.5k\u03a9 \u00b11% 62.5mW 0402 Thick Film Resistor",
+ "images": [
+  "https://assets.lcsc.com/images/lcsc/900x900/20221229_UNI-ROYAL-Uniroyal-Elec-0402WGF1501TCE_C25867_front.jpg",
+  "https://assets.lcsc.com/images/lcsc/900x900/20221229_UNI-ROYAL-Uniroyal-Elec-0402WGF1501TCE_C25867_back.jpg"
+ ],
+ "params": {
+  "Power(Watts)": "62.5mW",
+  "Resistance": "1.5k\u03a9",
+  "Voltage Rating": "50V",
+  "Type": "Thick Film Resistor",
+  "Temperature Coefficient": "\u00b1100ppm/\u2103",
+  "Tolerance": "\u00b11%",
+  "Operating Temperature": "-55\u2103~+155\u2103"
+ },
+ "_query": "C25867",
+ "_kind": "lcsc",
+ "_epoch": 1797929574.42672,
+ "_utc": "2026-12-22T08:52:54Z"
+}

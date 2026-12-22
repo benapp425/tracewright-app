@@ -546,7 +546,15 @@ def routing_space_regions_and_layer_plan():
     assert not [v for v in b.vias if geom.inside((v.x, v.y), zone["TW region Under U2"].outline[0])]
     assert not [t for t in b.tracks if geom.inside(t.a, zone["TW region Antenna"].outline[0]) or geom.inside(t.b, zone["TW region Antenna"].outline[0])]
     d = kicad.drc(p.pcb, os.path.join(p.build, "drc.json"))
-    assert not [v for v in d["violations"] if v["type"] not in ("via_dangling",)], [(v["description"], [(i["description"], i.get("pos")) for i in v["items"]]) for v in d["violations"]][:4]
+    from tw.checks.kicad_reports import pour_stops_at          # (KiCad 10.0.9 counts a pour that ends on the border)
+    assert not [v for v in d["violations"] if v["type"] not in ("via_dangling",) and not pour_stops_at(b, v)], [(v["description"], [(i["description"], i.get("pos")) for i in v["items"]]) for v in d["violations"]][:4]
+    told = {"type": "items_not_allowed", "description": "Items not allowed (keepout area 'TW region HV')", "items": [{"description": "Zone 'GND pour' [GND] on F.Cu and B.Cu, priority 0"}]}
+    assert pour_stops_at(b, told) and not pour_stops_at(b, {**told, "items": [{"description": "Track [GND] on F.Cu"}]})
+    for z in b.zones:                                    # a pour that does run into it stays an error
+        if z.net == "GND" and not z.is_rule_area:
+            z.fills = {**z.fills, "F.Cu": z.fills.get("F.Cu", []) + [[(101, 126), (111, 126), (111, 133), (101, 133)]]}
+    assert not pour_stops_at(b, told)
+    b = Board.load(p.pcb)
     assert [x["text"] for x in regions.listing(p, b)] == ["Under U2: no vias", "Antenna: no tracks or vias", "HV: 0.6 mm between nets, no pour"]
     assert client.apply(p, regions.remove(p, "Antenna"), live=False)["ok"]
     assert "TW region Antenna" not in {z.name for z in Board.load(p.pcb).zones}

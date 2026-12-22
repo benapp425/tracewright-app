@@ -457,10 +457,18 @@ async def floorplan_turn_lock_nudge_and_keepouts(t):
         await plan_step(t.page, "requirements", "document.querySelectorAll('.gd-rq').length === 30")
         top = await t.page.js("(() => { const sc = document.querySelector('.gd-body'); sc.scrollTop = 300; return sc.scrollTop; })()")
         check(top > 200, f"the requirements did not scroll ({top})")
+        # where the row being read stands on the screen (the scroll offset alone moves when something above it settles)
+        row = "(() => { const b = document.querySelector('.gd-body.requirements'), t = b.getBoundingClientRect().top; const r = [...b.querySelectorAll('.gd-rq')]; window.__row = window.__row ?? r.findIndex((x) => x.getBoundingClientRect().top >= t); return Math.round(r[window.__row].getBoundingClientRect().top - t); })()"
+        top = await t.page.js(row)
+        for _ in range(12):                                 # the page just opened: its panels and fonts have to settle first
+            await asyncio.sleep(0.3)
+            was, top = top, await t.page.js(row)
+            if was == top:
+                break
         t.s.patch(f"api/projects/{t.pid}/canvas/floorplan", {"id": "power", "x": 13, "y": 26})
         await t.page.wait("document.querySelector('.gd-step[data-step=floorplan] .gd-new')", 10)
-        now = await t.page.js("document.querySelector('.gd-body.requirements').scrollTop")
-        check(abs(now - top) < 2, f"the page jumped from {top} to {now}")
+        now = await t.page.js(row)
+        check(abs(now - top) < 3, f"the row being read jumped from {top} to {now}")
         await plan_step(t.page, "floorplan", "document.querySelector('.fp-svg .fp-board')")
         await asyncio.sleep(0.4)
         await fp_click(t.page, "mcu")

@@ -1,0 +1,36 @@
+{
+ "lcsc": "C2286",
+ "mpn": "KT-0603R",
+ "brand": "Hubei KENTO Elec",
+ "name": "LED RED WATER CLEAR 0603 SMD",
+ "category": "LED Indication - Discrete",
+ "package": "0603",
+ "price_1": 0.0077,
+ "discontinued": null,
+ "datasheet": "https://datasheet.lcsc.com/datasheet/pdf/011ec3e8cb1e825f6961d29bc4db4c7a.pdf?productCode=C2286",
+ "description": "Red 645nm LED Indication - Discrete 2.4V 0603",
+ "images": [
+  "https://assets.lcsc.com/images/lcsc/900x900/20251025_Hubei-KENTO-Elec-KT-0603R_C2286_front.jpg",
+  "https://assets.lcsc.com/images/lcsc/900x900/20251025_Hubei-KENTO-Elec-KT-0603R_C2286_back.jpg",
+  "https://assets.lcsc.com/images/lcsc/900x900/20251025_Hubei-KENTO-Elec-KT-0603R_C2286_blank.jpg"
+ ],
+ "params": {
+  "Installation method": "-",
+  "Color Temperature": "-",
+  "Peak Wavelength": "645nm",
+  "Lens Color": "Water Clear",
+  "Luminous Intensity": "300mcd",
+  "Viewing Angle": "120\u00b0",
+  "Forward Current": "20mA",
+  "Illumination Color": "Red",
+  "Lamp Holder Type": "1.6mm x 0.8mm square LED",
+  "Voltage - Forward(Vf)": "1.8V~2.4V",
+  "Operating Temperature": "-40\u2103~+85\u2103",
+  "Wavelength": "615nm~630nm",
+  "Diode Configuration": "Discrete Diode"
+ },
+ "_query": "C2286",
+ "_kind": "lcsc",
+ "_epoch": 1797929573.832881,
+ "_utc": "2026-12-22T08:52:53Z"
+}

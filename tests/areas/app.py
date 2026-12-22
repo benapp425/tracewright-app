@@ -1007,7 +1007,8 @@ def _browser(part):
     out = os.environ.get("TW_UI_OUT") or os.path.join(TMP, "ui")
     r = subprocess.run([sys.executable, os.path.join(ROOT, "tests", "ui_tests.py"), "--out", out, "--shard", f"{part}/3"],
                        capture_output=True, text=True, timeout=850)
-    assert r.returncode == 0, (r.stdout + r.stderr)[-2500:]
+    bad = [l.strip() for l in r.stdout.splitlines() if l.strip().startswith("FAIL")]
+    assert r.returncode == 0, "; ".join(bad) or (r.stdout + r.stderr)[-2500:]
 
 
 @test(needs=("chrome", "kicad"))

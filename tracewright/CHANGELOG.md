@@ -44,6 +44,8 @@ The whole app redrawn, a better model with better tools behind it, and the engin
 - A pin moved to one in another section of a chip drawn in several, which the schematic could not draw, left a half-made pin plan behind.
 - The clearance to big round pads (mounting holes) could come out 0.02 mm short.
 - Bring-up steps take readings in dBm, ppm, rpm and more, and °C however it is typed.
+- On KiCad 10.0.9, a pour that ends on the border of an area without pours was called an error.
+- Joining a loose pad to a big ground pour could take minutes; it takes a moment.
 - Loose pour islands are judged through thermal reliefs, tracks and neighbouring pours, as KiCad does.
 
 ## [2.0.0] - 2026-10-27

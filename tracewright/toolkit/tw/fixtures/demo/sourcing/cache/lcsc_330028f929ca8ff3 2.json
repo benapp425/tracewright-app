@@ -1,0 +1,27 @@
+{
+ "lcsc": "C12891",
+ "mpn": "CL31A226KAHNNNE",
+ "brand": "Samsung Electro-Mechanics",
+ "name": "CAP CER 22uF 25V X5R 1206",
+ "category": "Ceramic Capacitors",
+ "package": "1206",
+ "price_1": 0.0807,
+ "discontinued": null,
+ "datasheet": "https://datasheet.lcsc.com/datasheet/pdf/02336ea48ea44ca18c72517dd3cb7b47.pdf?productCode=C12891",
+ "description": "22uF \u00b110% 25V Ceramic Capacitor X5R 1206",
+ "images": [
+  "https://assets.lcsc.com/images/lcsc/900x900/20230217_Samsung-Electro-Mechanics-CL31A226KAHNNNE_C12891_front.jpg",
+  "https://assets.lcsc.com/images/lcsc/900x900/20230217_Samsung-Electro-Mechanics-CL31A226KAHNNNE_C12891_back.jpg",
+  "https://assets.lcsc.com/images/lcsc/900x900/20230217_Samsung-Electro-Mechanics-CL31A226KAHNNNE_C12891_blank.jpg"
+ ],
+ "params": {
+  "Capacitance": "22uF",
+  "Temperature Coefficient": "X5R",
+  "Tolerance": "\u00b110%",
+  "Voltage Rating": "25V"
+ },
+ "_query": "C12891",
+ "_kind": "lcsc",
+ "_epoch": 1797929573.009173,
+ "_utc": "2026-12-22T08:52:53Z"
+}

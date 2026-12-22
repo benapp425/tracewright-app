@@ -1,6 +1,8 @@
 """KiCad's own checks: ERC, DRC (with zone refill) and schematic <-> board parity."""
 import collections, re
 
+from .. import geom
+
 from . import check, Finding, examined, plural, NotApplicable
 
 # DRC types that are style advice rather than defects (reported as info)
@@ -30,6 +32,22 @@ def _printed(violations):
         k = (t, tuple(sorted(set(silk))))
         notes.setdefault(k, [items[0], 0])[1] += 1
     return notes, rest
+
+
+def pour_stops_at(board, v):
+    """KiCad 10.0.9 reports a pour that ends exactly on the border of an area without pours as copper inside it, which is how
+    KiCad itself fills it. True when every fill of that net, measured, stays out of the area (to 0.01 mm)."""
+    m = re.search(r"keepout area '([^']+)'", v.get("description", ""))
+    items = [i.get("description", "") for i in v.get("items", [])]
+    if v.get("type") != "items_not_allowed" or not m or not items or not all(i.startswith("Zone ") for i in items):
+        return False
+    areas = [pl for z in board.zones if z.is_rule_area and z.name == m.group(1) for pl in z.outline]
+    nets = {n for i in items for n in re.findall(r"\[([^\]]+)\]", i)}
+    fills = [pl for z in board.zones if not z.is_rule_area and (z.net in nets or z.net.rsplit("/", 1)[-1] in nets) for ps in z.fills.values() for pl in ps]
+    edge = lambda q, pl: min(geom.seg_point_dist(q, a, b) for a, b in zip(pl, list(pl[1:]) + [pl[0]]))
+    deep = lambda q, pl: geom.inside(q, pl) and edge(q, pl) > 0.01
+    return bool(areas and fills) and not any(deep(q, a) for f in fills for q in f for a in areas) and \
+        not any(deep(q, f) for a in areas for q in a for f in fills)
 
 
 def _where(item, extra=None):
@@ -93,6 +111,8 @@ def drc(ctx):
                            _where(item, {"type": t, "ref": refs[0]}), key=f"drc:{t}:{':'.join(refs)}"))
     for v in rest:
         t = v.get("type", "")
+        if t == "items_not_allowed" and ctx.available("pcb") and pour_stops_at(ctx.board, v):
+            continue
         sev = "info" if t in INFO_TYPES else ("warning" if t in WARN_TYPES or v.get("severity") == "warning" else "error")
         items = v.get("items", [])
         desc = "; ".join(i.get("description", "")[:80] for i in items[:2])
