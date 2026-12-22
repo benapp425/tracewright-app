@@ -24,6 +24,10 @@ STEER_HEAD = ("[The user sent this while you were working. Take it into account 
               "the plan, update the agenda.]\n\n")
 # Claude Code's own to-do tools: the agenda tool replaces them, so the user sees one checklist.
 MAX_MESSAGE_BYTES = 64 * 1024 * 1024   # the largest single message the CLI may send (pictures in tool results)
+# The parts of Claude Code this work uses. Everything it could do comes with a description Claude reads on every step, so
+# what a board never needs (notebooks, worktrees, scheduling, its own planning) stays out.
+BUILTIN = ["Bash", "Read", "Write", "Edit", "Glob", "Grep", "WebSearch", "WebFetch", "Skill", "AskUserQuestion", "Agent",
+           "Monitor", "TaskOutput", "TaskStop"]
 NOT_TOOLS = ["TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet"]
 DANGEROUS = re.compile(r"\b(sudo|rm\s+-rf?\s+[/~]|mkfs|dd\s+if=|shutdown|reboot|chmod\s+-R\s+777|curl[^|]*\|\s*(ba)?sh|"
                        r"wget[^|]*\|\s*(ba)?sh|:\(\)\s*\{)", re.I)
@@ -410,6 +414,8 @@ class AgentManager:
             system_prompt={"type": "preset", "preset": "claude_code", "append": prompts.system_append(p)},
             setting_sources=["project"],
             mcp_servers={"tw": server},
+            strict_mcp_config=True,                        # not the connectors of the user's own Claude account
+            tools=BUILTIN,
             allowed_tools=tool_names,
             permission_mode=s.get("permission_mode") or "acceptEdits",
             can_use_tool=self._can_use_tool,

@@ -131,7 +131,7 @@ async def _generate(settings, prompt):
     if key:
         env["ANTHROPIC_API_KEY"] = key
     opts = ClaudeAgentOptions(model=models.resolve(settings.get("fast_model")), system_prompt=SYSTEM, tools=[], max_turns=1,
-                              setting_sources=[], env=env, effort="low")
+                              strict_mcp_config=True, setting_sources=[], env=env, effort="low")
     text, err = "", None
     async for m in query(prompt=prompt, options=opts):
         if isinstance(m, AssistantMessage):

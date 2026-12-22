@@ -69,7 +69,7 @@ async def _one(app, rt, question, server):
     builtin = ["Read", "Grep", "Glob"] + (["WebSearch", "WebFetch"] if s.get("allow_web") else [])
     opts = ClaudeAgentOptions(cwd=rt.p.root, model=models.resolve(s.get("lookup_model")) or models.SONNET, system_prompt=SYSTEM,
                               tools=builtin, allowed_tools=builtin + ["mcp__tw__parts"], mcp_servers={"tw": server},
-                              max_turns=MAX_TURNS, setting_sources=[], env=env, effort="low", max_buffer_size=64 * 1024 * 1024)
+                              max_turns=MAX_TURNS, strict_mcp_config=True, setting_sources=[], env=env, effort="low", max_buffer_size=64 * 1024 * 1024)
     said, cost, err = "", 0.0, None
     async for m in query(prompt=question, options=opts):
         if isinstance(m, AssistantMessage) and not m.parent_tool_use_id:

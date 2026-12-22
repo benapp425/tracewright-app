@@ -99,7 +99,7 @@ async def review(settings, text):
     key = (settings.get("anthropic_api_key") or "").strip()
     if key:
         env["ANTHROPIC_API_KEY"] = key
-    opts = ClaudeAgentOptions(model=model, system_prompt=SYSTEM, tools=[], max_turns=1, setting_sources=[], env=env)
+    opts = ClaudeAgentOptions(model=model, system_prompt=SYSTEM, tools=[], max_turns=1, strict_mcp_config=True, setting_sources=[], env=env)
     out, cost, err = "", None, None
     async for m in query(prompt=text, options=opts):
         if isinstance(m, AssistantMessage):
@@ -237,7 +237,7 @@ async def design_review(app, rt, focus=""):
     opts = ClaudeAgentOptions(cwd=p.root, model=models.resolve(s.get("model")), system_prompt=DESIGN_SYSTEM, tools=builtin,
                               allowed_tools=builtin + [f"mcp__tw__{n}" for n in READ_TOOLS],
                               mcp_servers={"tw": agent_tools.subset(rt, app, READ_TOOLS)}, max_turns=REVIEW_TURNS,
-                              setting_sources=[], env=env, effort="high", max_buffer_size=64 * 1024 * 1024)
+                              strict_mcp_config=True, setting_sources=[], env=env, effort="high", max_buffer_size=64 * 1024 * 1024)
     ask = f"Review the board in {p.root}." + (f" Look especially hard at: {focus}" if focus.strip() else "")
     hub.emit("design.review", state="running", steps=0)
     said, cost, err, steps, t0 = "", 0.0, None, 0, time.time()
