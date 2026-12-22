@@ -1270,7 +1270,7 @@ def _diff(before, after, limit=6):
 STALE = re.compile(r"sheet[- ]pins?|hierarchical|global (labels?|nets?)|wired sheet to sheet|off-?page|same name are", re.I)
 
 
-def convert(sch, target, write=True, workdir=None, bundle_min=4, arrange=True):
+def convert(sch, target, write=True, workdir=None, bundle_min=4, arrange=True, rails=()):
     """Redraw the schematic in `target` style ('flat' or 'hierarchical'). Returns a report:
     {"ok", "style" (before), "target", "changed" (files), "proof", "report", "message"}; ok is False
     (and nothing written) when the conversion is refused or the proof fails."""
@@ -1317,7 +1317,7 @@ def convert(sch, target, write=True, workdir=None, bundle_min=4, arrange=True):
             if src is None:
                 with open(d.sch, encoding="utf-8") as fh:
                     src = fh.read()
-            arranged, crep = cover.arrange(src)
+            arranged, crep = cover.arrange(src, rails)
             rep["cover"] = crep
             if crep.get("arranged"):
                 new[d.sch] = arranged

@@ -24,12 +24,19 @@ def finish(project, erc=True, plot=True):
         out["sheets"].append(os.path.basename(f))
     progress(f"finish: {len(out['sheets'])} sheets upgraded")
     want = ((getattr(project, "cfg", None) or {}).get("schematic") or {}).get("style")
+    rows = _rails(project) if len(out["sheets"]) > 1 else []
     if want in style.STYLES:
         from . import conventions
         bundles = conventions.get(getattr(project, "cfg", None) or {}).get("bundles", "bus")
-        r = style.convert(project.sch, want, bundle_min=4 if bundles == "bus" else 0)
+        r = style.convert(project.sch, want, bundle_min=4 if bundles == "bus" else 0, rails=rows)
         out["style"] = {"ok": r["ok"], "message": r["message"]}
         progress(f"finish: {want} style: {r['message'][:120]}")
+        redrawn = bool(r["changed"])
+    else:
+        redrawn = False
+    if not redrawn and len(out["sheets"]) > 1:          # (a redraw composes the cover itself)
+        from . import cover
+        out["cover"] = cover.apply(project, rows)
     net = os.path.join(project.build, f"{project.stem}.net")
     kicad.netlist(project.sch, net)
     want = os.path.join(project.hw, ".tracewright-nets.json")
@@ -67,6 +74,18 @@ def finish(project, erc=True, plot=True):
         pass
     progress(summary(out))
     return out
+
+
+def _rails(project):
+    """The supplies for the cover's table; an empty table when the netlist cannot be read."""
+    from . import cover
+    try:
+        os.makedirs(project.build, exist_ok=True)
+        kicad.netlist(project.sch, os.path.join(project.build, f"{project.stem}.net"))
+        return cover.rails(project)
+    except Exception as e:
+        progress(f"finish: no supply table ({type(e).__name__}: {e})"[:200])
+        return []
 
 
 def progress(line):

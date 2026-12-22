@@ -166,9 +166,10 @@ export class SimulateView {
     // each takes a second or two, so the first answer comes by itself, and again when another rail or net is picked
     const b = h("button.btn.sm.sm-run", { onclick: () => run(b) }, icon("play", 12), "Run");
     const row = h("div.sm-ctl", items, b);
-    for (const s of row.querySelectorAll("select")) s.addEventListener("change", () => run(b));
+    const quick = this.tab !== "circuit";                  // a circuit waits for what to put on it
+    if (quick) for (const s of row.querySelectorAll("select")) s.addEventListener("change", () => run(b));
     body.appendChild(row);
-    if (!this.res[this.tab] && !this.tried[this.tab]) { this.tried[this.tab] = true; setTimeout(() => run(b), 0); }
+    if (quick && !this.res[this.tab] && !this.tried[this.tab]) { this.tried[this.tab] = true; setTimeout(() => run(b), 0); }
     if (note) body.appendChild(h("div.sm-note", note));
     return row;
   }

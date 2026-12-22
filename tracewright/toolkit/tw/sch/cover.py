@@ -1,14 +1,17 @@
-"""The cover page (the root sheet) arranged once the hierarchy is drawn: each sheet symbol as tall and wide as its pins
-need, the sheet symbols in page order in rows, then the cover's own blocks and texts (mechanical parts, contents,
-notes), nothing on anything else, clear of the title block, on the smallest paper that holds it.
+"""The cover page (the root sheet), composed the way an engineer opens a drawing set: the board's name and what it is,
+then its block diagram -- the sheets as boxes, the one the others hang on in the middle, inputs and power on its left,
+the rest on its right, joined by straight lines, each box saying what is on that sheet and its page -- and under it the
+general notes and the mechanical parts. On the smallest paper that holds it, clear of the title block.
 
-A script places its sheet symbols before it knows their pins; the hierarchy adds the pins afterwards, so boxes grew
-over each other and over the contents. This runs inside style.convert, before KiCad's netlist proof: an arrangement
-that changed a connection is never written.
+A script places its sheet symbols before it knows their pins, and says the board's name, the contents and the notes as
+plain texts; this puts them in their places. It runs inside style.convert, before KiCad's netlist proof, so an
+arrangement that changed a connection is never written. A cover with circuitry of its own wired to its sheets keeps its
+drawing: its parts are only moved apart (_shelve).
 
-    arrange(text) -> (text, report)        the root sheet's file, rearranged
+    arrange(text) -> (text, report)        the root sheet's file, composed
+    apply(project) -> report               the same for a project whose sheets are already as they should be
 """
-import re
+import math, os, re
 from .. import sexp, font
 
 PAPERS = (("A4", 297.0, 210.0), ("A3", 420.0, 297.0), ("A2", 594.0, 420.0), ("A1", 841.0, 594.0))
@@ -118,8 +121,15 @@ def _key(pt):
     return (round(pt[0], 2), round(pt[1], 2))
 
 
-def arrange(text):
-    """The root sheet's file text, rearranged (see the module doc), and a short report."""
+def arrange(text, rails=()):
+    """The root sheet's file text, composed (see the module doc), and a short report. rails: the supplies to list, as
+    rails() gives them."""
+    done = _compose(text, rails)
+    return done if done else _shelve(text)
+
+
+def _shelve(text):
+    """Sheets, blocks and texts moved apart, row by row, each as it was drawn: for a cover with circuitry of its own."""
     tree = sexp.parse(text)
     top = tree[1:]
     sheets = [n for n in top if isinstance(n, list) and n and n[0] == "sheet"]
@@ -347,3 +357,565 @@ def arrange(text):
 def _uuid_str():
     import uuid
     return str(uuid.uuid4())
+
+
+# ----------------------------------------------------------------------------- the composed cover
+BOX_W, HUB_W = 58.42, 63.5                   # a sheet's box; the middle one
+CHANNEL = 20.32                              # between the columns of the diagram
+OUTER = 30.48                                # beside a box with labelled stubs on its outer side
+ROW_GAP = 15.24                              # between boxes of a column (the next one's name sits in it)
+NOTES_W, RAILS_W = 96.52, 88.9               # the columns under the diagram
+TEXT_LINE = 2.0955                           # KiCad's line pitch at 1.27 mm
+INPUT_WORDS = re.compile(r"USB|POWER|BATT|SUPPLY|INPUT|MAINS|CHARG|SOLAR|DEBUG|SWD|JTAG|PROG|SENSOR|BUTTON|ENCODER", re.I)
+HUB_WORDS = re.compile(r"MCU|CPU|SOC|FPGA|PROCESSOR|CONTROL|MAIN|MODULE|ESP32|STM32|RP2040|NRF|RT\d", re.I)
+
+
+def _wrap(text, width, size=1.27):
+    out, cur = [], ""
+    for w in text.split():
+        t = (cur + " " + w).strip()
+        if cur and font.ink_width(t, size) > width:
+            out.append(cur)
+            cur = w
+        else:
+            cur = t
+    return out + [cur] if cur else out
+
+
+def _text(s, x, y, size=1.27, bold=False, just="left top"):
+    f = ["font", ["size", size, size]] + ([["bold", "yes"]] if bold else [])
+    return ["text", sexp.Q(s), ["exclude_from_sim", "no"], ["at", _num(x), _num(y), 0],
+            ["effects", f, ["justify", *just.split()]], ["uuid", sexp.Q(_uuid_str())]]
+
+
+def _line(name, a, b):
+    return ["bus" if name.startswith("{") else "wire", ["pts", ["xy", _num(a[0]), _num(a[1])], ["xy", _num(b[0]), _num(b[1])]],
+            ["stroke", ["width", 0], ["type", "default"]], ["uuid", sexp.Q(_uuid_str())]]
+
+
+def _name_on(name, x, y, left):
+    """A label on a line at (x, y): over the line, reading away from the box on its right (left) or left side."""
+    return ["label", sexp.Q(name), ["at", _num(x), _num(y), 180 if left else 0],
+            ["effects", ["font", ["size", 1.27, 1.27]], ["justify", *(("right", "bottom") if left else ("left", "bottom"))]],
+            ["uuid", sexp.Q(_uuid_str())]]
+
+
+def _prop(sheet, *names):
+    return next((q for q in _findall(sheet, "property") if str(q[1]) in names), None)
+
+
+class _Box:
+    """One sheet on the diagram: its symbol, name, page, what it holds, and its pins by name."""
+
+    def __init__(self, node):
+        self.node = node
+        q = _prop(node, "Sheetname", "Sheet name")
+        self.name = str(q[2]) if q else ""
+        m = re.search(r'\(page "?([^")]+)"?\)', sexp.dumps(_find(node, "instances") or []))
+        self.page = m.group(1) if m else ""
+        self.pins = {str(p[1]): p for p in _findall(node, "pin")}
+        self.about, self.side, self.y, self.h, self.x, self.w = "", None, 0.0, 0.0, 0.0, BOX_W
+        self.right, self.left = [], []           # pin names, top to bottom
+
+    def order(self):
+        return (int(self.page) if self.page.isdigit() else 999, self.name)
+
+    def words(self):
+        """What the sheet holds, wrapped: (lines, how far in, how far down) -- between its pin names, or under them
+        when they leave too little room."""
+        wide = lambda ns: max([font.ink_width(n) + 3.81 for n in ns if n] or [0])
+        a, b = wide(self.left), wide(self.right)
+        room = self.w - 5.08 - a - b
+        if room >= 24.0:
+            return _wrap(self.about, room), 2.54 + a, 2.0
+        last = max([i + 1 for ns in (self.left, self.right) for i, n in enumerate(ns) if n] or [0])
+        return _wrap(self.about, self.w - 5.08), 2.54, last * PITCH + 2.0
+
+    def need(self):
+        """The least height that holds the pins and the words."""
+        n = max(len(self.right), len(self.left))
+        lines, _, down = self.words()
+        return _snap_up(max((n + 1) * PITCH, down + len(lines) * TEXT_LINE + 2.54, 12.7))
+
+
+def _snap_up(v, g=PITCH):
+    return round(math.ceil(v / g - 1e-6) * g, 4)
+
+
+def _said(top):
+    """What the script wrote on the cover: (texts to replace, board description, {sheet: what it holds}, notes, others)."""
+    gone, about, contents, notes, other = [], [], {}, [], []
+    for n in top:
+        if not (isinstance(n, list) and n and n[0] == "text"):
+            continue
+        t = str(n[1]).replace("\\n", "\n").strip()
+        head = t.split("\n", 1)[0].strip().rstrip(":").upper()
+        body = t.split("\n")[1:]
+        if head in ("CONTENTS", "SHEETS", "SHEET INDEX"):
+            for ln in body:
+                m = re.match(r"\s*\d+\s+(.+?):\s+(.*)", ln)
+                if m:
+                    contents[m.group(1).strip()] = m.group(2).strip()
+            gone.append(n)
+        elif head in ("NOTES", "GENERAL NOTES"):
+            for ln in body:
+                m = re.match(r"\s*\d+[.)]\s+(.*)", ln)
+                if m:
+                    notes.append(m.group(1).strip())
+                elif ln.strip() and notes:
+                    notes[-1] += " " + ln.strip()
+                elif ln.strip():
+                    notes.append(ln.strip())
+            gone.append(n)
+        else:
+            other.append(n)
+    return gone, contents, notes, other
+
+
+def _title(tree):
+    tb = _find(tree, "title_block")
+    get = lambda k: str((_find(tb, k) or [k, ""])[1]) if tb else ""
+    name = re.sub(r"\s*[-\u2013\u2014:]\s*(cover|root|top( level)?|block diagram)\s*$", "", get("title"), flags=re.I).strip()
+    comment = next((str(c[2]) for c in _findall(tb, "comment") if len(c) > 2 and str(c[1]) == "1"), "") if tb else ""
+    return name, comment
+
+
+def _compose(text, rails=()):
+    tree = sexp.parse(text)
+    top = tree[1:]
+    sheets = [_Box(n) for n in top if isinstance(n, list) and n and n[0] == "sheet"]
+    if not sheets:
+        return text, {"arranged": False, "why": "no sheet symbols"}
+    sheets.sort(key=_Box.order)
+    links = [n for n in top if isinstance(n, list) and n and n[0] in ("wire", "bus")]
+    labels = [n for n in top if isinstance(n, list) and n and n[0] in ("label", "global_label", "hierarchical_label")]
+    ends = {_key(_at(p)[:2]) for b in sheets for p in b.pins.values()}
+
+    # the lines and labels at the sheets' pins are drawn anew; anything else on them means the cover has a circuit of its own
+    at_pins, reach = [], set(ends)
+    grew = True
+    while grew:
+        grew = False
+        for ln in links:
+            pts = [_key(p) for p in _pts(ln)]
+            if not any(ln is x for x in at_pins) and any(p in reach for p in pts):
+                at_pins.append(ln)
+                reach |= set(pts)
+                grew = True
+    names_at = [lb for lb in labels if _key(_at(lb)[:2]) in reach]
+    for n in top:
+        if isinstance(n, list) and n and n[0] == "symbol":
+            lib = str((_find(n, "lib_id") or ["", ""])[1])
+            if "MountingHole" in lib and "Pad" not in lib or _find(n, "on_board") is None:
+                continue
+            x, y, _ = _at(n)
+            if any(abs(x - q[0]) < 12.7 and abs(y - q[1]) < 12.7 for q in reach - ends):
+                return None                              # a part beside a line from a sheet: too close to call
+    for lb in names_at:                                  # a pin tied to a net of another name: the drawing says more than its pins
+        p = next((b.pins[str(lb[1])] for b in sheets if str(lb[1]) in b.pins), None)
+        if p is None or lb[0] != "label":
+            return None
+    if any(n[0] in ("junction", "no_connect", "bus_entry") and _key(_at(n)[:2]) in reach for n in top if isinstance(n, list) and n):
+        return None
+
+    gone, contents, notes, other = _said(top)
+    board, comment = _title(tree)
+    for b in sheets:
+        a = contents.get(b.name, "")
+        b.about = a[:1].upper() + a[1:]
+    for n in list(other):                                # a block's title from before: MECHANICAL has its own heading
+        if str(n[1]).strip().upper().rstrip(":") in ("MECHANICAL", "MOUNTING", "MOUNTING HOLES", "BLOCK DIAGRAM"):
+            gone.append(n)
+            other.remove(n)
+
+    # ---- who sits where: the sheet most of the others are joined to in the middle
+    of = {}
+    for b in sheets:
+        for n in b.pins:
+            of.setdefault(n, []).append(b)
+    joined = {id(b): {id(o) for n in b.pins for o in of[n] if o is not b} for b in sheets}
+    hub = None
+    if any(joined.values()):
+        hub = max(sheets, key=lambda b: (len(joined[id(b)]), bool(HUB_WORDS.search(b.name)), len(b.pins), -b.order()[0]))
+        if len(sheets) == 2:                             # a pair reads left to right
+            hub = next((b for b in sheets if HUB_WORDS.search(b.name)), sheets[-1])
+    left, right, alone = [], [], []
+    for b in sheets:
+        if b is hub:
+            continue
+        if hub and id(hub) in joined[id(b)]:
+            (left if INPUT_WORDS.search(b.name) and not re.search(r"SENSORS", b.name, re.I) else right).append(b)
+        else:
+            alone.append(b)
+    if hub and not left and len(right) > 2:
+        left, right = right[:len(right) // 2], right[len(right) // 2:]
+    if hub and not right and len(left) > 2:
+        left, right = left[:len(left) // 2], left[len(left) // 2:]
+    for b in alone:                                      # joined to nothing here (only supplies): power on the left
+        (left if INPUT_WORDS.search(b.name) or len(left) <= len(right) else right).append(b)
+    left.sort(key=_Box.order)
+    right.sort(key=_Box.order)
+
+    drawn = []                                           # what is added to the page
+    straight, stub = [], []                              # (name, box) joined to the middle by a line; the rest by name
+
+    if hub:
+        used = set()
+        for side, col in (("left", left), ("right", right)):
+            for b in col:
+                mine = sorted(b.pins, key=lambda n: (not n.startswith("{"), list(b.pins).index(n)))
+                on = [n for n in mine if n in hub.pins and n not in used]
+                used |= set(on)
+                off = [n for n in mine if n not in on]
+                b.side = side
+                straight += [(n, b) for n in on]
+                stub += [(n, b) for n in off]
+                if side == "left":
+                    b.right, b.left = on, off
+                else:
+                    b.left, b.right = on, off
+        rest = [n for n in hub.pins if n not in used]     # the middle one's pins nobody took a line to
+        stub += [(n, hub) for n in rest]
+    else:
+        rest = []
+
+    many = {n for n, bs in of.items() if len(bs) > 2}
+
+    def size(paper_h):
+        """The boxes' heights and places down each column; returns the diagram's height."""
+        tops = 0.0
+        for side, col in (("left", left), ("right", right)):
+            y = 0.0
+            for b in col:
+                b.h = b.need()
+                b.y = y
+                y += b.h + ROW_GAP
+            tops = max(tops, y - ROW_GAP if col else 0.0)
+        if hub:
+            hub.left, hub.right = [], []
+            for side, col in (("left", left), ("right", right)):       # the middle one's pins level with the boxes' own
+                rows = {}
+                for b in col:
+                    for i, n in enumerate(b.right if side == "left" else b.left):
+                        rows[round((b.y + PITCH * (i + 1)) / PITCH)] = n
+                extra = rest if side == ("left" if len(left) and not len(right) else "right") else []
+                k = max(rows, default=0) + 1
+                for n in extra:
+                    rows[k] = n
+                    k += 1
+                setattr(hub, side, [rows.get(i) for i in range(1, max(rows, default=0) + 1)])
+            hub.y = 0.0
+            hub.h = _snap_up(max(hub.need(), tops))
+            tops = max(tops, hub.h)
+        return tops
+
+    def layout(box_w, hub_w, channel):
+        """(width, height, room left of the diagram for its outer stubs) at these widths."""
+        for b in sheets:
+            b.w = hub_w if b is hub else box_w
+        if not hub:
+            return None
+        ol = OUTER if any(n for b in left for n in b.left) else 0.0
+        cols = ([box_w] if left else []) + [hub_w] + ([box_w] if right else [])
+        out = (OUTER if any(n for b in right for n in b.right) else 0.0) + (OUTER if rest and not right else 0)
+        return sum(cols) + channel * (len(cols) - 1) + ol + out, size(0), ol
+
+    if not hub:                                          # sheets that share only supplies: cards in page order
+        for b in sheets:
+            b.w = BOX_W
+        per = min((2, 3), key=lambda k: (-(-len(sheets) // k) * k - len(sheets), -k)) if len(sheets) > 1 else 1      # full rows
+        if len(sheets) > 9:
+            per = 4
+        width = per * BOX_W + (per - 1) * 12.7
+        dh, y = 0.0, 0.0
+        for i in range(0, len(sheets), per):
+            row = sheets[i:i + per]
+            h = max(max(b.need() for b in row), 17.78)
+            for k, b in enumerate(row):
+                b.x, b.y, b.h = k * (BOX_W + 12.7), y, h
+            y += h + ROW_GAP
+        cards = (width, y - ROW_GAP, 0.0)
+
+    # ---- the board's name and what it is
+    says = []
+    for n in list(other):
+        t = " ".join(str(n[1]).replace("\\n", " ").split())
+        x, y, _ = _at(n)
+        near = [m for m in top if isinstance(m, list) and m and m[0] == "symbol" and abs(_at(m)[0] - x) < 90 and abs(_at(m)[1] - y) < 25]
+        if not says and not near and (not board or len(t) > 25):
+            t = re.sub(r"^" + re.escape(board) + r"\s*[:\u2013\u2014-]+\s*", "", t, flags=re.I) if board else t
+            says.append(t[:1].upper() + t[1:])
+            gone.append(n)
+            other.remove(n)
+    if not says and comment:
+        says.append(comment)
+
+    # ---- the parts on the cover (mounting holes, fiducials): in a row of their own
+    parts = [n for n in top if isinstance(n, list) and n and n[0] == "symbol"]
+    rects = [n for n in top if isinstance(n, list) and n and n[0] == "rectangle"]
+    keep = [n for n in top if isinstance(n, list) and n and n[0] in ("wire", "bus", "label", "global_label", "junction", "no_connect")
+            and not any(n is x for x in at_pins + names_at)]
+    if keep:                                             # parts wired to one another: that block keeps its drawing
+        return None
+
+    for paper, W, H, box_w, channel in [(p, w, h, bw, ch) for p, w, h in PAPERS for bw, ch in ((BOX_W, CHANNEL), (50.8, 15.24))]:
+        x0, y0 = MARGIN, MARGIN
+        width, dh, outer_l = layout(box_w, box_w + HUB_W - BOX_W, channel) or cards
+        head = 6.35 + (len(_wrap(says[0], min(W * 0.62, 190.0), 1.8)) * 3.0 if says else 0) + 10.16
+        dy = _snap(y0 + head)
+        foot = _snap(dy + dh + 15.24)
+        usable = W - 2 * MARGIN
+        words = [w for n in notes for w in _wrap(n, NOTES_W - 5.08)]
+        nh = (len(words) + 2) * TEXT_LINE if notes else 0.0
+        rh = (len(rails) + 3) * TEXT_LINE if rails else 0.0
+        ph = 22.86 if parts else 0.0
+        # notes on the left, supplies beside them, the mechanical parts beside those when there is room or under the notes
+        wide = (NOTES_W + 7.62 if notes else 0) + (RAILS_W + 7.62 if rails else 0)
+        beside = wide + len(parts) * 15.24 <= usable and foot + ph <= H - TITLE[1] - 5.08
+        low = foot + (max(nh, rh, ph) if beside or not parts else max(nh + 7.62 + ph, rh))
+        clear = wide > usable - TITLE[0] + 10.16 and foot + max(rh, 0) > H - TITLE[1] - 5.08
+        if width <= usable and low <= H - MARGIN + 2.54 and not clear and dy + dh <= H - TITLE[1] - 5.08:
+            break
+    else:
+        return None
+
+    shift = _snap(MARGIN + max(0.0, (usable - width) / 2))
+    if hub:
+        x = shift + outer_l
+        if left:
+            for b in left:
+                b.x = x
+            x += box_w + channel
+        hub.x = x
+        x += hub.w + channel
+        for b in right:
+            b.x = x
+    else:
+        for b in sheets:
+            b.x += shift
+    for b in sheets:
+        b.x, b.y = _snap(b.x), _snap(b.y + dy)
+
+    # ---- the boxes
+    where = {}
+    for b in sheets:
+        _place(b)
+        for side, lst in (("left", b.left), ("right", b.right)):
+            for i, n in enumerate(lst):
+                if n is None:
+                    continue
+                p = b.pins[n]
+                px, py = b.x + (b.w if side == "right" else 0.0), b.y + PITCH * (i + 1)
+                a = _find(p, "at")
+                a[1:] = [_num(px), _num(py), 0 if side == "right" else 180]
+                j = _find(_find(p, "effects") or [], "justify")
+                if j is not None:
+                    j[1:] = ["right" if side == "right" else "left"]
+                where[(id(b), n)] = (px, py, side)
+        lines, right_by, down = b.words()
+        if lines:
+            drawn.append(_text("\n".join(lines), b.x + right_by, b.y + down))
+        if b.page:
+            drawn.append(_text(b.page, b.x + b.w, b.y - 1.016, 1.5, just="right bottom"))
+    for n, b in straight:
+        a, c = where[(id(b), n)], where[(id(hub), n)]
+        p, q = sorted([(a[0], a[1]), (c[0], c[1])])
+        drawn.append(_line(n, p, q))
+        if n in many:                                    # it goes on to a third sheet: named on the line, joined by name there
+            drawn.append(_name_on(n, p[0] + 1.27, p[1], False))
+    for n, b in stub:
+        px, py, side = where[(id(b), n)]
+        ex = px + (PITCH if side == "right" else -PITCH)
+        drawn.append(_line(n, (px, py), (ex, py)))
+        drawn.append(_name_on(n, ex, py, side == "left"))
+
+    # ---- the words
+    if board:
+        drawn.append(_text(board, MARGIN, y0, 4.0, True))
+    if says:
+        drawn.append(_text("\n".join(_wrap(says[0], min(W * 0.62, 190.0), 1.8)), MARGIN, y0 + 7.62, 1.8))
+    x = MARGIN
+    if notes:
+        drawn.append(_text("NOTES", x, foot, 1.8, True))
+        rows, nums = [], []
+        for i, n in enumerate(notes, 1):
+            w = _wrap(n, 92.0)
+            rows += w
+            nums += [f"{i}."] + [""] * (len(w) - 1)
+        drawn.append(_text("\n".join(nums), x, foot + 3.81))
+        drawn.append(_text("\n".join(rows), x + 5.08, foot + 3.81))
+        x += NOTES_W + 7.62
+    if rails:
+        drawn.append(_text("SUPPLIES", x, foot, 1.8, True))
+        for k, (dx, head_) in enumerate(((0, "Rail"), (27.94, "Volts"), (43.18, "From"))):
+            drawn.append(_text("\n".join([head_] + [r[k] for r in rails]), x + dx, foot + 3.81))
+        x += RAILS_W + 7.62
+    mech = [n for n in other]
+    if parts:
+        if not beside:
+            x, foot = MARGIN, _snap(foot + nh + 7.62)
+        drawn.append(_text("MECHANICAL", x, foot, 1.8, True))
+        for i, n in enumerate(sorted(parts, key=lambda n: _natural(_ref(n)))):
+            ox, oy, _ = _at(n)
+            _shift(n, _snap(x + 5.08 + i * 15.24 - ox), _snap(foot + 12.7 - oy))
+        for n in mech[:1]:
+            nx, ny, _ = _at(n)
+            box = _text_box(n)
+            _shift(n, _num(x - box[0]), _num(foot + 17.78 - box[1]))
+    for n in at_pins + names_at + gone + rects:
+        for i, m in enumerate(tree):
+            if m is n:
+                del tree[i]
+                break
+    i = next((k for k, m in enumerate(tree) if isinstance(m, list) and m and m[0] in ("sheet_instances", "embedded_fonts")), len(tree))
+    tree[i:i] = drawn
+    pn = _find(tree, "paper")
+    if pn:
+        pn[1:] = [sexp.Q(paper)]
+    return sexp.dumps(tree) + "\n", {"arranged": True, "composed": True, "paper": paper, "units": len(sheets),
+                                     "hub": hub.name if hub else None, "lines": len(straight), "named": len(stub)}
+
+
+def _ref(sym):
+    q = _prop(sym, "Reference")
+    return str(q[2]) if q else ""
+
+
+def _natural(s):
+    return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", s)]
+
+
+def _place(b):
+    """The sheet symbol where the diagram wants it: its name over it, its file name not shown (the page number is)."""
+    at, size = _find(b.node, "at"), _find(b.node, "size")
+    at[1:3] = [_num(b.x), _num(b.y)]
+    size[1:3] = [_num(b.w), _num(b.h)]
+    for q in _findall(b.node, "property"):
+        a, e = _find(q, "at"), _find(q, "effects")
+        if str(q[1]) in ("Sheetname", "Sheet name"):
+            a[1:] = [_num(b.x), _num(b.y - 1.016), 0]
+            e[1:] = [["font", ["size", 2, 2], ["bold", "yes"]], ["justify", "left", "bottom"]]
+        elif str(q[1]) in ("Sheetfile", "Sheet file"):
+            a[1:] = [_num(b.x), _num(b.y + b.h + 0.7112), 0]
+            e[1:] = [["font", ["size", 1.27, 1.27]], ["justify", "left", "top"], ["hide", "yes"]]
+
+
+def rails(project, net=None, limit=12):
+    """The supplies as the netlist has them: [(rail, volts, what feeds it)], from the input to the last regulator."""
+    from ..checks.context import Context
+    from ..checks.power import rail_voltages, _diode_ends
+    ctx = Context(project, offline=True)
+    nl, grounds = ctx.netlist, ctx.ground_nets()
+    names, volts = ctx.power_nets(), rail_voltages(ctx)
+    nodes = {}
+    for full, ps in nl.nets.items():
+        nodes.setdefault(nl.short(full), []).extend(ps)
+    val = lambda r: re.split(r"[ (]", str(nl.parts.get(r, {}).get("value") or "").strip())[0]
+    say = lambda r: f"{r} {val(r)}".strip()
+    letters = lambda r: r.rstrip("0123456789").upper()
+    out = {}
+    for rail in names:
+        ps = nodes.get(rail) or []
+        if len(ps) < 2 or rail in grounds:
+            continue
+        src, up = None, None
+        for r, p in ps:                                   # a regulator's output pin
+            if nl.pin_type(r, p) == "power_out" and r[:1] in "UI":
+                ins = [nl.short(nl.pin[(r, q)]) for q in nl.pins_of(r) if nl.pin_type(r, q) == "power_in" and (r, q) in nl.pin]
+                up = next((n for n in ins if n in names and n not in grounds and n != rail), None)
+                src = say(r)
+                break
+        if not src:
+            for r, p in ps:                               # through an inductor from a switching regulator
+                if letters(r) == "L" and len(nl.pins_of(r)) == 2:
+                    other = next((nl.pin.get((r, q)) for q in nl.pins_of(r) if q != p), None)
+                    ic = next((q for q, _ in nl.nets.get(other, []) if q[:1] in "UI"), None) if other and nl.short(other) not in names else None
+                    if ic:
+                        ins = [nl.short(nl.pin[(ic, q)]) for q in nl.pins_of(ic) if nl.pin_type(ic, q) == "power_in" and (ic, q) in nl.pin]
+                        up = next((n for n in ins if n in names and n not in grounds and n != rail), None)
+                        src = say(ic)
+                        break
+        if not src:                                       # a connector, a battery; else a diode, switch or fuse from another rail
+            con = sorted({r for r, _ in ps if letters(r) in ("J", "BT", "P", "CN", "X")}, key=_natural)
+            outside = lambda n: any(letters(r) in ("J", "BT", "P", "CN", "X") for r, _ in nodes.get(n) or [])
+            through = []
+            for r, p in ps:
+                others = [nl.short(nl.pin[(r, q)]) for q in nl.pins_of(r) if (r, q) in nl.pin and nl.short(nl.pin[(r, q)]) != rail]
+                other = next((o for o in others if o not in grounds and (o in names or outside(o))), None)
+                if not other:
+                    continue
+                if letters(r) == "D" and len(nl.pins_of(r)) == 2:
+                    ends = _diode_ends(nl, r)
+                    if ends and ends[0] != "bidir" and nl.short(str(ends[0])) == rail:
+                        through.append((r, other))
+                elif letters(r) in ("Q", "F", "FB", "SW", "JP"):
+                    through.append((r, other))
+            if through and not (con and rail_is_input(rail)):
+                src = ", ".join(f"{r} from {o}" for r, o in sorted(set(through))[:2])
+                up = through[0][1]
+            elif con and rail_is_input(rail):
+                src = say(con[0])
+        if src:
+            if not [r for r, _ in ps if letters(r) not in ("C", "TP") and not src.startswith(r + " ")]:
+                continue                                  # a chip's own regulator with its capacitor: nothing hangs on it
+            v = volts.get(rail)
+            if v and "," in src and any(volts.get(o) is None for _, o in through):
+                v = None                                  # one of its two feeds has no voltage known
+            out[rail] = (f"{v:g}" if v else "", src + (f" from {up}" if up and " from " not in src else ""), up)
+    order, seen = [], set()
+
+    def add(r):                                           # a rail after the one that feeds it
+        if r in seen or r not in out:
+            return
+        seen.add(r)
+        if out[r][2]:
+            add(out[r][2])
+        order.append(r)
+    for r in sorted(out, key=lambda r: (-(float(out[r][0] or 0)), r)):
+        add(r)
+    fit = lambda s, w: s if font.ink_width(s) <= w else s[:max(4, int(len(s) * w / font.ink_width(s)) - 1)] + "..."
+    return [(fit(r, 26.0), out[r][0], fit(out[r][1], RAILS_W - 43.0)) for r in order[:limit]]
+
+
+def rail_is_input(name):
+    return bool(re.search(r"VBUS|BAT|VIN|INPUT|MAINS|^\+?(12|24|48)V", name, re.I))
+
+
+def apply(project, rows=()):
+    """Compose the cover of a project whose hierarchy is drawn already (or whose sheets share only supplies). Written only
+    when KiCad reads the same connections from it."""
+    from .. import kicad
+    from ..netlist import Netlist
+    with open(project.sch, encoding="utf-8") as f:
+        old = f.read()
+    new, rep = arrange(old, rows)
+    if not rep.get("arranged") or new == old:
+        return rep
+    net = lambda: {frozenset(v) for v in _nets(Netlist.load(f)).values()}
+    f = os.path.join(project.build, f"{project.stem}.cover.net")
+    os.makedirs(project.build, exist_ok=True)
+    kicad.netlist(project.sch, f)
+    before = net()
+    try:
+        with open(project.sch, "w", encoding="utf-8") as fh:
+            fh.write(new)
+        kicad.netlist(project.sch, f)
+        same = net() == before
+    except Exception:
+        same = False
+    if not same:
+        with open(project.sch, "w", encoding="utf-8") as fh:
+            fh.write(old)
+        return {"arranged": False, "why": "the composed page read differently in KiCad, so the drawing was left as it was"}
+    try:
+        os.remove(f)
+    except OSError:
+        pass
+    return rep
+
+
+def _nets(nl):
+    out = {}
+    for pin, net in nl.pin.items():
+        out.setdefault(net, set()).add(pin)
+    return out
