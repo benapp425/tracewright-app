@@ -607,3 +607,6 @@ def names_without_room_and_loose_ground_islands():
     asyncio.run(go())
     small = next(f for f in Board.load(tw.pcb).fp_list if f.ref == "R1")
     assert silk.SMALL <= 1.0 and small
+    b = Board.load(tw.pcb)
+    least = json.load(open(tw.pro))["board"]["design_settings"]["rules"].get("min_text_height") or 0
+    assert silk.smallest(b) == max(silk.SMALL, least), (silk.smallest(b), least)             # never under what DRC asks for

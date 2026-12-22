@@ -1935,7 +1935,7 @@ def tool_list(rt, app):
                                            "data": {"type": "object"}}, "required": ["section"]})
     async def canvas_tool(args):
         from . import canvas as cvs
-        if not args.get("data") and args["section"] in ("requirements", "diagram", "connectors", "floorplan", "parts", "proposal"):
+        if not args.get("data") and args["section"] in cvs.SECTIONS:
             # asked to see it: a section is never emptied by accident
             sec = (await run(cvs.load, p.root)).get(args["section"])
             return _text(_json(sec) if sec else f"{args['section']}: nothing there yet")

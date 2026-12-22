@@ -9,7 +9,7 @@ clear one inside the board wins. A reference that finds none is tried smaller, d
 legibly); one that still has no room is reported, and hidden only when asked (hide=True: a dense board's small parts are
 found by the assembly drawing).
 """
-import math
+import json, math, os
 from . import geom
 
 from . import font
@@ -78,7 +78,19 @@ class Obstacles:
 SMALL = 0.8         # mm: the smallest reference text that still prints legibly
 
 
+def smallest(b):
+    """How small a name may be made on this board: SMALL, or the board's own least text height (the fab's), which KiCad's
+    DRC holds it to."""
+    try:
+        with open(os.path.splitext(b.path)[0] + ".kicad_pro", encoding="utf-8") as f:
+            r = json.load(f)["board"]["design_settings"]["rules"]
+        return max(SMALL, float(r.get("min_text_height") or 0.0))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return SMALL
+
+
 def tidy(b, margin=0.15, refs=None, hide=False):
+    small = smallest(b)
     ops, report = [], {"kept": [], "moved": [], "stuck": [], "hidden": []}
     for side in ("F", "B"):
         obs = Obstacles(b, side, margin)
@@ -103,7 +115,7 @@ def tidy(b, margin=0.15, refs=None, hide=False):
             cx, cyc = (bx[0] + bx[2]) / 2, (bx[1] + bx[3]) / 2
             h, th = t.h, t.thickness
             best = None
-            sizes = [(h, th)] + ([(SMALL, min(th, 0.15))] if h > SMALL + 0.01 else [])
+            sizes = [(h, th)] + ([(small, min(th, 0.15))] if h > small + 0.01 else [])
             for (h, th), extra in ((s, e) for s in sizes for e in (0.0, 0.4, 0.9, 1.6)):
                 for rot in (0, 90):
                     tw = text_box(0, 0, t.text, h, th, rot)

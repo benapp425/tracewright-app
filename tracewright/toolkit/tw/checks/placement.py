@@ -311,7 +311,8 @@ def placement_floorplan(ctx):
         if not f:
             continue
         seen += 1
-        bx = geom.bbox([q for p in f.pads for q in p.poly] or [(f.x, f.y)])
+        # its body, not its pads: a card socket's opening is flush with the edge while its nearest pad is well inside
+        bx = geom.bbox([q for p in f.pads for q in p.poly] + [q for l in f.courtyard() or () for q in l] or [(f.x, f.y)])
         gap = {"left": bx[0] - x0, "right": x1 - bx[2], "top": bx[1] - y0, "bottom": y1 - bx[3]}[c["edge"]]
         if gap > 3.0:
             near = min(("left", bx[0] - x0), ("right", x1 - bx[2]), ("top", bx[1] - y0), ("bottom", y1 - bx[3]), key=lambda e: e[1])
