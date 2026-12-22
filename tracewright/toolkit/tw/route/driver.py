@@ -21,6 +21,7 @@ from .. import env, geom
 from ..board import Board
 from ..pro import ProjectSettings
 from . import router as R
+from . import drurules
 
 VIA_COST = 1000.0          # a via costs as much as 10 mm of track: change layer to reach a pin or cross a bus
 CHEAP_VIA = 500.0
@@ -659,7 +660,7 @@ class GridRoute:
             pass
         nets = sorted(b.nets)
         self.net_class = {n: self.pro.class_of(n, nl_class.get(n)) for n in nets}
-        from . import drurules                           # the board's own rules the router can keep
+        # the board's own rules the router can keep
         try:
             self.dru = drurules.load(self.p)
             self.dru_bans = drurules.apply_bans(dump, drurules.area_bans(self.dru), nets, self.net_class)
@@ -3007,7 +3008,7 @@ def route(project=None, nets=None, engine="grid", clear=False, apply=True, on_pr
         redesign.record(project, summary, nets=nets)
     except Exception:
         pass
-    if apply and (segs or vias or clear):
+    if apply and (segs or vias or clear or summary.get("failed") and v2 and not sketch):      # (nothing laid: room may still be made)
         from ..pcb import client, rules
         if g.necks:
             ncl = getattr(g, 'neck_rule_cl', g.neck_cl)
@@ -3039,6 +3040,32 @@ def route(project=None, nets=None, engine="grid", clear=False, apply=True, on_pr
                     out["summary"]["still_open"] = open_
                     log(f"  after Freerouting: {len(open_)} net{'s' if len(open_) != 1 else ''} still open"
                         + (": " + ", ".join(n.rsplit("/", 1)[-1] for n in open_[:12]) if open_ else ""))
+        spare = g.deadline - time.time() - 10            # nets left open: the few tracks in their way moved over
+        if out["apply"].get("ok") and summary.get("failed") and v2 and not sketch and not summary.get("halted") and spare > 20 \
+                and len(summary["failed"]) <= 12:
+            from . import room
+            try:
+                r = room.open_up(project, list(summary["failed"]), minutes=spare / 60.0, live=live, log=log, stop=stop)
+                for n in r["done"]:
+                    summary["failed"].pop(n, None)
+                    summary["routed"] = summary.get("routed", 0) + 1
+                for n, why in r["left"].items():
+                    summary["failed"][n] = f"{str(summary['failed'][n])}; {why}"
+                if r["done"]:
+                    summary["moved_for"] = {n: r["moved"][n] for n in r["done"]}
+                summary["advice"] = advice(project, g, summary)
+                _report(project, g, summary)
+            except Exception as e:                       # what the route laid stands without it
+                log(f"  room for the open nets not made: {type(e).__name__}: {e}")
+        spare = g.deadline - time.time() - 10
+        if out["apply"].get("ok") and v2 and not sketch and not summary.get("halted") and spare > 20:
+            from . import room                           # pairs split by another net's via: that net moved, the pair laid as one
+            try:
+                split = room.apart(g, getattr(g, "pair_jobs", ({}, {}))[1])
+                if split:
+                    summary["rejoined"] = room.bring_together(project, split, minutes=min(4.0, spare / 60.0), live=live, log=log, stop=stop)
+            except Exception as e:
+                log(f"  room for the split pairs not made: {type(e).__name__}: {e}")
         if out["apply"].get("ok") and tune_after:        # pairs within their skew budget, length groups within theirs
             from . import tune as tunemod
             try:
@@ -3072,6 +3099,18 @@ def route(project=None, nets=None, engine="grid", clear=False, apply=True, on_pr
             for net in sorted({z["net"] for z in g.dump["pours"] if g._net_ok(z["net"])}):     # what that left, one by one
                 if stitch.loose(b, net):
                     out["summary"].setdefault("tied_to_plane", []).extend(tie_to_plane(project, net, live))
+        if out["apply"].get("ok") and v2 and not sketch and not summary.get("halted"):
+            from . import room                           # pieces of a pour that still hang free: the tracks round them moved
+            from ..pcb import stitch
+            try:
+                b = Board.load(project.pcb)
+                poured = sorted({z.net for z in b.zones if z.net and not z.is_rule_area and g._net_ok(z.net)})
+                hanging = [n for n in poured if stitch.loose(b, n)]
+                spare = g.deadline - time.time() - 5
+                if hanging and spare > 15:
+                    out["summary"].setdefault("tied_to_plane", []).extend(room.tie_in(project, hanging, minutes=min(4.0, spare / 60.0), live=live, log=log, stop=stop))
+            except Exception as e:
+                log(f"  room for the pour's loose pieces not made: {type(e).__name__}: {e}")
     return out
 
 
@@ -3092,6 +3131,45 @@ def drop_dead_vias(project, g, live="auto"):
     return len(dead)
 
 
+def tie_pieces(g, net, pieces):
+    """Tracks from a net's loose pieces to its main one, laid in the router `g` as it stands. pieces: stitch.parts(). Returns
+    the pads joined."""
+    _, _, main, every = pieces
+    loose = [c for k, c in every.items() if k != main and c["pads"]] if main is not None else []
+    B, Rt, dump = g.B, g.Rt, {}
+    for p in g.dump["pads"]:
+        if p["net"] == net:
+            dump.setdefault((p["ref"], str(p["num"])), []).append(p)
+    prof = g.net_class.get(net, "Default")
+
+    def cells(c, ports=None):
+        out = []
+        for p in c["pads"]:
+            for q in dump.get((p.ref, str(p.num)), []):
+                if geom.dist(q["pos"], (p.x, p.y)) < 0.01:
+                    out += R.pad_ports(B, q, ports or prof, net)
+        for v in c["vias"]:
+            j, i = B.cell(v.x, v.y)
+            out += [(li, j * B.nx + i) for li, l in enumerate(B.layers) if l in v.span(g.b.copper)]
+        out += Rt.cells_of([(t.layer, t.a, t.b, t.w) for t in c["tracks"] if t.layer in B.layers])
+        for l, pl, _ in c["islands"]:
+            if l in B.layers:
+                out += pour_cells(B, {"net": net, "layer": l, "outline": [tuple(q) for q in pl], "holes": []})
+        return out
+    if not loose:
+        return []
+    goal, made = cells(every[main]), []
+    for c in sorted(loose, key=lambda c: len(c["pads"])):
+        small = min(min(p.w, p.h) for p in c["pads"])
+        tp = g._tap(prof, small, net)
+        src = cells(c, tp)
+        rec = next((r for r in (Rt.connect(net, q, src, goal) for q in dict.fromkeys((prof, tp))) if r), None)
+        if rec:
+            made += [f"{p.ref}.{p.num}" for p in c["pads"]]
+            goal = goal + src
+    return made
+
+
 def tie_to_plane(project, net, live="auto", passes=2):
     """The pads of a plane's net that its fill does not reach once KiCad has filled it -- a connector's ground pin with
     every plane cut away round it, a pocket of pour with no room for a via -- joined to the rest by a short track each.
@@ -3099,45 +3177,14 @@ def tie_to_plane(project, net, live="auto", passes=2):
     from ..pcb import client, stitch
     done = []
     for _ in range(passes):
-        b = Board.load(project.pcb)
-        _, _, main, every = stitch.parts(b, net)
-        loose = [c for k, c in every.items() if k != main and c["pads"]] if main is not None else []
-        if not loose:
+        pieces = stitch.parts(Board.load(project.pcb), net)
+        if pieces[2] is None or not any(k != pieces[2] and c["pads"] for k, c in pieces[3].items()):
             break
         g = GridRoute(project, nets=[net], log=lambda *a: None, v2=False).setup()
-        B, Rt = g.B, g.Rt
-        dump = {}
-        for p in g.dump["pads"]:
-            if p["net"] == net:
-                dump.setdefault((p["ref"], str(p["num"])), []).append(p)
-        prof = g.net_class.get(net, "Default")
-
-        def cells(c, ports=None):
-            out = []
-            for p in c["pads"]:
-                for q in dump.get((p.ref, str(p.num)), []):
-                    if geom.dist(q["pos"], (p.x, p.y)) < 0.01:
-                        out += R.pad_ports(B, q, ports or prof, net)
-            for v in c["vias"]:
-                j, i = B.cell(v.x, v.y)
-                out += [(li, j * B.nx + i) for li, l in enumerate(B.layers) if l in v.span(b.copper)]
-            out += Rt.cells_of([(t.layer, t.a, t.b, t.w) for t in c["tracks"] if t.layer in B.layers])
-            for l, pl, _ in c["islands"]:
-                if l in B.layers:
-                    out += pour_cells(B, {"net": net, "layer": l, "outline": [tuple(q) for q in pl], "holes": []})
-            return out
-        goal, made = cells(every[main]), []
-        for c in sorted(loose, key=lambda c: len(c["pads"])):
-            small = min(min(p.w, p.h) for p in c["pads"])
-            tp = g._tap(prof, small, net)
-            src = cells(c, tp)
-            rec = next((r for r in (Rt.connect(net, q, src, goal) for q in dict.fromkeys((prof, tp))) if r), None)
-            if rec:
-                made += [f"{p.ref}.{p.num}" for p in c["pads"]]
-                goal = goal + src
+        made = tie_pieces(g, net, pieces)
         if not made:
             break
-        new = [r for r in Rt.routes if not r.get("fixed")]
+        new = [r for r in g.Rt.routes if not r.get("fixed")]
         client.apply(project, g.ops([(net, x) for r in new for x in r["segments"]], [(net, v) for r in new for v in r["vias"]]), live=live)
         done += made
     return done
@@ -3186,12 +3233,12 @@ def advice(project, g, summary):
         out.append(f"It stopped at its time limit ({summary.get('limit_min', 0):g} min) with {len(failed)} "
                    f"net{'s' if len(failed) > 1 else ''} open: give it longer (Board > Routing > Time limit, or minutes "
                    "when routing), or route the open nets on their own.")
-    walled = [(n, w) for n, w in failed.items() if "no path even on the fixed copper" in str(w)]
+    walled = [(n, w) for n, w in failed.items() if "no path even on the fixed copper" in str(w) or "close every way" in str(w)]
     for n, w in walled[:4]:
         m = re.match(r"\(([-\d.]+), ([-\d.]+)\)", str(w))
         at = f" at ({float(m.group(1)):.1f}, {float(m.group(2)):.1f}) mm" if m else ""
         out.append(f"{short(n)} has no way out{at} even with every other route gone: a keepout, a copper drawing or "
-                   "a part's pads close it in. Move the part or change the rule there.")
+                   "a part's pads close it in at its net class's clearance. Move the part or change the rule there.")
     plan = summary.get("plan") or {}
     spots = [h for h in plan.get("hotspots") or [] if h.get("parts")] if plan.get("over_room") else []
     seen = []

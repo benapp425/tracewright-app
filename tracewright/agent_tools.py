@@ -1158,6 +1158,7 @@ def tool_list(rt, app):
                + (f"\nFinished by Freerouting (everything routed before held fixed); still open: "
                   + (", ".join(n.rsplit('/', 1)[-1] for n in s["still_open"]) or "none") if s.get("finished_by") else "")
                + (f"\nTuned: {', '.join(n.rsplit('/', 1)[-1] for n in s['tuned'])}" if s.get("tuned") else "")
+               + ("\nTracks moved over for nets that had no way: " + "; ".join(f"{n.rsplit('/', 1)[-1]} ({len(w)} moved)" for n, w in s["moved_for"].items()) if s.get("moved_for") else "")
                + ("\nLength still short: " + "; ".join(x["why"] for x in s["not_tuned"][:6]) if s.get("not_tuned") else "")
                + (f"\nPlanned first: {s['plan']['nets']} nets on {s['plan']['tiles'][0]} x {s['plan']['tiles'][1]} tiles of "
                   f"{s['plan']['tile_mm']} mm" + (f", {s['plan']['over_room']:.0f} tracks more than the channels hold, worst at "

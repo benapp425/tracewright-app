@@ -148,6 +148,13 @@ def circle_poly(cx, cy, r, n=24):
     return [(cx + r * math.cos(2 * math.pi * k / n), cy + r * math.sin(2 * math.pi * k / n)) for k in range(n)]
 
 
+def disc_poly(cx, cy, r, tol=0.004):
+    """A round pad as a polygon that holds all of it and is nowhere more than tol wider: copper kept its distance from this
+    keeps it from the pad KiCad checks (24 chords inside a 6.4 mm mounting pad fall 0.03 mm short of it)."""
+    n = max(16, math.ceil(math.pi / math.acos(1.0 / (1.0 + tol / max(r, 1e-6)))))
+    return circle_poly(cx, cy, r / math.cos(math.pi / n), n)
+
+
 def rect_poly(cx, cy, w, h, deg=0.0):
     pts = [(-w / 2, -h / 2), (w / 2, -h / 2), (w / 2, h / 2), (-w / 2, h / 2)]
     return xform(pts, cx, cy, deg)
@@ -157,6 +164,8 @@ def roundrect_poly(cx, cy, w, h, r, deg=0.0, n=4):
     r = max(0.0, min(r, w / 2, h / 2))
     if r < 1e-6:
         return rect_poly(cx, cy, w, h, deg)
+    if r > 0.15:                                          # a bigger corner in more steps: within 0.003 mm of round
+        n = max(n, math.ceil(math.pi / 4 / math.acos(1.0 - 0.003 / r)))
     hw, hh = w / 2 - r, h / 2 - r
     pts = []
     for (qx, qy, a0) in ((hw, -hh, -90), (hw, hh, 0), (-hw, hh, 90), (-hw, -hh, 180)):
@@ -168,7 +177,7 @@ def roundrect_poly(cx, cy, w, h, r, deg=0.0, n=4):
 
 def oval_poly(cx, cy, w, h, deg=0.0, n=10):
     if abs(w - h) < 1e-6:
-        return circle_poly(cx, cy, w / 2, 24)
+        return disc_poly(cx, cy, w / 2)
     return roundrect_poly(cx, cy, w, h, min(w, h) / 2, deg, n)
 
 

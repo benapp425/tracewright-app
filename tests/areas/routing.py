@@ -1268,3 +1268,45 @@ def the_search_finds_the_cheapest_way():
             s, g = hit[0][0], g + hit[0][1]
         assert want - 0.5 <= g <= want * 1.001 + 9, (k, g, want)      # grids this small never need the shortcut
     assert ways > 30, ways
+
+
+WALLED = """(kicad_pcb (version 20240108) (generator "test")
+  (general (thickness 1.6))
+  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (36 "B.SilkS" user) (37 "F.SilkS" user) (38 "B.Mask" user) (39 "F.Mask" user) (44 "Edge.Cuts" user))
+  (setup (pad_to_mask_clearance 0))
+  (net 0 "") (net 1 "A") (net 2 "W1") (net 3 "W2")
+  %s
+  (segment (start 10 0.8) (end 10 19.2) (width 0.25) (layer "F.Cu") (net 2))
+  (segment (start 11 0.8) (end 11 19.2) (width 0.25) (layer "B.Cu") (net 3))
+  (gr_rect (start 0 0) (end 20 20) (stroke (width 0.1) (type solid)) (fill no) (layer "Edge.Cuts"))
+)
+"""
+
+
+@test(needs=("kicad", "kpy"))
+def a_net_walled_in_by_tracks_gets_in_by_moving_them():
+    """A net between two halves of a board, cut in two by one track on each layer from edge to edge: nothing gets through while
+    they stay. The route moves the track in the way (it hops to the other layer and back), joins the net and says so; KiCad finds
+    everything connected and nothing too close. A net its own neighbours' pads close in is left alone with the reason."""
+    from tw import kicad
+    from tw.route import driver, room
+    p = fixture_copy("walled")
+    pad = lambda ref, x, y, n, net, kind="thru_hole circle", s=0.6: (
+        f'(footprint "T:{ref}" (layer "F.Cu") (at {x} {y}) (property "Reference" "{ref}" (at 0 0) (layer "F.SilkS") hide) '
+        f'(pad "1" {kind} (at 0 0) (size {s} {s}) ' + ('(drill 0.3) (layers "*.Cu" "*.Mask")' if "thru" in kind else '(layers "F.Cu" "F.Mask")') + f' (net {n} "{net}")))')
+    pads = [pad("P1", 3, 10, 1, "A", "smd rect"), pad("P2", 17, 10, 1, "A", "smd rect"), pad("P3", 10, 0.8, 2, "W1"), pad("P4", 10, 19.2, 2, "W1"),
+            pad("P5", 11, 0.8, 3, "W2"), pad("P6", 11, 19.2, 3, "W2")]
+    with open(p.pcb, "w") as f:
+        f.write(WALLED % "\n  ".join(pads))
+    said = []
+    s_ = driver.route(p, live=False, log=said.append, minutes=2)["summary"]
+    assert not s_["failed"] and s_.get("moved_for") == {"A": ["W1"]} or s_.get("moved_for", {}).get("A"), ({k: s_.get(k) for k in ("nets", "routed", "failed", "moved_for", "tracks", "halted")}, said[-6:])
+    assert any("joined after moving" in m for m in said), said
+    d = kicad.drc(p.pcb, os.path.join(p.build, "drc.json"))
+    close = [(v["type"], v["description"][-60:], [(i["description"][:40], i["pos"]) for i in v["items"]]) for v in d["violations"] if v["type"] in ("clearance", "shorting_items", "tracks_crossing", "hole_clearance")]
+    assert not close and not d["unconnected_items"], (close, d["unconnected_items"])
+    ring = [pad(f"R{i}", 3 + 1.1 * math.cos(i * math.pi / 5), 10 + 1.1 * math.sin(i * math.pi / 5), 0, "", s=0.6) for i in range(10)]
+    with open(p.pcb, "w") as f:
+        f.write(WALLED % "\n  ".join(pads + ring))
+    res = room.open_up(p, ["A"], minutes=1, live=False, log=lambda m: None)
+    assert not res["done"] and "close every way" in res["left"]["A"], res

@@ -638,7 +638,7 @@ def _pad(c, fp, netcodes, copper):
         cx, cy = cx + ox, cy + oy
     s = p.shape
     if s == "circle":
-        poly = geom.circle_poly(cx, cy, p.w / 2, 24)
+        poly = geom.disc_poly(cx, cy, p.w / 2)
     elif s == "oval":
         poly = geom.oval_poly(cx, cy, p.w, p.h, a)
     elif s == "roundrect":
@@ -657,7 +657,7 @@ def _pad(c, fp, netcodes, copper):
         opts = find(c, "options")
         anchor = value(opts, "anchor", "rect") if opts else "rect"
         if anchor == "circle":
-            p.polys = [geom.circle_poly(cx, cy, p.w / 2, 16)]
+            p.polys = [geom.disc_poly(cx, cy, p.w / 2)]
         for g in (prim[1:] if prim else []):
             if not isinstance(g, list):
                 continue
@@ -672,7 +672,7 @@ def _pad(c, fp, netcodes, copper):
                 pts = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
             elif k == "gr_circle":
                 cc, e = _xy(g, "center"), _xy(g, "end")
-                pts = geom.circle_poly(cc[0], cc[1], geom.dist(cc, e) + wid / 2, 20)
+                pts = geom.disc_poly(cc[0], cc[1], geom.dist(cc, e) + wid / 2)
             elif k in ("gr_line", "gr_arc"):
                 a0, a1 = _xy(g, "start"), _xy(g, "end")
                 mid = _xy(g, "mid")
