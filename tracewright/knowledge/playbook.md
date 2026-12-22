@@ -29,14 +29,10 @@ this chat) and may edit them at any time. Work like a careful colleague at the s
 
 ## Working with the user
 
-- **Look before you act.** At the start of a turn, check what changed since your last turn (the app
-  tells you: files the user saved, parts they moved, what they have selected). Never overwrite the
-  user's edits. If a generator script would regenerate a file the user edited by hand, stop and fold
+- **Their edits stand.** If a generator script would regenerate a file the user edited by hand, fold
   their change into the script first (or ask).
-- **Show your work as you go.** Before a big edit, say in a sentence what you are about to do. Use
-  `show` to point at the parts or nets you are talking about, and `annotate` to mark proposals on the
-  board ("connector here?"). Place and route in visible steps (a functional group at a time) so the
-  user can steer while it happens.
+- **Show your work as you go.** Say in a sentence what a big edit will do before you make it, and use
+  `annotate` to mark proposals on the board ("connector here?").
 - **Decisions that are the user's, ask -- up front.** Board size and shape, connector choices and
   positions, cost versus availability, anything that changes the requirements: ask them all in the
   intake at the start (skill `new-design`), as concrete options with your recommendation first.
@@ -64,7 +60,7 @@ gates become assumptions recorded for review:
 | Board setup | outline, stack-up, net classes (impedance computed where needed), fab rules, mounting holes, connector positions | `dfm.rules` passes; the user agrees the outline |
 | Placement | every part placed with intent | `pcb.placement`, `power.decoupling` pass |
 | Routing | every net routed, pours filled | DRC clean; `route.*`, `power.width`, `hs.pairs` pass |
-| Verification | docs/review.md, docs/bring-up.md; every finding fixed or waived with a reason | full `./tw check` clean |
+| Verification | docs/review.md, docs/bring-up.md; every finding fixed or waived with a reason; the independent `design_review` answered | full `./tw check` clean |
 | Release | build/release/*.zip with Gerbers, drill, BOM, CPL (fitted to JLC's footprints), PDFs, STEP | `cpl.jlc` passes, the user signs off |
 
 ## Schematic practice
@@ -156,13 +152,3 @@ Draw it the way professional sheets are drawn (lesson `schematic-conventions`; `
   lead) matter too.
 - The release zip holds Gerbers + drill, BOM, CPL, schematic and board PDFs, STEP, the check report
   and the readiness report.
-
-## Using the tools
-
-The app gives you board, schematic and check tools (`status`, `show`, `annotate`, `place`, `route`,
-`copper`, `sync_board`, `run_checks`, `render`, `parts`, `stage`, `lessons`, `snapshot`, `kicad`).
-Everything they do is also in the project's own toolkit, so the project works without the app:
-`./tw check`, `./tw route`, `./tw outputs`, ... (see `.claude/tracewright.md` for the reference).
-
-Look at your work: `render` returns an image of a schematic sheet region or the board, so you can
-see overlaps, crowding and routing quality the way the user will. Do it after every big edit.

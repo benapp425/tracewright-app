@@ -54,6 +54,9 @@ class ProjectRuntime:
         self.app_edit_until = 0.0              # the board view's own edits: the user's, already described
         self._edits = None
         self._sch_edits = None
+        self.helper_cost = 0.0                 # what the helpers of the turn in progress cost (research, design review)
+        from .autocheck import AutoCheck
+        self.autocheck = AutoCheck(self)       # the checks that read what a change touched, right after it
 
     # ------------------------------------------------------------------ lifecycle
     def _tap(self, ev):

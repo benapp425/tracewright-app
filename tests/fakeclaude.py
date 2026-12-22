@@ -18,15 +18,15 @@ _ids = itertools.count(1)
 SESSION = "FAKE-SESSION"
 
 
-def init(session=SESSION, model="claude-opus-5-5"):
+def init(session=SESSION, model="claude-opus-5-6"):
     return SystemMessage(subtype="init", data={"session_id": session, "model": model})
 
 
-def text(t, model="claude-opus-5-5"):
+def text(t, model="claude-opus-5-6"):
     return AssistantMessage(content=[TextBlock(text=t)], model=model)
 
 
-def tool(name, args=None, output="ok", is_error=False, model="claude-opus-5-5"):
+def tool(name, args=None, output="ok", is_error=False, model="claude-opus-5-6"):
     """Claude calls a tool (MCP tools by their short name: "place" -> mcp__tw__place) and gets its output."""
     tid = f"toolu_{next(_ids):04d}"
     full = name if name[0].isupper() or name.startswith("mcp__") else f"mcp__tw__{name}"

@@ -7141,7 +7141,10 @@ def main():
     have = {"kicad": HAVE_KICAD, "kpy": HAVE_KPY, "node": bool(shutil.which("node")), "chrome": bool(find_chrome())}
     ok = fail = skip = 0
     t_all = time.time()
-    for fn, needs in TESTS:
+    part, parts = (int(x) for x in sys.argv[sys.argv.index("--shard") + 1].split("/")) if "--shard" in sys.argv else (1, 1)
+    for i, (fn, needs) in enumerate(TESTS):
+        if i % parts != part - 1:                     # --shard 2/4: every fourth test, from the second
+            continue
         if only and not any(k in fn.__name__ for k in only.split(",")):
             continue
         if fast and fn.__name__ in ("checks_selftest_catches_every_planted_fault", "router_reroutes_cleanly"):

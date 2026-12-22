@@ -4,6 +4,8 @@ brief a new project starts from. One short call to Claude (the fast model in Set
 import json, re, random
 from claude_agent_sdk import query, ClaudeAgentOptions, AssistantMessage, TextBlock, ResultMessage
 
+from . import models
+
 QUESTIONS = [
     {"id": "themes", "question": "What should it do?", "kind": "multi", "options": [
         ["lights", "Lights and LEDs", "sun"], ["sound", "Sound and music", "audio-waveform"], ["sense", "Sensors and data", "activity"],
@@ -128,8 +130,8 @@ async def _generate(settings, prompt):
     key = (settings.get("anthropic_api_key") or "").strip()
     if key:
         env["ANTHROPIC_API_KEY"] = key
-    opts = ClaudeAgentOptions(model=settings.get("fast_model") or None, system_prompt=SYSTEM, tools=[], max_turns=1,
-                              setting_sources=[], env=env, effort="low", thinking={"type": "disabled"})
+    opts = ClaudeAgentOptions(model=models.resolve(settings.get("fast_model")), system_prompt=SYSTEM, tools=[], max_turns=1,
+                              setting_sources=[], env=env, effort="low")
     text, err = "", None
     async for m in query(prompt=prompt, options=opts):
         if isinstance(m, AssistantMessage):

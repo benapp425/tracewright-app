@@ -15,6 +15,12 @@ TOOL_NAMES = []
 # (at most 30 min) and the rest by theirs; these only make sure nothing holds a turn forever
 TOOL_LIMIT_MIN = {"": 15, "route": 45, "outputs": 30, "run_checks": 20, "make": 30, "board_sim": 20, "simulate": 15,
                   "arrange": 20, "breakout": 20, "pins": 20, "parts": 10, "kicad": 10}
+FIND_PROPS = {"ask": {"type": "string", "enum": ["near", "gap", "region", "copper", "path", "via_spots", "changes"]},
+              "of": {"type": "string"}, "to": {"type": "string"}, "radius": {"type": "number"},
+              "box": {"type": "array", "items": {"type": "number"}}, "net": {"type": "string"}, "layer": {"type": "string"},
+              "kinds": {"type": "array", "items": {"type": "string", "enum": ["part", "pad", "track", "via", "zone", "text", "hole"]}},
+              "narrower": {"type": "number"}, "wider": {"type": "number"}, "d": {"type": "number"}, "drill": {"type": "number"},
+              "clearance": {"type": "number"}, "since": {"type": "string"}, "limit": {"type": "integer"}}
 AGENDA_STATUS = ("todo", "active", "done", "skipped")
 
 
@@ -29,6 +35,21 @@ def _json(obj, limit=24000):
     return s
 
 
+def _board_at(p, since=None):
+    """The board as it was at a history commit (default: the last checkpoint)."""
+    import tempfile
+    rel = os.path.relpath(p.tw.pcb, p.root)
+    text = history.show_file(p.root, since or "HEAD", rel)
+    if not text:
+        raise ValueError(f"no board in the history at {since or 'the last checkpoint'}")
+    with tempfile.NamedTemporaryFile("w", suffix=".kicad_pcb", delete=False, encoding="utf-8") as f:
+        f.write(text)
+    try:
+        return Board.load(f.name)
+    finally:
+        os.remove(f.name)
+
+
 def _img(png_bytes, caption):
     return {"content": [{"type": "text", "text": caption},
                         {"type": "image", "data": base64.b64encode(png_bytes).decode(), "mimeType": "image/png"}]}
@@ -38,6 +59,11 @@ def build(rt, app):
     """The MCP server config for one project runtime. The SDK sends every key but `instance` to the
     Claude CLI as JSON, so nothing else may go in it."""
     return create_sdk_mcp_server("tw", version="0.1.0", tools=tool_list(rt, app))
+
+
+def subset(rt, app, names):
+    """A server with only some of the tools: for the look-up helpers and the reviewer, which may not change anything."""
+    return create_sdk_mcp_server("tw", version="0.1.0", tools=[t for t in tool_list(rt, app) if t.name in names])
 
 
 def tool_list(rt, app):
@@ -288,6 +314,72 @@ def tool_list(rt, app):
             rows = [" to ".join(i.get("description", "")[:60] for i in u.get("items", [])[:2]) for u in d.get("unconnected_items", [])]
             return _text(f"{len(rows)} unrouted (DRC {d.get('date', '')}):\n" + "\n".join(rows[:200]))
         return _text(f"unknown 'what': {w}", error=True)
+
+    @reg("find", "Where things are and how far apart, from the copper itself. Use it instead of writing a script that reads "
+         "the board. ask: near (of, radius: everything within that distance, nearest first) | gap (of, to: the smallest "
+         "distance between two things) | region (box) | copper (net, layer, narrower, wider: its tracks and vias) | path "
+         "(of, to: two pins; length, narrowest piece, vias, resistance) | via_spots (of, net, radius, d, drill, clearance: "
+         "where a via fits) | changes (since: a commit from the history; default the last checkpoint). A place is a part "
+         "(U3), a pin (U3.4), a net (GND), edge, or a point (\"12.5,30\"). near, region and copper take kinds, layer, net and "
+         "limit. Several questions can go in one call as `questions`. Distances are mm, copper edge to copper edge on the "
+         "layers both share.",
+         {"type": "object", "properties": {**FIND_PROPS, "questions": {"type": "array", "items": {"type": "object", "properties": FIND_PROPS}}}})
+    async def find_q(args):
+        from tw import find
+        tw = proj()
+        if not tw.has_pcb():
+            return _text("There is no board yet.", error=True)
+        b = await run(rt.board)
+        qs = args.get("questions") or [args]
+        out, bad = [], 0
+        for q in qs[:20]:
+            try:
+                old = await run(_board_at, p, q.get("since")) if q.get("ask") == "changes" else None
+                a = await run(find.answer, b, q, old)
+            except ValueError as e:
+                a, bad = str(e), bad + 1
+            out.append((f"{q.get('ask')} {q.get('of') or q.get('net') or q.get('box') or ''}".strip() + ":\n" if len(qs) > 1 else "") + a)
+        return _text("\n\n".join(out)[:30000], error=bad == len(qs))
+
+    # ------------------------------------------------------------------ helpers
+    if (app.settings.get("lookup_model") or "off") != "off":
+        @reg("research", "Hand look-ups to helpers on a cheaper model: part numbers and alternatives, stock and prices, values, "
+             "limits and pinouts from data sheets, application notes. questions: up to 8, each complete in itself (the "
+             "helper sees nothing else: name the part, the package and what the answer is for). They run at the same time "
+             "and answer briefly with their sources. Ask everything you need for a step in one call. Check a pinout or a "
+             "limit the design depends on against the page they cite.",
+             {"type": "object", "properties": {"questions": {"type": "array", "items": {"type": "string"}}}, "required": ["questions"]})
+        async def research_t(args):
+            from . import research
+            rows = await research.ask(app, rt, args.get("questions") or [])
+            if not rows:
+                return _text("questions: what to look up", error=True)
+            rt.helper_cost += sum(r["cost"] for r in rows)
+            return _text("\n\n".join(f"## {r['q']}\n" + (f"No answer: {r['error']}" if r.get("error") else r["a"] + ("\n(from earlier look-ups)" if r.get("cached") else ""))
+                                     for r in rows), error=all(r.get("error") for r in rows))
+
+    @reg("design_review", "An independent review of the whole design by a second Claude that has not seen your reasoning: it "
+         "opens the files and the data sheets and looks for what is wrong. action: run (at verification, once the checks "
+         "are clean, and before the release; it takes a few minutes; focus: something to look at hard) | list (its findings "
+         "and how each stands) | answer (id, how: fixed | declined, text: what you changed, or why it is right as it is). "
+         "Answer every finding; the user reads them on the Sign-off page.",
+         {"type": "object", "properties": {"action": {"type": "string", "enum": ["run", "list", "answer"]}, "focus": {"type": "string"},
+                                           "id": {"type": "string"}, "how": {"type": "string", "enum": ["fixed", "declined"]},
+                                           "text": {"type": "string"}}, "required": ["action"]})
+    async def design_review_t(args):
+        from . import reviewer
+        a = args["action"]
+        if a == "answer":
+            try:
+                f = await run(reviewer.answer, p, args.get("id") or "", args.get("how") or "", args.get("text") or "")
+            except ValueError as e:
+                return _text(str(e), error=True)
+            hub.emit("design.review", **reviewer.load(p))
+            return _text(f"{f['id']} {f['state']}")
+        if a == "run":
+            d = await reviewer.design_review(app, rt, args.get("focus") or "")
+            rt.helper_cost += d.get("cost") or 0.0
+        return _text(reviewer.as_text(reviewer.load(p)))
 
     # ------------------------------------------------------------------ pointing at things
     @reg("show", "Point at parts, nets or places on the user's screen (the board or schematic view highlights them and "

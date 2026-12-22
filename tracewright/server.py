@@ -2,7 +2,7 @@
 import os, re, sys, json, time, asyncio, mimetypes, subprocess, traceback, logging, shutil, glob
 from aiohttp import web, WSMsgType
 
-from . import __version__, REPO_URL, config, history, knowledge, scaffold, auth, accounts, overview, usage
+from . import __version__, REPO_URL, config, history, knowledge, scaffold, auth, accounts, overview, usage, models
 from .projects import ProjectStore, STAGES, RUN_MODES
 from .bus import Hubs
 from .runtime import ProjectRuntime
@@ -540,7 +540,7 @@ def make_app():
                       "problems": await asyncio.to_thread(config.native_problems),
                       "doctor": await asyncio.to_thread(_doctor, app.settings),
                       "server_mode": app.server_mode, "auth": app.require_auth, "claude_auth": _claude_auth(app.settings),
-                      "check_count": overview.check_count(), "plan_usage": usage.last(),
+                      "check_count": overview.check_count(), "plan_usage": usage.last(), "models": models.MODELS,
                       "repo": REPO_URL})
 
     def _doctor(settings):

@@ -7,10 +7,14 @@ import { avatar } from "./brand.js";
 import { markdown } from "./markdown.js";
 import { native, isNative } from "./native.js";
 
-const MODELS = [["claude-opus-5-5", "Claude Opus 5.5 (recommended)"], ["claude-fable-5-1", "Claude Fable 5.1"], ["claude-sonnet-5", "Claude Sonnet 5 (faster)"],
-  ["claude-haiku-4-5-20251001", "Claude Haiku 4.5 (fastest)"], ["default", "Claude Code default"]];
 const SECTIONS = [["account", "Account", "user"], ["general", "General", "sliders-horizontal"], ["claude", "Claude", "sparkles"], ["design", "Design", "circuit-board"], ["github", "GitHub", "git-branch"],
   ["kicad", "KiCad and tools", "circuit-board"], ["server", "Server", "cloud"], ["about", "About", "info"]];
+// the app's list (models.py), with the saved model kept in it when it is one the list no longer names
+function modelChoices(info, saved) {
+  const rows = (info.models || []).map((m) => [m.id, m.note ? `${m.name} (${m.note.toLowerCase()})` : m.name]);
+  if (saved && !rows.some(([id]) => id === saved)) rows.push([saved, saved]);
+  return rows;
+}
 const SECRET = ["anthropic_api_key", "github_token", "server_password"];
 
 export class SettingsPage {
@@ -200,7 +204,7 @@ export class SettingsPage {
   claude() {
     const info = this.info;
     this.group("Model", null, [
-      this.row("Model", null, this.sel("model", MODELS)),
+      this.row("Model", null, this.sel("model", modelChoices(info, this.s.model))),
       this.row("Effort", "Higher is slower and more thorough", this.sel("effort", [["low", "Low"], ["medium", "Medium"], ["high", "High (default)"], ["xhigh", "Extra high"], ["max", "Max"]]))]);
     this.group("Permissions", "Claude only works inside the project folder.", [
       this.row("Approval mode", null, this.sel("permission_mode", [
@@ -213,8 +217,8 @@ export class SettingsPage {
     this.group("Usage", "In-app runs use your Claude plan, so they share its limit with Claude Code everywhere else.", [
       this.row("Pause runs near the limit", "Claude finishes the step it is on and stops, leaving room for your own work",
         this.sel("pause_at_pct", [["0", "Never"], ["75", "At 75 %"], ["85", "At 85 %"], ["90", "At 90 % (default)"], ["95", "At 95 %"]])),
-      this.row("Look-ups on a cheaper model", "Part numbers, stock and data sheet values go to a helper on a cheaper model. Its first use asks your permission (choose Always).",
-        this.sel("lookup_model", [["off", "Off (default)"], ["sonnet", "Sonnet"], ["haiku", "Haiku"]])),
+      this.row("Look-ups on a cheaper model", "Part numbers, stock and data sheet values go to a helper on a cheaper model. It leaves more of your plan for the design itself.",
+        this.sel("lookup_model", [["sonnet", "Sonnet (default)"], ["haiku", "Haiku"], ["off", "Off"]])),
       this.row("A second opinion on each run", "A separate reviewer reads what each run changed and says what looks wrong. It uses your plan too.",
         this.sel("second_opinion", [["off", "Off (default)"], ["sonnet", "Sonnet"], ["opus", "Opus"], ["haiku", "Haiku"]]))]);
     this.group("Needs your OK", "Claude never stops a run to ask. At the end of one, these go on a short list for you to keep or undo.", [

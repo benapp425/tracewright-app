@@ -4,12 +4,12 @@ every conversation kept (and resumable) in .tracewright/sessions/."""
 import os, re, json, time, uuid, asyncio, base64, shlex, traceback
 from claude_agent_sdk import (ClaudeSDKClient, ClaudeAgentOptions, AssistantMessage, UserMessage, ResultMessage,
                               SystemMessage, StreamEvent, TextBlock, ToolUseBlock, ToolResultBlock, ThinkingBlock,
-                              PermissionResultAllow, PermissionResultDeny)
+                              PermissionResultAllow, PermissionResultDeny, HookMatcher)
 try:
     from claude_agent_sdk import RateLimitEvent
 except ImportError:                                   # an older SDK: no plan usage readings
     RateLimitEvent = None
-from . import prompts, history, agent_tools
+from . import prompts, history, agent_tools, models, __version__
 
 SAFE_CMDS = {"cd", "ls", "cat", "head", "tail", "wc", "grep", "rg", "pwd", "echo", "which", "file", "stat", "du", "sort",
              "uniq", "diff", "tree", "cut", "tr", "basename", "dirname", "realpath", "date", "true", "sed", "awk", "jq",
@@ -145,6 +145,7 @@ class AgentManager:
         self.tasks = {}            # CLI task id -> {desc, tool, shown}: commands and subagents it runs
         self.steers = []           # messages sent while Claude works, not yet read: {id, text, sent}
         self.steered = False       # a note went to the CLI during this turn (a stop then also ends its queue)
+        self.rebrief = False           # the conversation was just shortened: the project's brief goes with the next step
         self.stopping = False
         self.stop_asked = False        # Stop pressed while a turn was still starting
         self.resume_at = None          # an unattended run waiting for the usage limit to reset: when it carries on
@@ -397,16 +398,15 @@ class AgentManager:
         s = self.app.settings
         p = self.rt.p
         # the design tools are always loaded (no deferred tool search round-trips)
-        env = {"CLAUDE_AGENT_SDK_CLIENT_APP": "tracewright/0.1.0", "ENABLE_TOOL_SEARCH": "false"}
+        env = {"CLAUDE_AGENT_SDK_CLIENT_APP": f"tracewright/{__version__}", "ENABLE_TOOL_SEARCH": "false"}
         key = (s.get("anthropic_api_key") or "").strip()
         if key:
             env["ANTHROPIC_API_KEY"] = key
         server = agent_tools.build(self.rt, self.app)
         tool_names = [f"mcp__tw__{n}" for n in sorted(set(agent_tools.TOOL_NAMES))]
-        model = s.get("model") or None
         opts = ClaudeAgentOptions(
             cwd=p.root,
-            model=model if model != "default" else None,
+            model=models.resolve(s.get("model")),
             system_prompt={"type": "preset", "preset": "claude_code", "append": prompts.system_append(p)},
             setting_sources=["project"],
             mcp_servers={"tw": server},
@@ -415,6 +415,7 @@ class AgentManager:
             can_use_tool=self._can_use_tool,
             include_partial_messages=True,
             disallowed_tools=NOT_TOOLS,
+            hooks={"PostToolUse": [HookMatcher(matcher="Bash|Write|Edit|MultiEdit|mcp__tw__.*", hooks=[self._after_tool], timeout=30)]},
             extra_args={"replay-user-messages": None},    # echoes each message as the CLI takes it in
             resume=resume,
             env=env,
@@ -427,19 +428,31 @@ class AgentManager:
             opts.effort = s.get("effort") or None
         except Exception:
             pass
-        lookup = s.get("lookup_model") or "off"
-        if lookup != "off":                              # look-ups on a cheaper model (the librarian)
-            try:
-                from claude_agent_sdk import AgentDefinition
-                opts.agents = {"librarian": AgentDefinition(
-                    description="Looks things up so the design work does not have to: part numbers and alternatives, JLC and "
-                                "LCSC stock and prices, values, limits and pinouts from data sheets, application notes. Give it "
-                                "the question; it answers briefly, with its sources.",
-                    prompt=prompts.LIBRARIAN, tools=["WebSearch", "WebFetch", "Read", "Grep", "Glob", "mcp__tw__parts"],
-                    model=None if lookup == "inherit" else lookup)}
-            except Exception as e:
-                self.app.log(f"the librarian: {type(e).__name__}: {e}")
         return opts
+
+    async def _after_tool(self, inp, tool_use_id, ctx):
+        """After each tool: what the step did to the checks (autocheck.py), and the project's brief again once the
+        conversation was shortened."""
+        notes = []
+        if self.rebrief and not inp.get("agent_id"):
+            self.rebrief = False
+            notes.append(await asyncio.to_thread(self._brief))
+        if self.app.settings.get("auto_checks", True):
+            try:
+                notes.append(await self.rt.autocheck.after_change())
+            except Exception as e:                         # never in the way of the work
+                self.app.log(f"checks after a change: {type(e).__name__}: {e}")
+        text = "\n\n".join(n for n in notes if n)
+        return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": text}} if text else {}
+
+    def _brief(self):
+        from . import memory
+        sess = self.session
+        try:
+            return memory.brief(self.rt.p, self.index(), sess.sid if sess else None)
+        except Exception as e:
+            self.app.log(f"the project's brief: {type(e).__name__}: {e}")
+            return ""
 
     async def connect(self):
         sess = self.session or self.get_session()
@@ -718,6 +731,11 @@ class AgentManager:
                      if not (isinstance(a, dict) and a.get("kind") == "flag")] if attachments else None
             if hidden:
                 extra = (extra or []) + [hidden]
+            if not sess.meta.get("sdk_session"):           # a new conversation about a project under way
+                b = await asyncio.to_thread(self._brief)
+                extra = (extra or []) + ([b] if b else [])
+            await asyncio.to_thread(self.rt.autocheck.start)
+            self.rt.helper_cost = 0.0
             prompt = prompts.turn_context(self.rt, extra) + text
             t = {"tid": tid, "sess": sess, "done": asyncio.get_running_loop().create_future(), "auto": False,
                  "blocks": {}, "started": started, "text": text}
@@ -926,6 +944,10 @@ class AgentManager:
                     sess.meta["sdk_session"] = sid
                     self._save_meta(sess.meta)
                 sess.meta["model"] = d.get("model")
+            elif m.subtype == "compact_boundary":          # shortened: Claude gets the project's brief with its next step
+                self.rebrief = True
+                sess.append({"kind": "compacted", "turn": tid})
+                hub.emit("agent.compacted", sid=sess.sid, turn=tid)
             elif m.subtype in ("task_started", "task_notification", "task_updated") and not d.get("owned_by_subagent"):
                 self._task_event(m.subtype, d, sess)
         elif isinstance(m, AssistantMessage):
@@ -972,7 +994,8 @@ class AgentManager:
                 before = costs.last_total(sess.transcript())
             if sess.meta.get("cli_session") and m.session_id and sess.meta["cli_session"] != m.session_id:
                 before = None                              # another session of the CLI: a total of its own
-            cost = costs.turn_cost(total, before)
+            cost = round(costs.turn_cost(total, before) + self.rt.helper_cost, 4)
+            helpers, self.rt.helper_cost = round(self.rt.helper_cost, 4), 0.0
             sess.meta.update(cli_total=total, cli_session=m.session_id or sess.meta.get("cli_session"))
             sess.meta["cost"] = round(sess.meta.get("cost", 0.0) + cost, 4)
             if m.session_id:
@@ -982,7 +1005,7 @@ class AgentManager:
                 return
             active = next((s["id"] for s in self.rt.p.stages() if s["status"] == "active"), None)
             rec = {"kind": "done", "turn": tid, "cost": cost, "total": total, "duration_ms": m.duration_ms, "turns": m.num_turns,
-                   "is_error": m.is_error, "subtype": m.subtype, **({"stage": active} if active else {})}
+                   "is_error": m.is_error, "subtype": m.subtype, **({"helpers": helpers} if helpers else {}), **({"stage": active} if active else {})}
             sess.append(rec)
             hub.emit("agent.done", sid=sess.sid, **{k: v for k, v in rec.items() if k != "kind"}, session_cost=sess.meta["cost"])
             follow = not self.stopping and any(st["sent"] for st in self.steers)   # an unread note: the CLI runs it next

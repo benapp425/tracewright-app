@@ -579,6 +579,26 @@ def cmd_nets(a):
     return 0
 
 
+def cmd_find(a):
+    """./tw find near U3.4 --radius 1 | gap U3 U4 | region 10,10,20,20 | copper +3V3 | path U1.3 J1.2 | via_spots U3.4 --net GND"""
+    from tw import find
+    from tw.board import Board
+    p = env.project()
+    q = {"ask": a.ask, "radius": a.radius, "layer": a.layer, "net": a.net, "kinds": a.kinds, "limit": a.limit,
+         "narrower": a.narrower, "wider": a.wider}
+    if a.ask == "region":
+        q["box"] = [float(v) for v in ",".join(a.what).split(",")]
+    elif a.ask == "copper":
+        q["net"] = a.net or (a.what[0] if a.what else None)
+    else:
+        q["of"], q["to"] = (a.what + [None, None])[:2]
+    try:
+        print(find.answer(Board.load(p.pcb), {k: v for k, v in q.items() if v is not None}, Board.load(a.old) if a.old else None))
+    except ValueError as e:
+        print(e, file=sys.stderr)
+        return 1
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="tw", description=f"Tracewright toolkit {__version__}")
     sub = ap.add_subparsers(dest="cmd")
@@ -670,6 +690,13 @@ def main(argv=None):
     sp.add_argument("--layer", default="F.Cu")
     sp.add_argument("--net")
     sp.add_argument("--class", dest="net_class")
+    fd = sub.add_parser("find", help="where things are: near U3.4 --radius 1 | gap U3 U4 | region x0,y0,x1,y1 | copper NET | path U1.3 J1.2 | "
+                                     "via_spots U3.4 --net GND | changes --old earlier.kicad_pcb")
+    fd.add_argument("ask", choices=["near", "gap", "region", "copper", "path", "via_spots", "changes"])
+    fd.add_argument("what", nargs="*", help="a part (U3), a pin (U3.4), a net (GND), edge, or a point (12.5,30)")
+    for flag, kind in (("--radius", float), ("--layer", str), ("--net", str), ("--limit", int), ("--narrower", float), ("--wider", float), ("--old", str)):
+        fd.add_argument(flag, type=kind)
+    fd.add_argument("--kinds", nargs="+")
     st = sub.add_parser("style")
     st.add_argument("style", nargs="?", choices=["flat", "hierarchical"])
     st.add_argument("--dry-run", action="store_true")

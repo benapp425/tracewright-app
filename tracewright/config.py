@@ -9,6 +9,8 @@ projects opened in place elsewhere are remembered in the data folder's registry.
 """
 import os, sys, json, threading
 
+from . import models
+
 APP = "Tracewright"
 
 
@@ -43,8 +45,9 @@ def cache_dir(*parts):
 
 DEFAULTS = {
     "workspace": os.path.expanduser("~/Documents/Tracewright Projects"),
-    "model": "claude-opus-5-5",
-    "fast_model": "claude-sonnet-5",
+    "model": models.OPUS,
+    "fast_model": models.SONNET,           # short one-off answers (design ideas)
+    "model_generation": "",                # models.GENERATION these settings were last brought up to
     "effort": "high",
     "permission_mode": "acceptEdits",      # acceptEdits | default | bypassPermissions | plan
     "auto_allow_bash": True,               # toolkit / KiCad / read-only commands run without asking
@@ -75,8 +78,9 @@ DEFAULTS = {
     "approve_limits": True,
     "approve_signed": True,
     "pause_at_pct": 90,                    # pause Claude's runs at this share of the plan's usage limit (0: never)
-    "lookup_model": "off",                 # the librarian subagent's model for look-ups: sonnet | haiku | off (its first use asks)
+    "lookup_model": "sonnet",              # the look-up helper's model: sonnet | haiku | off
     "second_opinion": "off",               # a reviewer reads each run that changed the design: off | sonnet | opus | haiku
+    "auto_checks": True,                   # the checks that read what changed, after each change Claude makes
     "placement_stop_stages": False,        # Claude stops after each placement stage (fixed, main, support, rest) for the user's OK
     "default_schematic_style": "hierarchical",   # new projects: hierarchical sheets joined by sheet pins, or flat
     "default_route_preset": "balanced",    # new projects: how the router weighs vias against length and corners
@@ -95,6 +99,7 @@ class Settings:
                 self.data.update(json.load(f))
         except (OSError, ValueError):
             pass
+        models.move(self.data)
         self.apply_env()
 
     def get(self, k, default=None):
