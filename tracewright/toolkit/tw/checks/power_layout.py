@@ -444,6 +444,14 @@ def power_pours(ctx):
             for pl in polys:
                 if not _touches(pl, geom.bbox(pl), things[z.net][layer]):
                     islands[(z.net, layer)].append(pl)
+    from ..pcb import stitch
+    for net in {n for n, _ in islands}:                    # joined some other way: a track through it, another pour of the net
+        isl, comp, main = stitch.islands(b, net)          # against its edge
+        held = {id(pl) for k, (_, pl, _) in enumerate(isl) if comp[k] == main}
+        for k in [k for k in islands if k[0] == net]:
+            islands[k] = [pl for pl in islands[k] if id(pl) not in held]
+            if not islands[k]:
+                del islands[k]
     for (net, layer), pls in sorted(islands.items()):
         big = max(pls, key=lambda pl: abs(geom.area(pl)))
         x0, y0, x1, y1 = geom.bbox(big)

@@ -98,6 +98,11 @@ def _branches(tracks, stops):
     return out
 
 
+# buses made for branches: edges of tens of nanoseconds, a transceiver a few centimetres off the line does not show
+FIELDBUS = {"CAN", "CANH", "CANL", "CAN1", "CAN2", "CANFD", "RS485", "485", "RS422", "DMX", "MODBUS", "PROFIBUS", "DALI", "LIN"}
+FIELDBUS_STUB = 50.0
+
+
 @check("si.stubs", "Fast signals have no stubs, and series terminations sit at the driver", "High-speed", needs=("pcb",))
 def si_stubs(ctx):
     """A fast signal should run from its driver to its load as one line. A T-branch leaves a stub whose
@@ -119,16 +124,17 @@ def si_stubs(ctx):
         stops = [(p.x, p.y, max(p.w, p.h) / 2) for p in b.pads() if p.net == net] + \
                 [(v.x, v.y, v.d / 2) for v in b.vias if v.net == net]
         worst = None
+        most = FIELDBUS_STUB if set(re.split(r"[^A-Z0-9]+", _short(net).upper())) & FIELDBUS else max_stub
         for (x, y), lens in _branches(ts, stops):
             stub = lens[0]
-            if stub > max_stub and (worst is None or stub > worst[0]):
+            if stub > most and (worst is None or stub > worst[0]):
                 worst = (stub, x, y)
         if worst:
             sev = "info" if ("usb" in fast[net] and slow_usb) else "warning"
             out.append(Finding("si.stubs", sev, f"{_short(net)} ({fast[net]}) has a {worst[0]:.1f} mm stub at "
                                f"({worst[1]:.1f}, {worst[2]:.1f})", {"net": net, "x": worst[1], "y": worst[2]},
                                hint="Route the net as a daisy chain through its loads, or shorten the branch below "
-                                    f"{max_stub:g} mm.", key=f"stubs:{net}"))
+                                    f"{most:g} mm.", key=f"stubs:{net}"))
     # series terminations on clocks
     if ctx.available("netlist"):
         nl = ctx.netlist

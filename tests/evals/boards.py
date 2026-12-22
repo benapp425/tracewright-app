@@ -73,7 +73,7 @@ async def drive(name, args):
         say(f"{title}: {rt.p.root}")
         if have:
             await ag.send(NEXT)
-        t0, asked, seen, idle, nudges = time.time(), set(), 0, 0, 0
+        t0, asked, seen, idle, nudges, waited = time.time(), set(), 0, 0, 0, 0.0
         while time.time() - t0 < args.minutes * 60:
             await asyncio.sleep(2)
             for rid, (_, info) in list(ag.pending.items()):
@@ -102,6 +102,15 @@ async def drive(name, args):
                 continue
             idle += 1
             if idle < 4:
+                continue
+            said = next((x["text"] for x in reversed(recs) if x["kind"] == "assistant"), "")
+            if "hit your" in said and "limit" in said and time.time() - waited > 600:
+                say("waiting for the plan's limit to reset")      # tried again every ten minutes; the wait does not count
+                waited = time.time()
+                await asyncio.sleep(600)
+                t0 += 600
+                await ag.send(NEXT)
+                idle = 0
                 continue
             phase = rt.p.reload().start_phase()
             if phase == "ready":

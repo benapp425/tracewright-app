@@ -32,6 +32,12 @@ def _best_point(poly, need, step=0.2):
 def islands(b, net):
     """[(layer, polygon)] fill islands of the net and a component id per island (its vias, pads and tracks join
     them, also one through another); returns (islands, comp, main_component_id)."""
+    return parts(b, net)[:3]
+
+
+def parts(b, net):
+    """islands(), and what else is in each component: (islands, comp, main, {component: {"islands", "vias", "pads",
+    "tracks"}}). A net without a fill has main None."""
     isl = []
     for z in b.zones:
         if z.is_rule_area or z.net != net:
@@ -94,12 +100,27 @@ def islands(b, net):
                     union(np_ + j, nt + i)
             key = (t.layer, round(q[0], 3), round(q[1], 3))
             union(ends.setdefault(key, nt + i), nt + i)
+    at = {}                                               # two pours of the net drawn against each other fill up to one line
+    for k, (l, pl, _) in enumerate(isl):
+        for q in pl:
+            at.setdefault((l, int(q[0] // 1), int(q[1] // 1)), []).append((k, q))
+    for k, (l, pl, bx) in enumerate(isl):
+        for cx in range(int(bx[0] // 1), int(bx[2] // 1) + 1):
+            for cy in range(int(bx[1] // 1), int(bx[3] // 1) + 1):
+                for m, q in at.get((l, cx, cy), ()):
+                    if m != k and find(m) != find(k) and bx[0] - 0.02 <= q[0] <= bx[2] + 0.02 and bx[1] - 0.02 <= q[1] <= bx[3] + 0.02 \
+                            and geom.poly_dist(q, pl) < 0.02:
+                        union(m, k)
     comp = [find(k) for k in range(len(isl))]
     area = {}
     for k, (l, pl, bx) in enumerate(isl):
         area[comp[k]] = area.get(comp[k], 0.0) + abs(geom.area(pl))
     main = max(area, key=area.get) if area else None
-    return isl, comp, main
+    every = {}
+    for kind, items, first in (("islands", isl, 0), ("vias", vias, nv), ("pads", pads, np_), ("tracks", tracks, nt)):
+        for i, x in enumerate(items):
+            every.setdefault(find(first + i), {"islands": [], "vias": [], "pads": [], "tracks": []})[kind].append(x)
+    return isl, comp, main, every
 
 
 def _others(b, net):

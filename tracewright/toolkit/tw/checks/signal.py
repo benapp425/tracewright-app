@@ -18,7 +18,8 @@ IFACE = {"USB": "usb", "HDMI": "hdmi", "TMDS": "hdmi", "MIPI": "mipi", "CSI": "m
          "SDIO": "sdio", "EMMC": "sdio", "QSPI": "qspi"}
 SLOW_TOKENS = {"EN", "RST", "RESET", "INT", "IRQ", "PWR", "DET", "PRESENT", "LED", "CEC", "HPD", "SCL", "SDA", "PG", "OE",
                "MDC", "MDIO", "VBUS", "CC", "CC1", "CC2", "ID", "SBU", "SBU1", "SBU2", "GPIO", "ADC", "SEL", "WAKE", "OC",
-               "FLT", "FAULT", "STAT", "ALERT", "BOOT", "SW", "PHY_RST"}
+               "FLT", "FAULT", "STAT", "ALERT", "BOOT", "SW", "PHY_RST",
+               "SWCLK", "SWDCLK", "SWDIO", "SWO", "TCK", "JTCK"}      # (a debug port runs only with a probe on it, as slow as asked)
 ZDIFF = {"usb": 90.0, "hdmi": 100.0, "mipi": 100.0, "eth": 100.0, "lvds": 100.0, "pcie": 85.0, "sata": 100.0}
 SKEW = {"usb": 1.25, "hdmi": 0.15, "mipi": 0.15, "lvds": 0.15, "pcie": 0.15, "eth": 0.15, "sata": 0.15}
 IFACE_NAME = {"usb": "USB 2.0", "hdmi": "HDMI", "mipi": "MIPI", "lvds": "LVDS", "pcie": "PCIe", "eth": "Ethernet",
@@ -400,6 +401,8 @@ def crosstalk(ctx):
             continue
         fs, os_ = f.rsplit("/", 1)[-1], o.rsplit("/", 1)[-1]
         slow = fast.get(f) == "usb pair" and usb_speed(ctx, (f, partner.get(f, f))) == "fs"
+        if fast.get(f) == "clock" and o not in fast and "_" in fs and fs.split("_")[0] == os_.split("_")[0]:
+            slow = True                                    # the bus's own data and select, sampled half a period after the edge
         out.append(Finding("si.crosstalk", "info" if slow else "warning",
                            f"{fs} ({fast.get(f, 'fast')}) runs {length:.0f} mm beside {os_} on {layer}, as close as "
                            f"{gap:.2f} mm (the 3W rule wants about {3 * w - w:.2f} mm between {w:g} mm tracks)",

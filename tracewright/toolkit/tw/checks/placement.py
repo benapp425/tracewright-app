@@ -358,7 +358,7 @@ def placement_escape(ctx):
     side -- runs into another net's copper within a millimetre, so neither a track nor a via beside the pad
     fits. Parts placed tight against an IC's pin row do this; the router then fails or needs vias in pads. Pads
     of nets that go nowhere else, and big pads (an exposed pad takes its vias inside), are left out; a
-    through-hole pad is trapped only if it is boxed in on every layer."""
+    through-hole pad is trapped only if it is boxed in on every layer. A pad with a track or via on it has got out."""
     b = ctx.board
     cls = (ctx.pro.classes or {}).get("Default") or {}
     w = float(cls.get("track_width") or 0.2) + 2 * float(cls.get("clearance") or 0.15)
@@ -393,6 +393,20 @@ def placement_escape(ctx):
                         return True
         return False
 
+    through = collections.defaultdict(list)
+    for t in b.tracks:
+        through[(t.net, t.layer)].append((t.a, t.b))
+    left = collections.defaultdict(list)                   # where a net's tracks and vias meet things: a pad with one on it has
+    for t in b.tracks:                                    # its way out already
+        left[(t.net, t.layer)] += [t.a, t.b]
+    for v in b.vias:
+        for l in b.copper:
+            left[(v.net, l)].append((v.x, v.y))
+    for z in b.zones:                                     # (or its net's pour runs into it: a thermal spoke's corners)
+        if not z.is_rule_area and z.net:
+            for l, polys in z.fills.items():
+                left[(z.net, l)] += [q for pl in polys for q in pl]
+
     trapped = collections.defaultdict(list)
     seen = 0
     per_pad = {}
@@ -403,8 +417,9 @@ def placement_escape(ctx):
         if hw * hh * 4 > 1.5:                              # a big pad: vias go in it
             continue
         cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
-        out = False
-        for dx, dy in _DIRS:
+        out = any(box[0] <= x <= box[2] and box[1] <= y <= box[3] for x, y in left.get((net, layer), ())) or \
+            any(geom.seg_point_dist((cx, cy), q, r) < min(hw, hh) for q, r in through.get((net, layer), ()))
+        for dx, dy in _DIRS if not out else ():
             t0 = min(hw / abs(dx) if dx else 1e9, hh / abs(dy) if dy else 1e9) + w / 2
             if all(not blocked(cx + dx * t, cy + dy * t, layer, net, pid) for t in [t0 + k * 0.1 for k in range(int(ESCAPE_MM / 0.1) + 1)]):
                 out = True

@@ -326,8 +326,15 @@ def fit_placements(parts, board, cpl_rows, lcsc_of, overrides=None, refresh=Fals
 
         def land(th, org):
             c, s = math.cos(math.radians(th)), math.sin(math.radians(th))
-            return max(min(math.hypot(org[0] + c * x - s * y - q[0], org[1] + s * x + c * y - q[1]) for q in allours)
-                       for v in ee.values() for x, y in v)
+            worst, net = 0.0, {p.num: p.net for p in fp.pads}
+            for k, v in ee.items():
+                m = net.get(our_number(ref, k, names, code, fp.lib_id, overrides), "")
+                far = [min((math.hypot(org[0] + c * x - s * y - q[0], org[1] + s * x + c * y - q[1]), not m or net.get(n) != m)
+                           for n, qs in ours.items() for q in qs) for x, y in v]
+                if min(far)[0] <= FIT_TOL:             # a piece JLC draws to join leads that are one pin (a MOSFET's sources)
+                    far = [f for f in far if f[0] <= FIT_TOL or f[1]]
+                worst = max([worst] + [d for d, _ in far])
+            return worst
         pol = polarised(ref, fp.lib_id)
         if len(pairs) < 2:
             sym = min(land(rot + t, mid) for t in (0.0, 180.0)) if allours else 99

@@ -377,6 +377,9 @@ INDUCTIVE = re.compile(r"VALVE|SOLENOID|(^|[_\s])SOL(\d|$|[_\s])|MOTOR|(^|_)MOT(
                        r"BUZZ|INJECT|MAGNET|(^|[_\s])LOCK|BRAKE|CLUTCH|RELAY|HORN|(^|[_\s])BELL", re.I)
 
 
+MEASURES = re.compile(r"(^|_)(NTC|PTC|TEMP|THERM\w*|SENSE?|ISENSE|VSENSE|HALL\w*|ENC\w*|TACH\w*|FB|CUR\w*|FAULT|FLT|N?ALERT)(\d|$|_)", re.I)
+
+
 def _txt(part):
     return " ".join(str(part.get(k, "")) for k in ("value", "part", "lib", "footprint", "description"))
 
@@ -510,7 +513,7 @@ def power_flyback(ctx):
         if not switched:
             continue
         label = " ".join([n] + [nl.parts[c]["value"] for c in conns] + [nl.parts[c].get("description", "") for c in conns])
-        if not INDUCTIVE.search(label):
+        if not INDUCTIVE.search(label) or MEASURES.search(n):      # (a motor's thermistor or its encoder is no load)
             continue
         clamped = False
         for d, ends in diodes.items():

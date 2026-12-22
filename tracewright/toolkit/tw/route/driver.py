@@ -829,11 +829,36 @@ class GridRoute:
             layer = next((l for l in p["layers"] if l in B.layers), None)
             if layer is None or layer in pour_layers and len(pour_layers) == 1:
                 continue
-            if layer in pour_layers:
+            if layer in pour_layers and not self._shut_out(p, layer):
                 continue                              # the pour on this layer reaches the pad
             if self._escape(p, layer, radius):
                 made += 1
         return made
+
+    def _shut_out(self, p, layer):
+        """Will the pour not get to a pad on its own layer? Between a fine-pitch pad's neighbours, once a track leaves each of
+        them, there is no room for the pour with its clearance on both sides: such a pad takes its via before the signals
+        are routed, as a person fans a connector's ground pins out first."""
+        zs = [z for z in self.b.zones if z.net == p["net"] and not z.is_rule_area and layer in z.layers]
+        if not zs:
+            return False
+        need = 2 * min(max(z.clearance, 0.1) for z in zs) + min(max(z.min_thickness, 0.1) for z in zs)
+        box = lambda q: geom.bbox([c for pl in q["shape"].get(layer, []) for c in pl["outline"]] or [tuple(q["pos"])])
+        x0, y0, x1, y1 = box(p)
+        side = {}                                     # the nearest other net's pad on each side
+        for q in self.dump["pads"]:
+            if q is p or q["net"] == p["net"] or geom.dist(q["pos"], p["pos"]) > 4 or layer not in q["shape"]:
+                continue
+            a0, b0, a1, b1 = box(q)
+            if min(y1, b1) - max(y0, b0) > 0.5 * min(y1 - y0, b1 - b0):
+                k, d = ("right", a0 - x1) if a0 >= x1 else ("left", x0 - a1)
+            elif min(x1, a1) - max(x0, a0) > 0.5 * min(x1 - x0, a1 - a0):
+                k, d = ("below", b0 - y1) if b0 >= y1 else ("above", y0 - b1)
+            else:
+                continue
+            side[k] = min(d, side.get(k, 9.0))
+        across = [side[a] + side[b] + w for a, b, w in (("left", "right", x1 - x0), ("above", "below", y1 - y0)) if a in side and b in side]
+        return bool(across) and min(across) < need
 
     def _escape(self, p, layer, radius):
         B, Rt = self.B, self.Rt
@@ -2863,12 +2888,86 @@ def route(project=None, nets=None, engine="grid", clear=False, apply=True, on_pr
                     pr = g.B.profiles[g.net_class.get(net, "Default")]
                     added += stitch.repair(project, net, pr.via_d, pr.via_drill, live=live)
             out["summary"]["island_vias"] = len(added)
+            tied = [x for net in g.planes if g._net_ok(net) for x in tie_to_plane(project, net, live)]
+            drop_dead_vias(project, g, live)
+            if tied:
+                out["summary"]["tied_to_plane"] = tied
+                log(f"  {len(tied)} pad{'s' if len(tied) != 1 else ''} the planes do not reach joined to them by a track: "
+                    + ", ".join(tied[:12]))
             left = islands_left(project, [n for n in g.planes if g._net_ok(n)])
             if left:
                 out["summary"]["islands"] = left
         if out["apply"].get("ok") and g.dump.get("pours") and not summary.get("halted") == "stopped":
             _join_pieces(project, g, out["summary"], live, log, stop)
     return out
+
+
+def drop_dead_vias(project, g, live="auto"):
+    """The vias this route laid for a plane's net that stand in no pour on any layer and touch nothing else of the net (the
+    fill they were laid for is not there): off the board again. Returns how many."""
+    from ..pcb import client, stitch
+    b = Board.load(project.pcb)
+    was = {(v.net, round(v.x, 2), round(v.y, 2)) for v in g.b.vias} if not g.clear else set()
+    dead = []
+    for net in g.planes:
+        if g._net_ok(net):
+            _, _, main, every = stitch.parts(b, net)
+            dead += [v.uuid for k, c in every.items() if k != main and not (c["islands"] or c["pads"] or c["tracks"]) for v in c["vias"]
+                     if (net, round(v.x, 2), round(v.y, 2)) not in was]
+    if dead:
+        client.apply(project, [{"op": "delete", "uuids": dead, "kinds": ["via"]}, {"op": "fill"}], live=live)
+    return len(dead)
+
+
+def tie_to_plane(project, net, live="auto", passes=2):
+    """The pads of a plane's net that its fill does not reach once KiCad has filled it -- a connector's ground pin with
+    every plane cut away round it, a pocket of pour with no room for a via -- joined to the rest by a short track each.
+    Returns the pads joined."""
+    from ..pcb import client, stitch
+    done = []
+    for _ in range(passes):
+        b = Board.load(project.pcb)
+        _, _, main, every = stitch.parts(b, net)
+        loose = [c for k, c in every.items() if k != main and c["pads"]] if main is not None else []
+        if not loose:
+            break
+        g = GridRoute(project, nets=[net], log=lambda *a: None, v2=False).setup()
+        B, Rt = g.B, g.Rt
+        dump = {}
+        for p in g.dump["pads"]:
+            if p["net"] == net:
+                dump.setdefault((p["ref"], str(p["num"])), []).append(p)
+        prof = g.net_class.get(net, "Default")
+
+        def cells(c, ports=None):
+            out = []
+            for p in c["pads"]:
+                for q in dump.get((p.ref, str(p.num)), []):
+                    if geom.dist(q["pos"], (p.x, p.y)) < 0.01:
+                        out += R.pad_ports(B, q, ports or prof, net)
+            for v in c["vias"]:
+                j, i = B.cell(v.x, v.y)
+                out += [(li, j * B.nx + i) for li, l in enumerate(B.layers) if l in v.span(b.copper)]
+            out += Rt.cells_of([(t.layer, t.a, t.b, t.w) for t in c["tracks"] if t.layer in B.layers])
+            for l, pl, _ in c["islands"]:
+                if l in B.layers:
+                    out += pour_cells(B, {"net": net, "layer": l, "outline": [tuple(q) for q in pl], "holes": []})
+            return out
+        goal, made = cells(every[main]), []
+        for c in sorted(loose, key=lambda c: len(c["pads"])):
+            small = min(min(p.w, p.h) for p in c["pads"])
+            tp = g._tap(prof, small, net)
+            src = cells(c, tp)
+            rec = next((r for r in (Rt.connect(net, q, src, goal) for q in dict.fromkeys((prof, tp))) if r), None)
+            if rec:
+                made += [f"{p.ref}.{p.num}" for p in c["pads"]]
+                goal = goal + src
+        if not made:
+            break
+        new = [r for r in Rt.routes if not r.get("fixed")]
+        client.apply(project, g.ops([(net, x) for r in new for x in r["segments"]], [(net, v) for r in new for v in r["vias"]]), live=live)
+        done += made
+    return done
 
 
 def _join_pieces(project, g, summary, live, log, stop=None):

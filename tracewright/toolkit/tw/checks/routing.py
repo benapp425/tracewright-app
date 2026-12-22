@@ -25,9 +25,12 @@ def route_style(ctx):
         for pd in fp.pads:
             if pd.net:
                 pads[pd.net].append(pd)
+    vias = collections.defaultdict(list)
+    for v in b.vias:
+        vias[v.net].append(v)
 
-    def in_pad(net, layer, p):                           # two tracks leaving a pad: its copper covers the corner
-        return any((layer in pd.layers or "*.Cu" in pd.layers) and abs(pd.x - p[0]) < 5 and abs(pd.y - p[1]) < 5
+    def in_pad(net, layer, p):                           # two tracks leaving a pad or a via: its copper covers the corner
+        return any(math.hypot(v.x - p[0], v.y - p[1]) < v.d / 2 for v in vias.get(net, ())) or any((layer in pd.layers or "*.Cu" in pd.layers) and abs(pd.x - p[0]) < 5 and abs(pd.y - p[1]) < 5
                    and any(geom.inside(p, pl) for pl in (pd.polys or [pd.poly])) for pd in pads.get(net, ()))
     for (net, layer, x, y), ts in ends.items():
         if len(ts) != 2:
@@ -45,8 +48,9 @@ def route_style(ctx):
         out.append(Finding("route.style", "info", f"{len(tiny)} zero-length track segments", key="route:zero"))
     smd = []
     for fp in b.fp_list:
-        for p in fp.pads:
-            if p.kind == "smd" and p.net:
+        areas = sorted(p.w * p.h for p in fp.pads) or [0.0]
+        for p in fp.pads:                                # (an exposed pad has its vias in it on purpose: they take the heat)
+            if p.kind == "smd" and p.net and not (len(areas) >= 5 and p.w * p.h >= max(2.0, 3 * areas[len(areas) // 2])):
                 smd.append(p)
     for v in b.vias:
         for p in smd:
