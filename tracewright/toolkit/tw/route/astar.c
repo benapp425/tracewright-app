@@ -316,6 +316,19 @@ long astar(int nx, int ny, int nl,
                 mark[v] |= M_REV; rg[v] = 0;
                 rx_push(rev_h(&R, j, i), 0, (int32_t)v);
             }
+    /* Where prices differ from cell to cell, the very cheapest path can take a look at every state there is, and one a few
+     * per cent dearer a thousandth of that. So it is asked for exactly as far as that stays cheap, then with a heavier
+     * estimate; the estimate worked out so far serves each try. */
+    const float tries[3] = {hweight, hweight > 1.3f ? hweight : 1.3f, hweight > 2.0f ? hweight : 2.0f};
+    long expanded = 0, all = 0, found = -1;
+    const uint32_t uWN = (uint32_t)WN, uww = (uint32_t)ww;
+    for (int go = 0; go < 3 && found < 0; go++) {
+    const float hw = tries[go];
+    if (go) {
+        HP.n = 0;
+        for (long k = 0; k < nl * WN; k++) mark[k] &= (uint8_t)~M_FWD;
+    }
+    all += expanded; expanded = 0;
     for (long k = 0; k < nsrc; k++) {
         int l = (int)(src[k] / N); long idx = src[k] % N;
         if (l < 0 || l >= nl) continue;
@@ -326,11 +339,9 @@ long astar(int nx, int ny, int nl,
         TOUCH(lw);
         if (g[lw][8] > 0) {
             g[lw][8] = 0; came[lw][8] = 15;
-            hpush(hweight * GUESS(lw, j, i, l), 0, (int32_t)(lw * 9 + 8));
+            hpush(hw * GUESS(lw, j, i, l), 0, (int32_t)(lw * 9 + 8));
         }
     }
-    long expanded = 0, found = -1;
-    const uint32_t uWN = (uint32_t)WN, uww = (uint32_t)ww;
     while (HP.n > 0) {
         const item_t it = hpop();
         const uint32_t s = (uint32_t)it.s, lw = s / 9;
@@ -338,17 +349,15 @@ long astar(int nx, int ny, int nl,
         if (it.g > g[lw][d]) continue;
         if (!(mark[lw] & M_EST)) {                         /* queued on the bare distance: now the real estimate */
             const float h = estimate(&R, lw);
-            if (h < 1e29f) hpush(it.g + hweight * h, it.g, it.s);
+            if (h < 1e29f) hpush(it.g + hw * h, it.g, it.s);
             continue;
         }
         const uint32_t l = lw / uWN, w = lw - l * uWN, wj = w / uww;
         const int j = (int)wj + wj0, i = (int)(w - wj * uww) + wi0;
         const long idx = (long)j * nx + i;
         if (tmask[l * N + idx]) { found = s; break; }
-        if (++expanded > max_expand) break;
-        /* a path that is there is found in fewer steps than the estimate took; many more, and only a turn sharper than a
-         * right angle leads there */
-        if (expanded > 2 * R.cells + 20000) { expanded = 0; break; }
+        if (all + ++expanded > max_expand) break;
+        if (go < 2 ? expanded > 30000 + R.cells / 4 : expanded > 2 * R.cells + 20000) break;     /* the last: only a turn */
         const uint8_t *ltl = lt + l * N + idx;
         const float *ccl = cc ? cc + l * N + idx : NULL;
         const float gs = it.g;
@@ -367,7 +376,7 @@ long astar(int nx, int ny, int nl,
             TOUCH(nw);
             if (ng < g[nw][nd]) {
                 g[nw][nd] = ng; came[nw][nd] = (uint8_t)d;
-                hpush(ng + hweight * GUESS(nw, nj, ni, l), ng, (int32_t)(nw * 9 + nd));
+                hpush(ng + hw * GUESS(nw, nj, ni, l), ng, (int32_t)(nw * 9 + nd));
             }
         }
         if (allow_vias && lv[idx]) {
@@ -378,10 +387,12 @@ long astar(int nx, int ny, int nl,
                 TOUCH(nw);
                 if (ng < g[nw][8]) {
                     g[nw][8] = ng; came[nw][8] = (uint8_t)(16 + l * 9 + d);
-                    hpush(ng + hweight * GUESS(nw, j, i, ol), ng, (int32_t)(nw * 9 + 8));
+                    hpush(ng + hw * GUESS(nw, j, i, ol), ng, (int32_t)(nw * 9 + 8));
                 }
             }
         }
+    }
+    if (HP.n == 0) break;                                  /* everything looked at: no way */
     }
     if (found >= 0) {
         /* walk back: came = previous direction (same layer, cell - off[d]), 16 + pl * 9 + pd = via from layer pl */
@@ -404,7 +415,7 @@ long astar(int nx, int ny, int nl,
         if (n > 0) {                  /* reverse to source -> target */
             for (long a = 0, b = n - 1; a < b; a++, b--) { int32_t t = out[a]; out[a] = out[b]; out[b] = t; }
         }
-    } else if (expanded > max_expand) {
+    } else if (all + expanded > max_expand) {
         n = -2;
     }
 end:

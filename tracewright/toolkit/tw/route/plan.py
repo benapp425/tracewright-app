@@ -416,6 +416,9 @@ class Plan:
             cache[key] = self._corridor(net, grow, all_layers)
         return cache[key]
 
+    def tiles(self, mm):
+        return max(2, int(round(mm / self.tile)))
+
     def box(self, net, grow=1):
         """The cells (j0, j1, i0, i1) round a net's corridor, a tile more on each side for its copper's clearance; None
         when it has no plan."""

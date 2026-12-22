@@ -37,8 +37,8 @@ REFINE_MIN_S = 20.0        # v2: the second look's time budget is the routing ti
 HIST_AMOUNT = 40.0         # PathFinder history added to contested cells at each rip-up
 SKETCH_K = 30.0            # cost a cell away from the user's sketch of where a track should run (route ... along)
 SKETCH_W = 0.8             # mm either side of the sketch that is free
-PLAN_GROW = 8              # a planned net's corridor: its plan's tiles and this many tiles round them, on every layer
-PLAN_WIDE = 20             # ... and when it finds no way there, this many
+PLAN_GROW = 5.0            # mm: a planned net's corridor: its plan's tiles and this far round them, on every layer
+PLAN_WIDE = 12.0           # ... and when it finds no way there, this far; then anywhere
 BUS_MIN = 3                # a bus: at least this many two-ended nets between the same two parts
 BUS_MIN_MM = 4.0           # ... whose ends are this far apart at least
 HURRY_EXPAND = 1_500_000   # once the time budget is spent, a search gives up after this many states
@@ -1129,7 +1129,7 @@ class GridRoute:
                  f"{P.excess:.0f} tracks over the room ({P.seconds:.0f} s)")
         if first:
             done = self._negotiate(first, by_net, pairs, rips, failed, done, total, max_rips)
-        done, rest = self._buses_first(rest, by_net, done, total, within_of=lambda n: P.corridor(n, PLAN_GROW, True))
+        done, rest = self._buses_first(rest, by_net, done, total, within_of=lambda n: P.corridor(n, P.tiles(PLAN_GROW), True))
         if not rest:
             return done
         planned = sorted((n for n in rest if n in P.paths), key=lambda n: P.length(n))
@@ -1139,12 +1139,12 @@ class GridRoute:
         bus_nets = [n for n in getattr(self, "bus_nets", ()) if n in P.paths]
         rounds = int(((getattr(self.p, "cfg", None) or {}).get("route") or {}).get("rounds") or 120)
         done = self._pathfinder(planned, by_net, failed, done, total, rounds=rounds,
-                                within_of=lambda n: P.corridor(n, PLAN_GROW, True) if n in P.paths else None,
+                                within_of=lambda n: P.corridor(n, P.tiles(PLAN_GROW), True) if n in P.paths else None,
                                 # nets routed along their escapes take part too: kept, unless another needs their room
                                 include_routed=bool(getattr(self, "escapes_first", False) and self.ports),
                                 cost_of=lambda n: P.guide(n) if n in P.paths else None,
                                 replan=lambda conf: P.replan(conf, by_net), keep=bus_nets,
-                                wide_of=lambda n: P.corridor(n, PLAN_WIDE, True), box_of=lambda n: P.box(n, PLAN_GROW))
+                                wide_of=lambda n: P.corridor(n, P.tiles(PLAN_WIDE), True), box_of=lambda n: P.box(n, P.tiles(PLAN_GROW)), pairs=pairs)
         self.log(f"  {len(planned) - len([n for n in planned if n in failed])} of {len(planned)} planned nets routed")
         left = unplanned + [n for n in planned if n in failed]
         if left:
@@ -1319,7 +1319,7 @@ class GridRoute:
         return done
 
     def _pathfinder(self, queue, by_net, failed, done, total, rounds=120, within_of=None, include_routed=True, cost_of=None,
-                    replan=None, keep=(), wide_of=None, box_of=None):
+                    replan=None, keep=(), wide_of=None, box_of=None, pairs=None):
         """Negotiated congestion (PathFinder, McMurchie and Ebeling), for boards too full for rip-up one net at a time.
         Every net is routed on the fixed copper alone: a cell another net's track holds is not a wall but costs more,
         the price rising each round, and cells contested in earlier rounds stay dearer for good. Round after round the
@@ -1327,11 +1327,15 @@ class GridRoute:
         still sharing are ripped (the most contested first, until the rest are clear) and routed on what is free.
         The nets already routed (pairs, the escapes' first pass) take part: one in another's way moves too.
         box_of(net): the cells (j0, j1, i0, i1) its corridor covers: nets far enough apart are routed at the same time.
+        pairs: {net: its partner}, laid already: they take part as pairs, both halves moved together when others need
+        their room (as walls they lock in the lines between them on a dense connector).
         Returns the routed count; failed gets the nets that found no way."""
         B, Rt = self.B, self.Rt
         # within_of(net): the cells a net may use (a route plan's corridor), or None; include_routed: the nets routed
         # before (not pairs) take part too, else they stay where they are
-        mine = set(queue) | set(keep)                   # keep: routed already (a bus); they move only when in conflict
+        pairs = {n: m for n, m in (pairs or {}).items() if n in by_net and m in by_net
+                 and any(r["net"] == n for r in Rt.routes) and any(r["net"] == m for r in Rt.routes)}
+        mine = set(queue) | set(keep) | set(pairs)      # keep: routed already (a bus); they move only when in conflict
         if include_routed:
             mine |= {n for n in by_net if n not in self.coupled and n not in self.coupled.values()
                      and any(r["net"] == n and not r.get("fixed") for r in Rt.routes)}
@@ -1354,6 +1358,10 @@ class GridRoute:
         best = None                                     # the round with the fewest contested cells: the one legalised
         try:
             for rnd in range(rounds):
+                for net in [n for n in todo if n in pairs]:
+                    if net in todo:                      # both halves at once, in one go
+                        todo = [n for n in todo if n not in (net, pairs[net])]
+                        self._pair_again(net, pairs[net], by_net, win, guide, failed)
                 for batch in self._apart(todo, box_of):
                     Rt.rip(batch)
                     Rt.rebuild()
@@ -1407,6 +1415,9 @@ class GridRoute:
             self.log(f"  {len(again)} nets still sharing copper: ripped and routed again on what is free")
         for net in sorted(again, key=lambda n: len(conf[n])):
             fail = None
+            if net in pairs and self._beside(net, pairs[net], by_net) is None:
+                failed.pop(net, None)
+                continue
             wide = getattr(self, "route_plan", None)
             if within_of and wide is not None and net in wide.paths:     # a wider corridor first, on every layer
                 fail = self.route_job(by_net[net], within=wide.corridor(net, 4, True))
@@ -1437,18 +1448,55 @@ class GridRoute:
                            note="negotiated")
         return done
 
+    def _beside(self, net, mate, by_net):
+        """A pair's half laid beside the other as it stands (None), or how that failed (nothing of it left)."""
+        cc = self.corridor(net, mate, by_net[net].prof) if any(r["net"] == mate for r in self.Rt.routes) else None
+        if cc is not None:
+            fail = self.route_job(by_net[net], cell_cost=cc, layers=self.layers_of(mate))
+            if fail is None:
+                self.coupled[net] = mate
+                self.coupled.pop(mate, None)
+                return None
+            self.Rt.rip([net])
+            self.Rt.rebuild()
+            return fail
+        return (None, None, "")
+
+    def _pair_again(self, net, mate, by_net, win, guide, failed):
+        """A pair of a negotiation routed again: one half by the prices, the other beside it (or on its own where there is
+        no room beside it)."""
+        Rt = self.Rt
+        a, b = (mate, net) if self.coupled.get(net) == mate else (net, mate)      # a first, b beside it, as before
+        Rt.rip([a, b])
+        Rt.rebuild()
+        for n in (a, b):
+            fail = self._beside(n, a, by_net) if n == b else (None, None, "")
+            for within in (win(n), None):
+                if fail is None:
+                    break
+                fail = self.route_job(by_net[n], keep_going=within is None, within=within, cell_cost=guide(n))
+                if n == b:
+                    self.coupled.pop(b, None)
+                if fail is not None and within is not None:
+                    Rt.rip([n])
+                    Rt.rebuild()
+            if fail is None:
+                failed.pop(n, None)
+            else:
+                failed[n] = fail[2]
+
     def _aside(self, arg):
         """One net of a negotiation's round on a router of its own that only reads the claims (several run at once): (how it
         failed or None, that router with the net's new routes)."""
         net, job, within, guide, wide_of = arg
-        g = copy.copy(self)
-        g.Rt = self.Rt.fork(net)
-        fail = g.route_job(job, keep_going=True, within=within, cell_cost=guide)
-        if fail is not None and wide_of is not None:     # no way in its corridor: a wider one at once
-            work = g.Rt.work
+        g, work = copy.copy(self), 0
+        for go in range(3 if wide_of is not None else 1):     # no way in its corridor: a wider one at once, then anywhere
             g.Rt = self.Rt.fork(net)
-            fail = g.route_job(job, keep_going=True, within=wide_of(net), cell_cost=guide)
-            g.Rt.work += work
+            fail = g.route_job(job, keep_going=True, within=[lambda: within, lambda: wide_of(net), lambda: None][go](), cell_cost=guide)
+            work += g.Rt.work
+            if fail is None:
+                break
+        g.Rt.work = work
         return fail, g.Rt
 
     @staticmethod

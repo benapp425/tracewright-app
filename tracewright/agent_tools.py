@@ -666,25 +666,56 @@ def tool_list(rt, app):
                      + (f". Rules it could not keep: {'; '.join(r['rules'][:12])}" if r.get("rules") else "; every rule kept")
                      + ". Look at the board and move what you would place otherwise (place); then route.")
 
+    async def _stitch(net):
+        """Fill, vias into the net's loose pour islands, and what is left loose, in words."""
+        from tw.pcb import stitch
+        from tw.board import Board
+        tw = proj()
+        rt.mark_self(20)
+        vias = await run(lambda: stitch.repair(tw, net))
+        b = await run(Board.load, tw.pcb)
+        full = next((n for n in b.nets if n == net or n.rsplit("/", 1)[-1] == net), None)
+        if full is None:
+            return f"stitch: no net {net}"
+        left = await run(lambda: stitch.stray(b, full))
+        rt.mark_self(4)
+        hub.emit("board.changed", version=-1, source="tracewright")
+        return (f"{net}: {len(vias)} stitching via{'s' if len(vias) != 1 else ''} added" +
+                (" at " + ", ".join(f"({v['x']:.2f}, {v['y']:.2f})" for v in vias[:12]) if vias else "") +
+                (f"; still loose, no room for a via: " + ", ".join(f"{l} at ({x}, {y})" for l, (x, y) in left[:10]) if left else
+                 "; no loose island left"))
+
     @reg("copper", "Board operations, in mm: ops, a list of {op: tracks, items: [{net, layer, a: [x, y], b: [x, y], w}]} | "
          "{op: vias, items: [{net, x, y, d, drill}]} | {op: delete, nets?: [...], kinds?: [track, via], region?: [x0, y0, x1, y1], "
          "uuids?: [...]} (nets and region together: those nets' tracks with both ends in the region) | {op: track_set, uuid, a?, b?, w?, layer?} | {op: via_set, uuid, x?, y?, d?, "
          "drill?} | {op: zone, net, layers, polygon: [[x, y], ...], name?, priority?, clearance?} | {op: zone_set, uuid, polygon?, ...} | "
          "{op: rule_area, name, layers, polygon, no_tracks?, no_vias?, no_pour?} | {op: outline, rect: [x0, y0, x1, y1], radius?} or "
          "{polygon} | {op: cutout, polygon} or {op: cutout, slot: {a, b, w}} (an internal cut-out or milled slot; remove: true takes "
-         "it away) | {op: text, text, x, y, layer, size?} | {op: lock, refs, locked} | {op: value, ref, value} | {op: fill}. "
+         "it away) | {op: text, text, x, y, layer, size?} | {op: lock, refs, locked} | {op: value, ref, value} | {op: fill} | "
+         "{op: stitch, net?} (fills the pours, then a via in every loose island of the net's pour that has room for one; GND "
+         "unless named). "
          "board what=net lists a net's tracks with their uuids. Tracks, vias and deletes go live into KiCad when it has the "
          "board open; the others save KiCad's copy, edit the file and reload it.",
          {"type": "object", "properties": {"ops": {"type": "array", "items": {"type": "object"}}}, "required": ["ops"]})
     async def copper(args):
         ops = args.get("ops") or []
+        sew = [str(o.get("net") or "GND") for o in ops if o.get("op") == "stitch"]
+        ops = [o for o in ops if o.get("op") != "stitch"]
+        said = []
+        for net in sew if not ops else ():
+            said.append(await _stitch(net))
+        if sew and not ops:
+            return _text("; ".join(said))
         res = await _apply(ops, f"{len(ops)} board operations")
+        for net in sew if res.get("ok") else ():
+            said.append(await _stitch(net))
         bad = [r for r in res.get("results", []) if not r.get("ok")]
         took = [r.get("result") for r in res.get("results", []) if r.get("op") == "delete" and r.get("ok")]
         return _text(f"{'done' if res.get('ok') else 'FAILED'} via {res.get('via')}: " +
                      ("; ".join(f"{r['op']}: {r.get('error')}" for r in bad) if bad else f"{len(ops)} ops applied") +
                      ("; deleted " + ", ".join(f"{n} item{'s' if n != 1 else ''}" for n in took if isinstance(n, int)) +
-                      " (check that is all you meant)" if any(isinstance(n, int) and n for n in took) else ""),
+                      " (check that is all you meant)" if any(isinstance(n, int) and n for n in took) else "") +
+                     ("; " + "; ".join(said) if said else ""),
                      error=not res.get("ok"))
 
     @reg("sync_board", "Update the board from the schematic (KiCad's 'Update PCB from Schematic', headless): new parts "
@@ -1139,17 +1170,28 @@ def tool_list(rt, app):
         return _text(txt + "\nNext: run_checks (drc, route.style, power.width, hs.pairs) and render the board.")
 
     @reg("silk", "Tidy the silkscreen: move reference designators that sit on pads, other silk or the board edge to "
-         "the nearest clear spot around their part. refs: only these.", {"type": "object", "properties": {
-             "refs": {"type": "array", "items": {"type": "string"}}}})
+         "the nearest clear spot around their part, smaller where that is what it takes (0.8 mm at least). refs: only these. "
+         "hide: true also hides the names that have no clear spot (usual for the small passives of a dense board: the "
+         "assembly drawing and the app name them); show: names to show again.", {"type": "object", "properties": {
+             "refs": {"type": "array", "items": {"type": "string"}}, "hide": {"type": "boolean"},
+             "show": {"type": "array", "items": {"type": "string"}}}})
     async def silk_t(args):
         from tw import silk
-        tw = proj()
+        proj()
         b = await run(rt.board)
-        ops, rep = silk.tidy(b, refs=set(args["refs"]) if args.get("refs") else None)
+        if args.get("show"):
+            at = {fp.ref: t for fp in b.fp_list for t in fp.texts if t.kind == "reference"}
+            back = [{"op": "ref_text", "ref": r, "x": at[r].x, "y": at[r].y, "visible": True} for r in args["show"] if r in at]
+            if back:
+                await _apply(back, "silk: names shown again", pace=0)
+                b = await run(rt.board)
+        ops, rep = await run(lambda: silk.tidy(b, refs=set(args["refs"]) if args.get("refs") else None, hide=bool(args.get("hide"))))
         if ops:
             await _apply(ops, "silk tidy", pace=0)
-        return _text(f"{len(rep['kept'])} references clear, {len(rep['moved'])} moved, {len(rep['stuck'])} with no clear "
-                     f"spot {rep['stuck']}")
+        return _text(f"{len(rep['kept'])} references clear, {len(rep['moved'])} moved" +
+                     (f", {len(rep['hidden'])} hidden: {', '.join(rep['hidden'])}" if rep["hidden"] else "") +
+                     (f", {len(rep['stuck'])} with no clear spot: {', '.join(rep['stuck'])} (move the part a little, or hide: true)"
+                      if rep["stuck"] else ""))
 
     # ------------------------------------------------------------------ checks, images
     @reg("run_checks", "Run the design checks (ERC, DRC, readability, pinouts and packages against the real parts, voltage "

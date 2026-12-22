@@ -597,6 +597,8 @@ def apply_ops(b, ops, changes, stop_on_error=True):
                 if op.get("size"):
                     sz = MM(float(op["size"]))
                     f.SetTextSize(pcbnew.VECTOR2I(sz, sz))
+                if op.get("pen"):
+                    f.SetTextThickness(MM(float(op["pen"])))
                 if "visible" in op:
                     f.SetVisible(bool(op["visible"]))
                 changes.append({"kind": "ref_text", "ref": op["ref"], "x": op["x"], "y": op["y"]})

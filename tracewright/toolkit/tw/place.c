@@ -11,7 +11,8 @@
  *   - rows: a small part exactly in line with a like one beside it earns a little, twice at most along each way. With the
  *     small parts on a lattice this is what makes rows and columns of them, as a person lays them;
  *   - hold: a part that had a place already is only moved for a gain; a part named on a floorplan block stays in it.
- * Moves: a step, a quarter turn, two like (or two small) parts swapped, a jump to beside a pin the part is wired to.
+ * Moves: a step, a quarter turn, two like (or two small) parts swapped, a jump to beside a pin the part is wired to, a
+ * chip shifted or turned together with the small parts at its pins.
  * The same seed gives the same placement on any computer.
  * Build: cc -O3 -shared -fPIC -o libplace.so place.c */
 #include <stdint.h>
@@ -43,6 +44,7 @@ typedef struct {
     int *ppart;                                  /* pad -> part */
     int *tos, *tol;                              /* part -> its terms */
     int *seen; int stamp;
+    int *in;                                     /* part -> its place in the group being moved (1, 2, ...), or 0 */
     float *dem, *occ[2];
     double koverlap, krow, lattice;
     float *tree;                                 /* scratch for a net's points */
@@ -88,15 +90,15 @@ static inline double boxgap(const P *p, int i, int j) {
 }
 static inline int sides(const P *p, int i) { return (p->flags[i] & 4) ? 3 : (p->flags[i] & 2) ? 2 : 1; }
 
-/* part i against the others (not `skip`) and the ground */
-static double clash_cost(const P *p, int i, int skip) {
+/* part i against the others (of its group, only those after it: each pair counts once) and the ground */
+static double clash_cost(const P *p, int i) {
     const float *b = boxof(p, i); const double x = p->x[i], y = p->y[i];
     const double ax0 = x + b[0], ay0 = y + b[1], ax1 = x + b[2], ay1 = y + b[3];
     const int si = sides(p, i), like = p->row[i];
     const double wx = b[2] - b[0], wy = b[3] - b[1];
     double c = 0; int rowx = 0, rowy = 0;
     for (int j = 0; j < p->n; j++) {
-        if (j == i || j == skip) continue;
+        if (j == i || (p->in[j] && p->in[j] < p->in[i])) continue;
         const float *q = boxof(p, j);
         if (like && p->row[j] && p->krow > 0) {               /* in line with a small part next to it, both turned alike */
             const double ex = fabs(p->x[j] - x), ey = fabs(p->y[j] - y);
@@ -199,12 +201,11 @@ static double part_cover(P *p, int i, float sign) {                    /* the pa
     return c;
 }
 
-/* what the parts a (and b) take part in: nets, terms, hold, clashes */
-static double local_cost(P *p, int a, int b) {
+/* what a group of parts takes part in: nets, terms, hold, clashes */
+static double local_cost(P *p, const int *g, int m) {
     double c = 0; const int st = ++p->stamp;
-    for (int q = 0; q < 2; q++) {
-        const int i = q ? b : a;
-        if (i < 0) continue;
+    for (int q = 0; q < m; q++) {
+        const int i = g[q];
         for (int k = p->pstart[i]; k < p->pstart[i + 1]; k++) {
             const int n = p->pnet[k];
             if (n >= 0 && p->seen[n] != st) { p->seen[n] = st; c += net_cost(p, n); }
@@ -218,16 +219,15 @@ static double local_cost(P *p, int a, int b) {
         const double ox = p->x[i] < z[0] ? z[0] - p->x[i] : p->x[i] > z[2] ? p->x[i] - z[2] : 0;
         const double oy = p->y[i] < z[1] ? z[1] - p->y[i] : p->y[i] > z[3] ? p->y[i] - z[3] : 0;
         c += 20.0 * (ox + oy);
-        c += clash_cost(p, i, q ? a : -1);
+        c += clash_cost(p, i);
     }
     return c;
 }
-static double channels(P *p, int a, int b, float sign) {
+static double channels(P *p, const int *g, int m, float sign) {
     double c = 0; const int st = ++p->stamp;
     if (p->kchan <= 0) return 0;
-    for (int q = 0; q < 2; q++) {
-        const int i = q ? b : a;
-        if (i < 0) continue;
+    for (int q = 0; q < m; q++) {
+        const int i = g[q];
         for (int k = p->pstart[i]; k < p->pstart[i + 1]; k++) {
             const int n = p->pnet[k];
             if (n >= 0 && p->seen[n] != st) { p->seen[n] = st; c += net_demand(p, n, sign); }
@@ -236,6 +236,8 @@ static double channels(P *p, int a, int b, float sign) {
     }
     return c;
 }
+
+#define MOST 48        /* parts moved together at most: a chip and the small ones at its pins */
 
 /* stats (out): wire, terms, clashes, channels, moves taken, moves tried */
 long tw_place(int n, double *x, double *y, int *rot, const uint8_t *flags, const uint8_t *row, const float *box, const float *grow, const int *anc,
@@ -257,13 +259,13 @@ long tw_place(int n, double *x, double *y, int *rot, const uint8_t *flags, const
     int most = 2;
     for (int k = 0; k < nn; k++) if (nstart[k + 1] - nstart[k] > most) most = nstart[k + 1] - nstart[k];
     p->x0 = malloc(sizeof(double) * (n + 1)); p->y0 = malloc(sizeof(double) * (n + 1));
-    p->ppart = malloc(sizeof(int) * (p->np + 1)); p->seen = calloc(nn + nt + 1, sizeof(int));
+    p->ppart = malloc(sizeof(int) * (p->np + 1)); p->in = calloc(n + 1, sizeof(int)); p->seen = calloc(nn + nt + 1, sizeof(int));
     p->tos = calloc(n + 2, sizeof(int)); p->tol = malloc(sizeof(int) * (2 * (size_t)tstart[nt] + 1));
     p->dem = calloc(CT + 1, sizeof(float)); p->occ[0] = calloc(CT + 1, sizeof(float)); p->occ[1] = calloc(CT + 1, sizeof(float));
     p->tree = malloc(sizeof(float) * 4 * (size_t)(most + 2));
     int *mov = malloc(sizeof(int) * (n + 1)), *last = malloc(sizeof(int) * (n + 1)), nm = 0;
     long taken = 0, it = 0;
-    if (!p->x0 || !p->y0 || !p->ppart || !p->seen || !p->tos || !p->tol || !p->dem || !p->occ[0] || !p->occ[1] || !p->tree || !mov || !last)
+    if (!p->x0 || !p->y0 || !p->ppart || !p->in || !p->seen || !p->tos || !p->tol || !p->dem || !p->occ[0] || !p->occ[1] || !p->tree || !mov || !last)
         { it = -3; goto end; }
     memcpy(p->x0, x, sizeof(double) * n); memcpy(p->y0, y, sizeof(double) * n);
     for (int i = 0; i < n; i++) { for (int k = pstart[i]; k < pstart[i + 1]; k++) p->ppart[k] = i; if (flags[i] & 1) mov[nm++] = i; }
@@ -281,6 +283,12 @@ long tw_place(int n, double *x, double *y, int *rot, const uint8_t *flags, const
         if (!pass) for (int i = 0; i < n; i++) p->tos[i + 2] += p->tos[i + 1];
     }
     if (kchan > 0) { for (int k = 0; k < nn; k++) net_demand(p, k, 1); for (int i = 0; i < n; i++) part_cover(p, i, 1); }
+    /* chip -> the movable parts that belong to it */
+    int *sat = calloc(n + 2, sizeof(int)), *sats = malloc(sizeof(int) * (n + 1));
+    if (!sat || !sats) { free(sat); free(sats); it = -3; goto end; }
+    for (int i = 0; i < n; i++) if (anc[i] >= 0 && (flags[i] & 1)) sat[anc[i] + 1]++;
+    for (int i = 0; i < n; i++) sat[i + 1] += sat[i];
+    { int *at = calloc(n + 1, sizeof(int)); if (at) for (int i = 0; i < n; i++) if (anc[i] >= 0 && (flags[i] & 1)) { sats[sat[anc[i]] + at[anc[i]]++] = i; } free(at); }
     double reach = step0; long tr = 0, ac = 0;
     for (it = 0; it < iters && nm; it++) {
         if ((it & 1023) == 0) {
@@ -290,20 +298,23 @@ long tw_place(int n, double *x, double *y, int *rot, const uint8_t *flags, const
             if (tr > 500) { reach *= 0.56 + (double)ac / tr; if (reach < 0.15) reach = 0.15; if (reach > 40) reach = 40; tr = ac = 0; }
         }
         const double f = (double)it / iters, T = f > 0.95 ? 1e-9 : T0 * pow(T1 / T0, f);
-        const int a = mov[(int)(rnd1(&seed) * nm)]; int b = -1;
+        const int a = mov[(int)(rnd1(&seed) * nm)];
         const double kind = rnd1(&seed);
-        const double ax = x[a], ay = y[a]; const int ar = rot[a]; double bx = 0, by = 0; int br = 0;
-        double nx = ax, ny = ay; int nr = ar, step = 0;
+        int g[MOST], m = 1, step = 0; double ox[MOST], oy[MOST], nx[MOST], ny[MOST]; int orot[MOST], nrot[MOST];
+        g[0] = a; nx[0] = x[a]; ny[0] = y[a]; nrot[0] = rot[a];
         if (kind < 0.12) {                                                /* two like parts change places */
-            for (int g = 0; g < 4 && b < 0; g++) {                        /* (or any two small ones) */
+            int b = -1;
+            for (int q = 0; q < 4 && b < 0; q++) {                        /* (or any two small ones) */
                 const int c = mov[(int)(rnd1(&seed) * nm)];
                 if (c != a && (cls[c] == cls[a] || (row[a] && row[c]))) b = c;
             }
             if (b < 0) continue;
-            bx = x[b]; by = y[b]; br = rot[b];
+            g[1] = b; m = 2;
+            nx[0] = x[b]; ny[0] = y[b]; if (flags[a] & 8) nrot[0] = rot[b];
+            nx[1] = x[a]; ny[1] = y[a]; nrot[1] = (flags[b] & 8) ? rot[a] : rot[b];
         } else if (kind < 0.27) {
             if (!(flags[a] & 8)) continue;
-            nr = (ar + 1 + (int)(rnd1(&seed) * 3)) & 3;
+            nrot[0] = (rot[a] + 1 + (int)(rnd1(&seed) * 3)) & 3;
         } else if (kind < 0.37) {                                         /* to beside something it is tied to */
             const int k0 = pstart[a], kn = pstart[a + 1] - k0, tn = p->tos[a + 1] - p->tos[a];
             double tx, ty;
@@ -319,48 +330,53 @@ long tw_place(int n, double *x, double *y, int *rot, const uint8_t *flags, const
                 if (p->ppart[o] == a) continue;
                 point(p, o, &tx, &ty);
             }
-            nx = tx + (rnd1(&seed) - 0.5) * 6; ny = ty + (rnd1(&seed) - 0.5) * 6;
+            nx[0] = tx + (rnd1(&seed) - 0.5) * 6; ny[0] = ty + (rnd1(&seed) - 0.5) * 6;
+        } else if (kind < 0.45 && sat[a + 1] > sat[a]) {                  /* a chip with the small parts at its pins */
+            for (int k = sat[a]; k < sat[a + 1] && m < MOST; k++) g[m++] = sats[k];
+            const double far = reach * 3 + 2, dx = (rnd1(&seed) - 0.5) * 2 * far, dy = (rnd1(&seed) - 0.5) * 2 * far;
+            const int turn = rnd1(&seed) < 0.3 ? 1 + (int)(rnd1(&seed) * 3) : 0;
+            for (int q = 0; q < m; q++) {
+                const int i = g[q]; double u = x[i] - x[a], v = y[i] - y[a];
+                for (int k = 0; k < turn; k++) { const double w = u; u = v; v = -w; }      /* as a part turns: x -> -y on the board */
+                nx[q] = x[a] + u + (turn ? 0 : dx); ny[q] = y[a] + v + (turn ? 0 : dy); nrot[q] = (rot[i] + turn) & 3;
+            }
         } else {
             step = 1;
-            nx = ax + (rnd1(&seed) - 0.5) * 2 * reach; ny = ay + (rnd1(&seed) - 0.5) * 2 * reach;
-            if (rnd1(&seed) < 0.3) { if (rnd1(&seed) < 0.5) nx = ax; else ny = ay; }     /* straight along one way */
+            nx[0] += (rnd1(&seed) - 0.5) * 2 * reach; ny[0] += (rnd1(&seed) - 0.5) * 2 * reach;
+            if (rnd1(&seed) < 0.3) { if (rnd1(&seed) < 0.5) nx[0] = x[a]; else ny[0] = y[a]; }     /* straight along one way */
         }
-        if (b < 0 && row[a] && nr == ar) { nx = round(nx / lattice) * lattice; ny = round(ny / lattice) * lattice; }
+        if (m == 1 && row[a] && nrot[0] == rot[a]) { nx[0] = round(nx[0] / lattice) * lattice; ny[0] = round(ny[0] / lattice) * lattice; }
+        for (int q = 0; q < m; q++) { const int i = g[q]; ox[q] = x[i]; oy[q] = y[i]; orot[q] = rot[i]; p->in[i] = q + 1; }
+#define THERE do { for (int q = 0; q < m; q++) { const int i = g[q]; x[i] = nx[q]; y[i] = ny[q]; rot[i] = nrot[q]; } } while (0)
+#define BACK do { for (int q = 0; q < m; q++) { const int i = g[q]; x[i] = ox[q]; y[i] = oy[q]; rot[i] = orot[q]; } } while (0)
         /* the wire, the rules and the overlaps first: most moves are plainly worse and need no count of the channels */
-        double d = -local_cost(p, a, b);
-#define THERE do { if (b >= 0) { x[a] = bx; y[a] = by; rot[a] = (flags[a] & 8) ? br : ar; x[b] = ax; y[b] = ay; rot[b] = (flags[b] & 8) ? ar : br; } \
-        else { x[a] = nx; y[a] = ny; rot[a] = nr; } } while (0)
-#define BACK do { x[a] = ax; y[a] = ay; rot[a] = ar; if (b >= 0) { x[b] = bx; y[b] = by; rot[b] = br; } } while (0)
+        double d = -local_cost(p, g, m);
         THERE;
-        d += local_cost(p, a, b);
+        d += local_cost(p, g, m);
         tr += step;
-        const double u = d <= 0 ? 1.0 : rnd1(&seed), room = d <= 0 ? 0 : -T * log(u + 1e-300);     /* taken when d < room */
-        if (p->kchan > 0) {
-            if (d > room + 25.0 * p->kchan) { BACK; continue; }
-            BACK;
-            d += channels(p, a, b, -1);
-            THERE;
-            d += channels(p, a, b, 1);
-            if (d <= 0 || d < (u < 1.0 ? room : -T * log(rnd1(&seed) + 1e-300))) { taken++; ac += step; continue; }
-            channels(p, a, b, -1);
-            BACK;
-            channels(p, a, b, 1);
-        } else {
-            if (d <= room) { taken++; ac += step; continue; }
-            BACK;
-        }
+        const double u = rnd1(&seed), room = -T * log(u + 1e-300);        /* taken when d is no more than this */
+        int take = d <= room;
+        if (p->kchan > 0 && d <= room + 25.0 * p->kchan) {
+            BACK; d += channels(p, g, m, -1);
+            THERE; d += channels(p, g, m, 1);
+            take = d <= room;
+            if (!take) { channels(p, g, m, -1); BACK; channels(p, g, m, 1); }
+        } else { if (p->kchan > 0) take = 0; if (!take) BACK; }
+        for (int q = 0; q < m; q++) p->in[g[q]] = 0;
+        if (take) { taken++; ac += step; }
     }
+    free(sat); free(sats);
     if (stats) {
         double w = 0, t = 0, c = 0, h = 0;
         p->koverlap = 1; p->krow = 0;
         for (int k = 0; k < nn; k++) w += net_cost(p, k);
         for (int k = 0; k < nt; k++) t += term_cost(p, k);
-        for (int i = 0; i < n; i++) if (flags[i] & 1) c += clash_cost(p, i, -1);
+        for (int i = 0; i < n; i++) if (flags[i] & 1) c += clash_cost(p, i);
         if (kchan > 0) for (long k = 0; k < CT; k++) h += tile_cost(p, k);
         stats[0] = w; stats[1] = t; stats[2] = c; stats[3] = h; stats[4] = (double)taken; stats[5] = (double)it;
     }
 end:
-    free(p->x0); free(p->y0); free(p->ppart); free(p->seen); free(p->tos); free(p->tol); free(p->dem); free(p->occ[0]); free(p->occ[1]);
+    free(p->x0); free(p->y0); free(p->ppart); free(p->in); free(p->seen); free(p->tos); free(p->tol); free(p->dem); free(p->occ[0]); free(p->occ[1]);
     free(p->tree); free(mov); free(last);
     return it;
 }

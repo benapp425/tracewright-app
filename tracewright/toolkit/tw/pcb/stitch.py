@@ -30,8 +30,8 @@ def _best_point(poly, need, step=0.2):
 
 
 def islands(b, net):
-    """[(layer, polygon)] fill islands of the net and a component id per island (vias, THT pads and
-    tracks join them); returns (islands, comp, main_component_id)."""
+    """[(layer, polygon)] fill islands of the net and a component id per island (its vias, pads and tracks join
+    them, also one through another); returns (islands, comp, main_component_id)."""
     isl = []
     for z in b.zones:
         if z.is_rule_area or z.net != net:
@@ -40,7 +40,12 @@ def islands(b, net):
             for pl in polys:
                 if len(pl) >= 3:
                     isl.append((layer, pl, geom.bbox(pl)))
-    parent = list(range(len(isl)))
+    vias = [v for v in b.vias if v.net == net]
+    pads = [p for p in b.pads() if p.net == net]
+    tracks = [t for t in b.tracks if t.net == net]
+    nv, np_ = len(isl), len(isl) + len(vias)              # nodes: the islands, then vias, pads and tracks
+    nt = np_ + len(pads)
+    parent = list(range(nt + len(tracks)))
 
     def find(i):
         while parent[i] != i:
@@ -56,27 +61,39 @@ def islands(b, net):
     def containing(layer, p):
         return [k for k, (l, pl, bx) in enumerate(isl) if l == layer and bx[0] <= p[0] <= bx[2] and bx[1] <= p[1] <= bx[3]
                 and geom.inside(p, pl)]
-    joiners = [((v.x, v.y), b.copper) for v in b.vias if v.net == net]
-    joiners += [((p.x, p.y), [l for l in p.layers if l.endswith(".Cu")]) for p in b.pads() if p.net == net and p.drill]
-    for pos, layers in joiners:
-        ks = [k for l in layers for k in containing(l, pos)]
-        for k in ks[1:]:
-            union(ks[0], k)
-    for t in b.tracks:
-        if t.net != net:
-            continue
-        ks = containing(t.layer, t.a) + containing(t.layer, t.b)
-        for k in ks[1:]:
-            union(ks[0], k)
-    # SMD pads join the islands on their layer that they touch (a pad sitting across a split)
-    for p in b.pads():
-        if p.net != net or p.drill:
-            continue
-        for l in p.layers:
-            if l.endswith(".Cu"):
-                ks = containing(l, (p.x, p.y))
-                for k in ks[1:]:
-                    union(ks[0], k)
+    copper = lambda p: [l for l in (b.copper if "*.Cu" in p.layers else p.layers) if l.endswith(".Cu")]
+    for i, v in enumerate(vias):
+        for l in b.copper:
+            for k in containing(l, (v.x, v.y)):
+                union(k, nv + i)
+    corners = {}                                          # the pours' outline points by square millimetre: a thermal
+    for k, (l, pl, _) in enumerate(isl):                  # relief's spokes end inside the pad, whose middle the pour spares
+        for q in pl:
+            corners.setdefault((l, int(q[0]), int(q[1])), []).append((k, q))
+    for i, p in enumerate(pads):                          # a pad joins what touches it on its layers (across a split too)
+        shapes = p.polys or [p.poly]
+        x0, y0, x1, y1 = geom.bbox([q for pl in shapes for q in pl])
+        for l in copper(p):
+            for k in containing(l, (p.x, p.y)):
+                union(k, np_ + i)
+            for cx in range(int(x0), int(x1) + 1):
+                for cy in range(int(y0), int(y1) + 1):
+                    for k, q in corners.get((l, cx, cy), ()):
+                        if find(k) != find(np_ + i) and x0 <= q[0] <= x1 and y0 <= q[1] <= y1 and any(geom.inside(q, pl) for pl in shapes):
+                            union(k, np_ + i)
+    ends = {}
+    for i, t in enumerate(tracks):                        # a track joins what its ends lie on: pours, pads, vias, other tracks
+        for q in (t.a, t.b):
+            for k in containing(t.layer, q):
+                union(k, nt + i)
+            for j, v in enumerate(vias):
+                if abs(v.x - q[0]) <= v.d / 2 and abs(v.y - q[1]) <= v.d / 2:
+                    union(nv + j, nt + i)
+            for j, p in enumerate(pads):
+                if abs(p.x - q[0]) < 6 and abs(p.y - q[1]) < 6 and t.layer in copper(p) and any(geom.inside(q, pl) for pl in (p.polys or [p.poly])):
+                    union(np_ + j, nt + i)
+            key = (t.layer, round(q[0], 3), round(q[1], 3))
+            union(ends.setdefault(key, nt + i), nt + i)
     comp = [find(k) for k in range(len(isl))]
     area = {}
     for k, (l, pl, bx) in enumerate(isl):

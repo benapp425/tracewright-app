@@ -1145,3 +1145,86 @@ def the_compiled_raster_is_the_plain_one():
     at[win[0]:win[1], win[2]:win[3]] = True
     assert (lt[:, at.ravel()] == fast[0][:, at.ravel()]).all() and (lv[at.ravel()] == fast[1][at.ravel()]).all()
     assert not lt[:, ~at.ravel()].any() and not lv[~at.ravel()].any()
+
+
+@test()
+def the_search_finds_the_cheapest_way():
+    """The C search against a plain Dijkstra on small random grids -- walls, prices, vias, layers with a direction: a way is
+    found exactly when there is one; it costs what the cheapest costs, or a few per cent more where the search settles for
+    that; no turn is sharper than a right angle and no diagonal cuts a corner."""
+    import ctypes, heapq, random
+    import numpy as np
+    from tw.route import router as R
+    L = R._lib()
+    if not L:
+        return
+    DX, DY = (1, 1, 0, -1, -1, -1, 0, 1), (0, 1, 1, 1, 0, -1, -1, -1)
+    b45, b90, via = 40.0, 140.0, 300.0
+
+    def step(l, d, c, fac):
+        k = (19.0 if d & 1 else 10.0) * fac[l][0] * (fac[l][1] if d not in (0, 4) else 1) * (fac[l][2] if d not in (2, 6) else 1)
+        return k + c * (1.9 if d & 1 else 1.0)
+
+    def around(l, j, i, d, lt, lv, cc, fac, nl):
+        for e in range(8):
+            t = (e - d) % 8 if d != 8 else 0
+            nj, ni = j + DY[e], i + DX[e]
+            if t in (3, 4, 5) or not lt[l, nj, ni] or (e & 1 and not (lt[l, j, ni] and lt[l, nj, i])):
+                continue
+            yield (l, nj, ni, e), step(l, e, cc[l, nj, ni], fac) + (0 if t == 0 else b45 if t in (1, 7) else b90)
+        if lv[j, i]:
+            for m in range(nl):
+                if m != l and lt[m, j, i]:
+                    yield (m, j, i, 8), via + cc[m, j, i]
+
+    def dijkstra(src, tgt, *grid):
+        best, h, t = {}, [(0.0, (l, j, i, 8)) for l, j, i in src], set(tgt)
+        while h:
+            g, s = heapq.heappop(h)
+            if s in best:
+                continue
+            best[s] = g
+            if s[:3] in t:
+                return g
+            for n, c in around(*s, *grid):
+                if n not in best:
+                    heapq.heappush(h, (g + c, n))
+        return None
+
+    rnd, ways = random.Random(11), 0
+    for k in range(60):
+        nl, ny, nx = rnd.choice((1, 2, 3)), 34, 38
+        rs = np.random.RandomState(k)
+        lt = (rs.rand(nl, ny, nx) > rnd.choice((0.0, 0.15, 0.3))).astype(np.uint8)
+        lt[:, 0], lt[:, -1], lt[:, :, 0], lt[:, :, -1] = 0, 0, 0, 0
+        lv = (lt.all(axis=0) & (rs.rand(ny, nx) > 0.3)).astype(np.uint8)
+        cc = (rs.rand(nl, ny, nx) * rnd.choice((0.0, 20.0, 400.0)) * (rs.rand(nl, ny, nx) > 0.5)).astype(np.float32)
+        fac = [(rnd.choice((1.0, 1.2)), rnd.choice((1.0, 1.12)), rnd.choice((1.0, 1.12))) for _ in range(nl)]
+        spot = lambda: (rnd.randrange(nl), rnd.randrange(2, ny - 2), rnd.randrange(2, nx - 2))
+        src, tgt = [spot() for _ in range(3)], [spot() for _ in range(2)]
+        for l, j, i in src + tgt:
+            lt[l, j, i] = 1
+        want = dijkstra(src, tgt, lt, lv, cc, fac, nl)
+        N, idx = nx * ny, lambda q: q[0] * nx * ny + q[1] * nx + q[2]
+        mask = np.zeros(nl * N, np.uint8)
+        mask[[idx(q) for q in tgt]] = 1
+        out, f = np.zeros(20000, np.int32), np.array(fac, np.float32)
+        col = lambda a: np.ascontiguousarray(f[:, a])
+        js, is_ = [q[1] for q in tgt], [q[2] for q in tgt]
+        s_ = np.array([idx(q) for q in src], np.int32)
+        flat = cc.reshape(-1).copy()
+        n = L.astar(nx, ny, nl, lt.reshape(-1).copy(), lv.reshape(-1).copy(), flat.ctypes.data, None, s_, len(s_), mask, min(is_), max(is_),
+                    min(js), max(js), 1, nx - 2, 1, ny - 2, b45, b90, via, col(0), col(1), col(2), 1.0, 1, 10 ** 7, out, 20000)
+        assert (n > 0) == (want is not None), (k, n, want)
+        if n <= 0:
+            continue
+        ways += 1
+        p = [(int(v) // N, int(v) % N // nx, int(v) % N % nx) for v in out[:n]]
+        assert p[0] in src and p[-1] in tgt, (k, p[0], p[-1])
+        g, s = 0.0, (*p[0], 8)
+        for q in p[1:]:
+            hit = [(m, c) for m, c in around(*s, lt, lv, cc, fac, nl) if m[:3] == q]
+            assert hit, (k, s, q)
+            s, g = hit[0][0], g + hit[0][1]
+        assert want - 0.5 <= g <= want * 1.001 + 9, (k, g, want)      # grids this small never need the shortcut
+    assert ways > 30, ways

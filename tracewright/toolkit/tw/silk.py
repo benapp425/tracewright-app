@@ -5,7 +5,9 @@ another part's silk or the board edge.
 
 A reference already clear stays where it is. Otherwise the candidates are around the part's
 courtyard (above, below, left, right; horizontal first, then vertical), nearest first; the first
-clear one inside the board wins. References that find no clear spot are reported, not hidden.
+clear one inside the board wins. A reference that finds none is tried smaller, down to SMALL mm (the least a fab prints
+legibly); one that still has no room is reported, and hidden only when asked (hide=True: a dense board's small parts are
+found by the assembly drawing).
 """
 import math
 from . import geom
@@ -49,7 +51,9 @@ class Obstacles:
                 pts = s.polyline()
                 for a, c in zip(pts, pts[1:]):
                     self.segs.append((a, c, s.width / 2, s.owner))
-        self.texts = []
+        self.texts = [text_box(t.x, t.y, line, t.h, t.thickness, t.angle)      # the board's own words: its name, a marking
+                      for t in getattr(b, "texts", ()) if t.layer in silk and not t.hidden for line in [max(t.text.split("\n"), key=len)]
+                      if line]
         self.outline = b.outline[0] if b.outline else None
 
     def free(self, box, owner=None):
@@ -71,8 +75,11 @@ class Obstacles:
         return True
 
 
-def tidy(b, margin=0.15, refs=None):
-    ops, report = [], {"kept": [], "moved": [], "stuck": []}
+SMALL = 0.8         # mm: the smallest reference text that still prints legibly
+
+
+def tidy(b, margin=0.15, refs=None, hide=False):
+    ops, report = [], {"kept": [], "moved": [], "stuck": [], "hidden": []}
     for side in ("F", "B"):
         obs = Obstacles(b, side, margin)
         silk = ("F.SilkS", "F.Silkscreen") if side == "F" else ("B.SilkS", "B.Silkscreen")
@@ -96,7 +103,8 @@ def tidy(b, margin=0.15, refs=None):
             cx, cyc = (bx[0] + bx[2]) / 2, (bx[1] + bx[3]) / 2
             h, th = t.h, t.thickness
             best = None
-            for extra in (0.0, 0.4, 0.9, 1.6):
+            sizes = [(h, th)] + ([(SMALL, min(th, 0.15))] if h > SMALL + 0.01 else [])
+            for (h, th), extra in ((s, e) for s in sizes for e in (0.0, 0.4, 0.9, 1.6)):
                 for rot in (0, 90):
                     tw = text_box(0, 0, t.text, h, th, rot)
                     w2, h2 = (tw[2] - tw[0]) / 2, (tw[3] - tw[1]) / 2
@@ -107,14 +115,18 @@ def tidy(b, margin=0.15, refs=None):
                         if obs.free(box, fp.ref):
                             d = math.hypot(px - t.x, py - t.y) + (0.5 if rot != int(round(t.angle)) % 180 else 0)
                             if best is None or d < best[0]:
-                                best = (d, px, py, rot, box)
+                                best = (d, px, py, rot, box, h)
                 if best:
                     break
             if best:
-                _, px, py, rot, box = best
+                _, px, py, rot, box, h = best
                 obs.texts.append(box)
-                ops.append({"op": "ref_text", "ref": fp.ref, "x": round(px, 3), "y": round(py, 3), "rot": rot})
+                ops.append({"op": "ref_text", "ref": fp.ref, "x": round(px, 3), "y": round(py, 3), "rot": rot,
+                            **({"size": h, "pen": 0.15} if h != t.h else {})})
                 report["moved"].append(fp.ref)
+            elif hide:
+                ops.append({"op": "ref_text", "ref": fp.ref, "x": round(t.x, 3), "y": round(t.y, 3), "visible": False})
+                report["hidden"].append(fp.ref)
             else:
                 obs.texts.append(text_box(t.x, t.y, t.text, t.h, t.thickness, t.angle))
                 report["stuck"].append(fp.ref)

@@ -567,3 +567,43 @@ def pads_of_many_parts_and_nets_in_one_question():
         t = (await ask(what="net", nets=["USB_D_P", "USB_D_N", "XX"]))["content"][0]["text"]
         assert t.count(" tracks, ") == 2 and "no net XX" in t, t
     asyncio.run(go())
+
+
+@test(needs=("kicad", "kpy"))
+def names_without_room_and_loose_ground_islands():
+    """Two chores at the end of a layout, each one call: a part name with no clear spot gets smaller, then hidden when
+    asked, and comes back when asked; a ground island cut off from the rest gets its via."""
+    from tracewright.projects import ProjectStore
+    from tracewright.server import App
+    from tracewright import agent_tools
+    from tw.board import Board
+    from tw.pcb import client, stitch
+    from tw import silk
+    prj = ProjectStore().import_copy(FIXTURE, "Chores demo")
+    pid, tw = prj.id, prj.tw
+    b = Board.load(tw.pcb)
+    c = next(f for f in b.fp_list if f.ref == "C3")
+    # walled in by silk on every side: there is no clear spot for its name
+    grid = [{"op": "text", "text": "HHHHHHHHHH", "x": c.x, "y": c.y - 5 + k * 0.9, "layer": "F.SilkS", "size": 1.0} for k in range(12)]
+    assert client.apply(tw, grid, live=False).get("ok")
+
+    async def go():
+        app = App()
+        T = {t.name: t.handler for t in agent_tools.tool_list(app.rt(pid), app)}
+        t = (await T["silk"]({"refs": ["C3"]}))["content"][0]["text"]
+        assert "no clear spot: C3" in t, t
+        t = (await T["silk"]({"refs": ["C3"], "hide": True}))["content"][0]["text"]
+        assert "1 hidden: C3" in t, t
+        name = lambda: next(x for x in Board.load(tw.pcb).footprints["C3"].texts if x.kind == "reference")
+        assert name().hidden
+        await T["silk"]({"refs": ["C3"], "show": ["C3"]})
+        assert not name().hidden
+        # a cut round a ground pad's pour leaves an island: the stitch op joins it
+        out = t = (await T["copper"]({"ops": [{"op": "stitch"}]}))["content"][0]["text"]
+        assert t.startswith("GND: ") and ("no loose island left" in t or "still loose" in t), t
+        t = (await T["copper"]({"ops": [{"op": "stitch", "net": "NOPE"}]}))["content"][0]["text"]
+        assert "no net NOPE" in t, t
+        assert ("no loose island left" in out) == (not stitch.stray(Board.load(tw.pcb), "GND")), out
+    asyncio.run(go())
+    small = next(f for f in Board.load(tw.pcb).fp_list if f.ref == "R1")
+    assert silk.SMALL <= 1.0 and small
