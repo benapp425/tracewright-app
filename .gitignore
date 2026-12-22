@@ -29,3 +29,7 @@ libplace*.so
 # golden results of local (private) projects: never committed
 tests/golden/local/
 tests/.times.json
+
+# copies iCloud makes when a synced folder changes on two sides ("name 2.py")
+* [2-9]
+* [2-9].*
