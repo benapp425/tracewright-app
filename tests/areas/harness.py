@@ -1,0 +1,286 @@
+"""What makes the app's Claude good at the work: measuring the board, the checks after each change, look-ups, the
+project's memory, the design review, one list of models, the picture of the board."""
+from kit import *
+
+
+def _demo():
+    from tw.board import Board
+    p = fixture_copy("harness-" + str(time.time_ns()))
+    return p, Board.load(p.pcb)
+
+
+@test()
+def models_are_named_once_and_old_defaults_move_once():
+    from tracewright import config, models
+    assert models.resolve("opus") == models.OPUS and models.resolve("default") is None and models.resolve("off") is None
+    assert models.resolve("claude-opus-4-8") == "claude-opus-4-8"
+    ids = [m["id"] for m in models.MODELS]
+    assert set(models.ROLES.values()) <= set(ids) and config.DEFAULTS["model"] in ids
+    d = {"model": "claude-opus-5-5", "lookup_model": "off"}
+    assert models.move(d) and d["model"] == models.OPUS and d["lookup_model"] == "sonnet"
+    d["model"] = "claude-opus-5-5"                         # picked again on purpose: left alone from then on
+    assert not models.move(d) and d["model"] == "claude-opus-5-5"
+    root = os.path.join(ROOT, "tracewright")
+    for f in os.listdir(root):
+        if f.endswith(".py") and f != "models.py":
+            assert not re.search(r"claude-(opus|sonnet|haiku|fable)-\d", open(os.path.join(root, f)).read()), f"{f} names a model itself"
+
+
+@test()
+def find_measures_the_board():
+    from tw import find
+    p, b = _demo()
+    F = find.Finder(b)
+    a, c = [f for f in b.fp_list if f.pads and f.ref][:2]
+    r = find.answer(b, {"ask": "near", "of": a.ref, "radius": 5})
+    assert "within 5 mm of " + a.ref in r, r
+    g, back = F.gap(a.ref, c.ref), F.gap(c.ref, a.ref)
+    assert g["mm"] >= 0 and abs(g["mm"] - back["mm"]) < 1e-6, (g, back)
+    # two pads by hand: rectangles side by side in one part
+    fp = next(f for f in b.fp_list if f.ref.startswith("C") and len(f.pads) == 2)
+    d = F.gap(f"{fp.ref}.1", f"{fp.ref}.2")
+    assert 0 < d["mm"] < d["centres"] and "edge to edge" in find.answer(b, {"ask": "gap", "of": f"{fp.ref}.1", "to": f"{fp.ref}.2"})
+    nets = sorted({t.net for t in b.tracks if t.net})
+    t0 = time.time()
+    F.gap(nets[0], nets[1])
+    assert time.time() - t0 < 5
+    n, mm = nets[0], sum(t.length() for t in b.tracks if t.net == nets[0])
+    assert f"({mm:.1f} mm)" in find.answer(b, {"ask": "copper", "net": n}), find.answer(b, {"ask": "copper", "net": n})[:200]
+    for bad, word in (({"ask": "nonsense"}, "near"), ({"ask": "gap", "of": a.ref}, "to"), ({"ask": "near", "of": a.ref, "kinds": ["wires"]}, "wires")):
+        try:
+            find.answer(b, bad)
+            assert False, bad
+        except ValueError as e:
+            assert word in str(e), e
+
+
+@test()
+def find_offers_via_places_that_keep_clear():
+    from tw import find
+    p, b = _demo()
+    F = find.Finder(b)
+    gnd = next(n for n in {pd.net for f in b.fp_list for pd in f.pads if pd.net} if n.endswith("GND"))
+    pad = next(f"{f.ref}.{pd.num}" for f in b.fp_list for pd in f.pads if pd.net == gnd and f.ref.startswith("C"))
+    spots = F.via_spots(pad, radius=4)
+    assert spots
+    for away, x, y, room in spots:
+        assert room >= 0 and away <= 4.01
+        near = F.region([x - 0.5, y - 0.5, x + 0.5, y + 0.5], kinds=["pad", "via"])
+        for it in near:
+            if it.net != gnd:                              # 0.6 mm via with 0.2 mm around it
+                ix, iy = it.at
+                assert ((ix - x) ** 2 + (iy - y) ** 2) ** 0.5 > 0.5, (x, y, find.say(it))
+
+
+@test(needs=("kicad", "kpy"))
+def find_says_what_moved_between_two_boards():
+    from tw import find
+    from tw.pcb import client
+    from tw.board import Board
+    p, old = _demo()
+    u = old.footprints["C4"]
+    assert find.answer(old, {"ask": "changes"}, Board.load(p.pcb)) == "no changes"
+    r = client.apply(p, [{"op": "move", "ref": "C4", "x": u.x + 1.5, "y": u.y}], live=False)
+    assert r["ok"], r
+    said = find.answer(Board.load(p.pcb), {"ask": "changes"}, old)
+    assert "moved C4 by 1.50 mm" in said, said
+
+
+@test(needs=("kicad", "kpy"))
+def quick_checks_after_a_change_tell_only_the_difference():
+    from tracewright.projects import ProjectStore
+    from tracewright import autocheck
+    from tw.board import Board
+    from tw.pcb import client
+    pid = ProjectStore().import_copy(FIXTURE, "Quick demo").id
+    told = []
+
+    class Hub:
+        def emit(self, kind, **k): told.append((kind, k))
+
+    class RT:
+        p = ProjectStore().get(pid)
+        hub = Hub()
+
+        def mark_self(self, s): pass
+    rt = RT()
+
+    def later(s):                                          # files changed within one clock tick still count as changed
+        os.utime(rt.p.tw.pcb, (time.time() + s, time.time() + s))
+
+    async def go():
+        rt.checks_lock = asyncio.Lock()
+        ac = autocheck.AutoCheck(rt)
+        assert await ac.after_change() == ""               # the first look only notes where things stand
+        assert await ac.after_change() == ""               # nothing changed: nothing said
+        later(5)
+        await ac.after_change()
+        b = Board.load(rt.p.tw.pcb)
+        chip = next(f for f in b.fp_list if f.ref.startswith("U"))
+        r = client.apply(rt.p.tw, [{"op": "move", "ref": "C4", "x": chip.x, "y": chip.y}], live=False)      # a capacitor on top of a chip
+        assert r["ok"], r
+        later(20)
+        said = await ac.after_change()
+        assert "new" in said and "C4" in said, said
+        assert ac.last_s < autocheck.BUDGET_S + 3, ac.last_s
+        assert [k for k, _ in told].count("checks.quick") >= 1 and told[-1][1]["errors"] + told[-1][1]["warnings"] > 0
+        await rt.checks_lock.acquire()                     # a full run is on its way: it will say more
+        later(40)
+        assert await ac.after_change() == ""
+    asyncio.run(go())
+
+
+@test()
+def one_problem_stays_one_while_its_numbers_move():
+    from tracewright.autocheck import _sig
+    a = {"message": "C5 is 3.2 mm from U1 pin 4", "where": {"ref": "C5"}, "severity": "warning"}
+    b = {**a, "message": "C5 is 3.1 mm from U1 pin 4"}
+    assert _sig("x", a) == _sig("x", b) and _sig("x", a) != _sig("x", {**a, "where": {"ref": "C6"}}) and _sig("x", a) != _sig("y", a)
+
+
+@test()
+def looked_up_answers_are_kept_and_grow_old():
+    from tracewright import research
+    from tracewright.projects import ProjectStore
+    p = ProjectStore().get(ProjectStore().import_copy(FIXTURE, "Look-up demo").id)
+    now = time.time()
+    research.keep(p, [{"q": "What is the LCSC code of a 100 nF 0402?", "a": "C1525", "t": now, "cost": 0}])
+    assert research.known(p, "what is the LCSC code of a 100 nF 0402")["a"] == "C1525"        # said a little differently
+    research.keep(p, [{"q": "What is the LCSC code of a 100 nF 0402?", "a": "C307331", "t": now, "cost": 0}])
+    assert len(research.load(p)) == 1 and research.known(p, "What is the LCSC code of a 100 nF 0402?")["a"] == "C307331"
+    research.keep(p, [{"q": "Stock of C1525?", "a": "24M", "t": now - 40 * 86400, "cost": 0}])
+    assert research.known(p, "Stock of C1525?") is None
+
+
+@test()
+def look_ups_run_side_by_side_and_one_failing_leaves_the_others():
+    from tracewright import research, agent_tools
+    from tracewright.projects import ProjectStore
+    p = ProjectStore().get(ProjectStore().import_copy(FIXTURE, "Side demo").id)
+    events, busy, most = [], [0], [0]
+
+    class Hub:
+        def emit(self, kind, **k): events.append(k)
+    rt = type("RT", (), {"p": p, "hub": Hub()})()
+    app = type("App", (), {"log": staticmethod(lambda *a: None), "settings": {}})()
+
+    async def fake(app_, rt_, q, server):
+        busy[0] += 1
+        most[0] = max(most[0], busy[0])
+        await asyncio.sleep(0.05)
+        busy[0] -= 1
+        if "bad" in q:
+            raise RuntimeError("no such page")
+        return "answer to " + q, 0.01
+    real, real_sub = research._one, agent_tools.subset
+    research._one, agent_tools.subset = fake, lambda *a: None
+    try:
+        rows = asyncio.run(research.ask(app, rt, ["one", "two", "bad one", "three", "four", "five"]))
+        assert [r["q"] for r in rows] == ["one", "two", "bad one", "three", "four", "five"] and most[0] == research.AT_ONCE
+        assert "no such page" in rows[2]["error"] and all(r["a"] for i, r in enumerate(rows) if i != 2)
+        again = asyncio.run(research.ask(app, rt, ["two", "bad one"]))
+        assert again[0].get("cached") and not again[1].get("cached")          # a failure is asked again
+        assert events[-1]["state"] == "done"
+    finally:
+        research._one, agent_tools.subset = real, real_sub
+
+
+@test()
+def a_new_conversation_is_told_where_the_project_stands():
+    from tracewright import memory
+    from tracewright.projects import ProjectStore
+    p = ProjectStore().get(ProjectStore().import_copy(FIXTURE, "Memory demo").id)
+    docs = os.path.join(p.root, "docs")
+    os.makedirs(docs, exist_ok=True)
+    open(os.path.join(docs, "requirements.md"), "w").write("# Requirements\n\n## Power\n\n## Size\n- 40 x 30 mm\n")
+    open(os.path.join(docs, "decisions.md"), "w").write("# Decisions\n" + "".join(f"\n## {i}. Choice {i}\nBecause of reason {i}. " + "x" * 300 + "\n" for i in range(30)))
+    t = memory.brief(p)
+    assert "40 x 30 mm" in t and "## Power" not in t                              # a heading with nothing under it says nothing
+    assert "Choice 29" in t and "Choice 3\n" not in t and "earlier ones in the file" in t      # the newest, whole
+    i = t.index("(earlier ones in the file)\n") + len("(earlier ones in the file)\n")
+    assert t[i:].startswith("## "), t[i:i + 60]
+    assert len(t) < 12000
+    sess = p.state_dir("sessions")
+    open(os.path.join(sess, "s1.jsonl"), "w").write(json.dumps({"kind": "assistant", "text": "The board is routed."}) + "\n")
+    t = memory.brief(p, [{"sid": "s1", "turns": 3, "title": "Route it", "updated": "2026-12-01"}], sid="s2")
+    assert "Route it" in t and "The board is routed." in t
+    assert "Route it" not in memory.brief(p, [{"sid": "s1", "turns": 3, "title": "Route it", "updated": "2026-12-01"}], sid="s1")
+
+
+@test()
+def design_review_findings_are_read_kept_and_answered():
+    from tracewright import reviewer
+    from tracewright.projects import ProjectStore
+    p = ProjectStore().get(ProjectStore().import_copy(FIXTURE, "Review kept demo").id)
+    assert reviewer.load(p)["findings"] is None and "No design review" in reviewer.as_text(reviewer.load(p))
+    d = reviewer.parse_design('Here is what I found.\n{"summary": "Looked at U1.", "checked": ["U1 pins"], "findings": ['
+                              '{"severity": "error", "title": "U1 pin 4 is on 5V", "why": "3.6 V at most", "where": "U1.4", "source": "p. 6", "fix": "3V3"},'
+                              '{"severity": "awful", "title": "Odd"}, {"title": ""}, "nonsense"]}')
+    assert [f["id"] for f in d["findings"]] == ["d1", "d2"] and d["findings"][1]["severity"] == "warning"
+    try:
+        reviewer.parse_design("I could not finish.")
+        assert False
+    except ValueError:
+        pass
+    from tracewright import signoff
+    d.update(hash=signoff.design_hash(p), at="2026-12-22T01:00:00")
+    reviewer._save(p, d)
+    assert not reviewer.load(p)["stale"]
+    for bad in (("d9", "fixed", "moved the pin"), ("d1", "ignored", "moved the pin"), ("d1", "fixed", "ok")):
+        try:
+            reviewer.answer(p, *bad)
+            assert False, bad
+        except ValueError:
+            pass
+    assert reviewer.answer(p, "d1", "fixed", "U1 pin 4 now on 3V3")["state"] == "fixed"
+    assert "3V3" in reviewer.as_text(reviewer.load(p))
+    t = open(p.tw.sch).read()
+    open(p.tw.sch, "w").write(t.replace("(uuid", "(uuid ", 1) + "\n(comment)" if False else t.replace("0402", "0603"))
+    assert reviewer.load(p)["stale"]
+
+
+@test()
+def checks_older_than_the_design_say_so_everywhere():
+    from tracewright import overview, signoff
+    from tracewright.projects import ProjectStore
+    import datetime
+    p = ProjectStore().get(ProjectStore().import_copy(FIXTURE, "Stale demo").id)
+    os.makedirs(p.tw.build, exist_ok=True)
+    f = os.path.join(p.tw.build, "checks.json")
+
+    def ran(at):
+        json.dump({"generated": datetime.datetime.fromtimestamp(at).isoformat(timespec="seconds"), "counts": {"error": 0, "warning": 0, "info": 0}, "checks": []}, open(f, "w"))
+    ran(time.time() + 5)
+    assert p.checks_summary()["stale"] is False
+    os.utime(p.tw.pcb)                                     # the board saved just now
+    ran(time.time() - 3600)
+    assert p.checks_summary()["stale"] is True             # (the summary itself is kept; whether it is out of date is not)
+    steps = overview.next_steps(p, None, None, p.checks_summary(), "jlc")
+    assert steps[0]["title"] == "Run the checks again" and not [s for s in steps if "Sign" in s["title"]], steps
+    assert any(x["action"] == "run" for x in signoff.status(p)["todo"])
+
+
+@test()
+def the_boards_picture_is_quick_and_looks_like_the_board():
+    from tw import portrait
+    p, b = _demo()
+    t0 = time.time()
+    im = portrait.portrait(b, 1000)
+    assert time.time() - t0 < 3 and im.mode == "RGBA" and im.width == 1000
+    assert im.getpixel((2, 2))[3] == 0                     # the ground is clear, so it sits on any page
+    greens = sum(1 for r, g, bl, al in im.resize((100, max(1, 100 * im.height // 1000))).getdata() if al > 200 and g > r and g > bl)
+    assert greens > 1000, greens
+
+
+@test()
+def descriptions_and_checkpoint_names_end_at_a_word():
+    from tracewright.projects import one_line, _tidy
+    from tracewright.agent import _label
+    t = "A flight computer for a rocket. It logs at 1 kHz and drives four pyro channels with continuity sensing. " + "More words follow here " * 12
+    assert one_line(t) == "A flight computer for a rocket. It logs at 1 kHz and drives four pyro channels with continuity sensing."
+    assert one_line("short") == "short"
+    cut = one_line("word " * 100)
+    assert cut.endswith("word…") and len(cut) <= 221
+    assert _tidy(t[:160]) and not _tidy(t[:160]).endswith("wor")
+    n = _label("The usage limit has reset. Carry on with the design from where it stopped, and finish the routing", 60)
+    assert n.endswith("…") and " " in n and len(n) <= 61 and "stoppe…" not in n

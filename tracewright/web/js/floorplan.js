@@ -28,11 +28,11 @@ export const alongOf = (it) => (turned(it) ? it.h || 6 : it.w || 8);
 const connName = (it) => { const n = [it.ref, it.label].filter(Boolean).join(" "); return n.length > 26 ? n.slice(0, 25) + "…" : n; };
 // a name's width in the drawing, measured in the label's own font (.fp-cl: 600 11px)
 let measureCtx = null;
-const ROW = 15;                                       // between rows of names: a name's box is about 14 px tall
+const ROW = 17;                                       // between rows of names: a name's box is about 16 px tall
 const nameW = (t) => {
   if (!measureCtx) {
     measureCtx = document.createElement("canvas").getContext("2d");
-    measureCtx.font = `600 11px ${getComputedStyle(document.body).fontFamily || "sans-serif"}`;
+    measureCtx.font = `600 ${12 * (parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ts")) || 1)}px ${getComputedStyle(document.body).fontFamily || "sans-serif"}`;
   }
   return measureCtx.measureText(t).width + 6;
 };
@@ -128,7 +128,8 @@ export class FloorplanView {
       const r = await api(`/api/projects/${enc(this.opts.pid)}/canvas/floorplan/solve`, { body: {} });
       this.set(r.floorplan);
       const lines = r.report.lines || [];
-      toast(lines.length ? lines.join(". ") : "Already clear: nothing overlaps", r.report.unfit.length ? "warn" : "ok", lines.length ? 9000 : 3000,
+      const unfit = r.report.unfit.length;                 // what moved is written under the plan
+      toast(unfit ? `${unfit} still ${unfit === 1 ? "does" : "do"} not fit` : lines.length ? "Floorplan solved" : "Already clear: nothing overlaps", unfit ? "warn" : "ok", lines.length ? 9000 : 3000,
         lines.length ? { label: "Undo", run: async () => { const u = await api(`/api/projects/${enc(this.opts.pid)}/canvas/floorplan/solve`, { body: { restore: before } }); this.set(u.floorplan); } } : null);
     } catch (e) { toast(e.message, "error"); }
     finally { this.solveBtn.disabled = false; }

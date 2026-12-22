@@ -1,5 +1,5 @@
 """The local web app (aiohttp): REST API + WebSocket events + the static UI."""
-import os, re, sys, json, time, asyncio, mimetypes, subprocess, traceback, logging, shutil, glob
+import os, re, sys, json, time, asyncio, mimetypes, subprocess, traceback, logging, shutil, glob, threading
 from aiohttp import web, WSMsgType
 
 from . import __version__, REPO_URL, config, history, knowledge, scaffold, auth, accounts, overview, usage, models
@@ -3867,8 +3867,9 @@ def _make_thumb(rt, width=960):
     if b is None or not (b.fp_list or b.outline):
         return None
     im = portrait.portrait(b, width)
-    im.save(f + ".tmp", "PNG")
-    os.replace(f + ".tmp", f)
+    tmp = f"{f}.{threading.get_ident()}.tmp"                 # two windows may ask at the same moment
+    im.save(tmp, "PNG")
+    os.replace(tmp, f)
     return f
 
 

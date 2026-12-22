@@ -82,7 +82,7 @@ class Ctx:
 
     async def open_project(self, view=None):
         await self.page.goto(self.s.url + f"#/p/{self.pid}" + (f"/{view}" if view else ""))
-        await self.page.wait("document.querySelector('.tabs .tab[data-place]')", 30)
+        await self.page.wait("document.querySelector('.places .tab[data-place]')", 30)
         if view:
             await self.page.wait(f"document.querySelector('.view.on[data-view={json.dumps(view)}], .view.on')", 20)
 
@@ -210,7 +210,7 @@ async def home_says_when_projects_are_in_icloud_only(t):
 @test
 async def six_places_and_the_address_follows(t):
     await t.open_project()
-    places = await t.page.js("[...document.querySelectorAll('.tabs .tab[data-place]')].map((e) => e.dataset.place)")
+    places = await t.page.js("[...document.querySelectorAll('.places .tab[data-place]')].map((e) => e.dataset.place)")
     check(places == ["overview", "design", "parts", "checks", "simulate", "project"], f"places: {places}")
     for place, views in (("design", ["board", "schematic", "3d"]), ("parts", ["bom", "outputs", "make"]),
                          ("checks", ["checks", "signoff", "rules"]), ("project", ["docs", "files", "history"])):
@@ -1437,8 +1437,8 @@ async def floorplan_solve_and_names(t):
 
 @test
 async def open_in_kicad_up_front(t):
-    """Open in KiCad is a clear button in the header (its menu: board, schematic, project, the live link) and on the
-    Overview. (Not clicked: it would start KiCad.)"""
+    """Open in KiCad is a clear button in the header (its menu: board, schematic, project, the live link). (Not clicked:
+    it would start KiCad.)"""
     await t.open_project("overview")
     await t.page.wait("document.querySelector('.kicadsplit .kicadbtn')", 15)
     txt = await t.page.js("document.querySelector('.kicadsplit .kicadbtn').innerText")
@@ -1448,7 +1448,6 @@ async def open_in_kicad_up_front(t):
     items = await t.page.js("[...document.querySelectorAll('.menu .mi, .menu button, .menu div')].map((e) => e.innerText).join(' | ')")
     check("Board (PCB Editor)" in items and "Schematic (Schematic Editor)" in items, items)
     await t.page.key("Escape")
-    await t.page.wait("[...document.querySelectorAll('.ov-actions button')].some((b) => b.innerText.includes('Open in KiCad'))", 10)
     await t.shot("open-in-kicad")
 
 
@@ -1874,7 +1873,8 @@ async def new_views_read_in_the_light_theme(t):
 async def run(args):
     out = os.path.abspath(args.out)
     os.makedirs(out, exist_ok=True)
-    chosen = [f for f in TESTS if not args.k or any(k in f.__name__ for k in args.k.split(","))]
+    part, parts = (int(x) for x in args.shard.split("/"))
+    chosen = [f for i, f in enumerate(TESTS) if i % parts == part - 1 and (not args.k or any(k in f.__name__ for k in args.k.split(",")))]
     print(f"{len(chosen)} browser tests, Chrome: {find_chrome()}")
     server = Server()
     version = server.get("api/info")["version"]           # "what's new" already seen
@@ -1892,10 +1892,10 @@ async def run(args):
                     errs = [e for e in page.errors if "favicon" not in e]
                     if errs:
                         raise AssertionError("console errors: " + " | ".join(errs[:5]))
-                    print(f"  ok    {fn.__name__}  ({time.time() - t0:.1f}s)")
+                    print(f"  ok    {fn.__name__}  ({time.time() - t0:.1f}s)", flush=True)
                 except Exception as e:
                     failed.append(fn.__name__)
-                    print(f"  FAIL  {fn.__name__}: {e}")
+                    print(f"  FAIL  {fn.__name__}: {e}", flush=True)
                     if not isinstance(e, AssertionError):
                         traceback.print_exc()
                     try:
@@ -1915,6 +1915,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("-k", help="only tests whose name contains one of these (comma separated)")
     ap.add_argument("--out", default=os.path.join(tempfile.gettempdir(), "tracewright-ui"))
+    ap.add_argument("--shard", default="1/1", help="2/3: every third test, from the second (parts can run side by side: each has its own server)")
     ap.add_argument("--screens", choices=["compare", "update"], help="compare the stable views with tests/screens (or update them)")
     a = ap.parse_args()
     SCREENS["mode"] = a.screens

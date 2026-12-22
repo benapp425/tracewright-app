@@ -190,11 +190,21 @@ export class SimulateView {
   }
 
   async run(kind, body, b) {
-    if (b) { b.disabled = true; b.classList.add("busy"); }
-    try { this.res[kind] = await api(`/api/projects/${enc(this.pid)}/simulate/${kind}`, { body }); this.failed[kind] = false; }
-    catch (e) { this.failed[kind] = true; toast(e.message, "error", 6000); }
-    if (b) { b.disabled = false; b.classList.remove("busy"); }
+    const seq = this.seq = (this.seq || 0) + 1;
+    if (b) b.classList.add("busy");
+    let r = null, bad = null;
+    try { r = await api(`/api/projects/${enc(this.pid)}/simulate/${kind}`, { body }); } catch (e) { bad = e; }
+    if (seq !== this.seq) return;                          // asked again since: only the newest answer counts
+    if (bad) { this.failed[kind] = true; toast(bad.message, "error", 6000); }
+    else { this.res[kind] = r; this.failed[kind] = false; }
+    if (b) b.classList.remove("busy");
+    if (this.tab !== kind) return;
+    // drawn again around what is being typed: the cursor stays where it was
+    const fields = () => [...this.box.querySelectorAll("input, select")], at = fields().indexOf(document.activeElement);
+    const sel = at >= 0 && document.activeElement.selectionStart != null ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
     this.render();
+    const back = at >= 0 && fields()[at];
+    if (back) { back.focus(); if (sel && back.setSelectionRange) back.setSelectionRange(...sel); }
   }
 
   lines(body, r) { body.appendChild(h("div.sm-lines", (r.lines || []).map((l) => h("div", l[0].toUpperCase() + l.slice(1))))); }

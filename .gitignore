@@ -27,3 +27,4 @@ libastar*.so
 
 # golden results of local (private) projects: never committed
 tests/golden/local/
+tests/.times.json
