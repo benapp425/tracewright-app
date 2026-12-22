@@ -67,6 +67,25 @@ def _gap(a, b):
     return math.hypot(dx, dy)
 
 
+def wired(sf, syms):
+    """What the drawn wires alone join, names aside: ({(reference, pin): line}, {line: {(reference, pin)}}). Power symbols
+    are parts here too (their references start with #)."""
+    segs = [(a, b) for w in sf.wires for a, b in zip(w, w[1:]) if _k(a) != _k(b)]
+    uf = _UF()
+    for a, b in segs:
+        uf.union(_k(a), _k(b))
+    for j in sf.junctions:
+        for a, b in segs:
+            if _on_seg(j, a, b):
+                uf.union(_k(j), _k(a))
+    line = {(s.ref, str(num)): uf.find(_k((x, y))) for s in syms for num, _, _, x, y in s.pins}
+    joined = {}
+    for pin, k in line.items():
+        line[pin] = k = uf.find(k)
+        joined.setdefault(k, set()).add(pin)
+    return line, joined
+
+
 def load(path):
     """(SchFile, symbols) for one file read on its own (references as stored in the file)."""
     sf = SchFile(path)

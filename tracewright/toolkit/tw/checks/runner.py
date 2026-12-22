@@ -4,7 +4,7 @@ Project-specific checks live in design/checks/*.py (same @check decorator) and a
 The readiness report keeps two lists apart on purpose: what the checks verified from the files,
 and what only the built board can show (docs/bring-up.md, tracewright.json hardware_checks).
 """
-import os, sys, json, glob, importlib.util, time
+import os, re, sys, json, glob, importlib.util, time
 from . import selected, run, SEVERITIES, REGISTRY, STOPPED
 from .context import Context
 
@@ -45,6 +45,22 @@ def load_project_checks(root):
     return loaded
 
 
+def _said_once(res):
+    """Overlapping courtyards are KiCad's finding when its own check ran; the placement check, which sees them without
+    KiCad, does not say it a second time."""
+    by = {c["id"]: c for c in res["checks"]}
+    if "drc" not in by or "pcb.placement" not in by:
+        return
+    known = {tuple(sorted(re.findall(r"Footprint (\S+?)(?:;|$)", f["message"]))) for f in by["drc"]["findings"] + by["drc"].get("waived_findings", []) if "ourtyards overlap" in f["message"]}
+    c = by["pcb.placement"]
+    keep = [f for f in c["findings"] if not (":cy:" in (f.get("key") or "") and tuple(sorted(f["key"].split(":cy:")[1].split(":"))) in known)]
+    if len(keep) != len(c["findings"]):
+        c["findings"] = keep
+        if c["status"] == "warn" and not any(f["severity"] == "warning" for f in keep):
+            c["status"] = "pass"
+        res["counts"] = {s: sum(1 for c in res["checks"] for f in c["findings"] if f["severity"] == s) for s in SEVERITIES}
+
+
 def run_all(project=None, only=None, skip=None, refresh=False, offline=None, progress=None, write=True, stop=None):
     """Run the checks and write the reports. `stop` (a threading.Event) ends the run early: the checks
     that finished are recorded and the rest keep their previous result."""
@@ -55,6 +71,7 @@ def run_all(project=None, only=None, skip=None, refresh=False, offline=None, pro
     others = [cid for cid, r in _OWNER.items() if r != os.path.abspath(ctx.p.root)]
     checks = selected(only, list(skip or []) + others, ctx.cfg)
     res = run(ctx, checks, progress)
+    _said_once(res)
     res["project"] = ctx.p.name
     stopped = ctx.stopped()
     if stopped:

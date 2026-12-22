@@ -299,6 +299,17 @@ def _cap_between(nl, net, grounds):
     return out
 
 
+def _cell_protector(nl, ref):
+    """A lithium cell's protection chip: gate drives for the discharge and charge MOSFETs (OD and OC, DO and CO)."""
+    names = {(nl.pin_name(ref, p) or "").upper() for p in nl.pins_of(ref)}
+    return {"OD", "OC"} <= names or {"DO", "CO"} <= names or {"DOUT", "COUT"} <= names
+
+
+def _own_grounds(nl, ref):
+    """The nets on a chip's own ground pins: a battery protector or an isolated part has a ground that is not the board's."""
+    return {nl.short(nl.net_of(ref, p) or "") for p in nl.pins_of(ref) if re.match(r"^(GND|VSS|AGND|DGND|PGND|GND\d|VSS\d|V-)$", nl.pin_name(ref, p) or "", re.I)} - {""}
+
+
 def power_pins(nl, grounds):
     """[(ic ref, pin, net)] of supply-input pins on ICs."""
     out = []
@@ -310,6 +321,8 @@ def power_pins(nl, grounds):
             continue
         name = nl.pin_name(ref, pin)
         typ = nl.pin_type(ref, pin)
+        if (name or "").upper() == "VM" and typ != "power_in" and _cell_protector(nl, ref):
+            continue                                       # its current sense, behind a resistor: no supply
         if typ == "power_in" or POWER_PIN.match(name or ""):
             out.append((ref, pin, net))
     return out
@@ -329,7 +342,7 @@ def power_decoupling(ctx):
     for ref, pin, net in power_pins(nl, grounds):
         by_ic[(ref, net)].append(pin)
     for (ref, net), pins in sorted(by_ic.items()):
-        caps = _cap_between(nl, net, grounds)
+        caps = _cap_between(nl, net, set(grounds) | _own_grounds(nl, ref))
         if not caps:
             out.append(Finding("power.decoupling", "warning", f"{ref} {net} ({', '.join(pins[:4])}) has no capacitor to ground",
                                {"ref": ref, "net": net}, key=f"decoup:none:{ref}:{net}"))

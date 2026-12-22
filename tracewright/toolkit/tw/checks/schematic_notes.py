@@ -95,8 +95,10 @@ def _power_nets(ctx):
 def sch_support(ctx):
     """A pull-up, a filter capacitor, an RC on an enable pin: drawn at the pin it serves, so the reader sees them
     together. Flags a resistor, capacitor or inductor on a signal that reaches one pin of one chip on its sheet but is
-    drawn far from that pin (joined only by a label)."""
+    drawn far from that pin and joined to it only by a label. A part wired to that pin, or wired into a circuit of its own
+    (a matching network, a filter, a converter's power stage), is where a reader looks for it."""
     nl = ctx.netlist
+    from ..sch.measure import wired
     power = _power_nets(ctx)
     out, n = [], 0
     for sh in ctx.hier.sheets:
@@ -108,6 +110,7 @@ def sch_support(ctx):
             if m:
                 said.append((_box(t), m.group(1), {x.strip() for x in m.group(2).split(",")}))
         refs = {s.ref for s in syms}
+        line, on_line = wired(sh.sf, sh.symbols)            # which pins each drawn wire joins
         for s in syms:
             if not PASSIVE.match(s.ref):
                 continue
@@ -132,6 +135,9 @@ def sch_support(ctx):
                 far.append((d, r, p))
             if far and min(f[0] for f in far) > 40:
                 d, r, p = min(far)
+                lines = {line.get((s.ref, str(num))) for num, _, _, _, _ in s.pins if nl.pin.get((s.ref, str(num))) in signal}
+                if any(o != s.ref for k in lines - {None} for o, _ in on_line[k]):
+                    continue
                 name = re.sub(r"~\{([^}]*)\}", r"\1", nl.pin_name(r, p) or "")      # KiCad's overbar markup, as read
                 out.append(Finding("sch.support", "warning", f"{s.ref} serves {r} pin {p}{' (' + name + ')' if name else ''} but is "
                                    f"drawn {d:.0f} mm from it", {"sheet": sh.name_path, "file": sh.filename, "ref": s.ref},

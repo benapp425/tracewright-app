@@ -30,7 +30,11 @@ in full: no need to read the engine's source. Say what connects, grouped by func
   cap="C100n", kind="analog")` (rail, resistor, the tap labelled, resistor, ground; the filter capacitor beside);
   a signal through two-pin parts, on one line: `g.chain("SNS_N", "R470", "AMP_INN", "R10k", "AMP_OUT",
   taps={"AMP_OUT": [("TP", None)]})` -- filters, feedback, sense lines, an LED (`g.chain("LED_RUN", "R1k", "LED_RUN_A",
-  "LED_G", "GND")`): use it rather than placing the parts one by one; half a bridge: `g.bridge_leg("NMOS", "NMOS", "GATE_UH",
+  "LED_G", "GND")`), matching networks: use it rather than placing the parts one by one. Two parts side by side between
+  the same nets are one step, a list: `g.chain("RF_A", ["L2n5", "C3p0"], "RF_B")`. In the same group as the connector or
+  chip whose net it starts or ends in, a chain runs straight on from that pin, so put a filter in its connector's group.
+  A part between two pins of one chip (a converter's inductor, a pair's termination) stands at them:
+  `g.across(u, "9", "7", "L15u", ("RADIO_DCC", "RADIO_VREG"), taps={"RADIO_VREG": [("C470n", "GND")]})`; half a bridge: `g.bridge_leg("NMOS", "NMOS", "GATE_UH",
   "GATE_UL", "PHASE_U", "+24V", shunt="SHUNT", sense=("SNS_U_P", "SNS_U_N"), caps=["C10u"])`;
   notes: `g.note("C2 22u keeps the LDO stable.", near="C2")`.
 - Notes come in two layers. On the sheet: one plain line an engineer reads at a glance, beside the part it is about:

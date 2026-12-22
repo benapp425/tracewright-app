@@ -294,6 +294,10 @@ def bom_package(ctx):
                    f"({title.split('_')[0]})")
         elif not fam and not size:
             nums = {p.num for p in fp.pads if p.num}
+            grounds = ctx.ground_nets()                                 # a module's extra corner and belly pads, all ground:
+            spare = {p.num for p in fp.pads if p.num and (p.net or "").rsplit("/", 1)[-1] in grounds}   # drawn as many or as one
+            if jpads and len(nums) > len(jpads) >= len(nums - spare) + 1:
+                nums = set(list(nums)[:len(jpads)])
             if ref[:1] in ("U", "Q") and jpads and len(nums) != len(jpads) and len(nums) and \
                     abs(len(nums) - len(jpads)) not in (1,):             # an exposed pad counted or not
                 why = f"{len(nums)} pads on {ours}, {len(jpads)} on {code}'s footprint ({title})"

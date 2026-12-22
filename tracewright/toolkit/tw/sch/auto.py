@@ -485,6 +485,23 @@ class Group:
                   cap_refs=cap_refs, gnd=gnd)
         return ref, cap_refs
 
+    def across(self, inst, pin_a, pin_b, key, nets, taps=None, refs=None):
+        """A two-pin part drawn standing across two pins on one side of a chip: a converter's inductor from its switch pin to
+        its regulator pin, a termination between the two lines of a pair, a capacitor between two filter pins. nets: the two
+        pins' net names, as (name at pin_a, name at pin_b); both lines run on past the part to their names, where chains and
+        other pins of the block join them. taps: what hangs from a line to ground past the part, as in chain:
+        g.across(u, "9", "7", "L15u", ("RADIO_DCC", "RADIO_VREG"), taps={"RADIO_VREG": [("C470n", "GND")]}).
+        Returns the references: the part, then the taps."""
+        nets = [str(n) for n in nets]
+        hang = [(n, k, to) for n, lst in (taps or {}).items() for k, to in lst]
+        for n, k, to in hang:
+            if n not in nets or not is_ground(str(to)):
+                raise ValueError(f"across: {k} from {n} to {to}: a tap hangs from {nets[0]} or {nets[1]} to ground")
+        given = list(refs or [])
+        out = [self.page.ref(self._prefix(k), given.pop(0) if given else None) for k in [key] + [k for _, k, _ in hang]]
+        self._ask("across", inst, pin_a, pins=[str(pin_a), str(pin_b)], key=key, nets=nets, hang=hang, refs=out)
+        return out
+
     def led(self, rail, rkey, dkey, refs=(None, None), gnd="GND"):
         """A supply, a series resistor and an LED to ground, top to bottom (drawn after the pin patterns)."""
         refs = (self.page.ref("R", refs[0]), self.page.ref("D", refs[1]))
@@ -504,8 +521,11 @@ class Group:
         to a supply it stands up, to ground it hangs down, a test point (part, None) sits on the line, another net gets its
         label: taps={"AMP_INP": [("R20k", "+3V3A"), ("R20k", "GND")], "AMP_OUT": [("TP", None)]}. Diodes and LEDs point from the
         start to the end, conduct from a supply and block to ground; "~" before the part turns it round. For filters, feedback,
-        LEDs, sense lines, a switch node with its inductor. Returns the references: those in line, then the taps."""
-        nets, keys = list(steps[0::2]), list(steps[1::2])
+        LEDs, sense lines, matching networks. Parts side by side between the same two nets go in one step as a list, drawn one
+        above the other: chain("RF_A", ["L2n5", "C3p0"], "RF_B"). A chain that starts or ends in the net of a pin drawn in the
+        same block runs straight on from that pin (a connector's line through its fuse, the filter in front of an antenna).
+        Returns the references: those in line, in order, then the taps."""
+        nets, keys = list(steps[0::2]), [list(k) if isinstance(k, (list, tuple)) else [k] for k in steps[1::2]]
         if len(steps) % 2 == 0 or len(steps) < 3:
             raise ValueError("chain: net, part, net (, part, net ...)")
         hang = [(n, k, to) for n, lst in (taps or {}).items() for k, to in lst]
@@ -514,7 +534,7 @@ class Group:
             raise ValueError(f"chain: taps on {odd[0]}, which is not in the chain ({', '.join(nets)})")
         given = list(refs or [])
         out = []
-        for k in keys + [k for _, k, _ in hang]:
+        for k in [k for ks in keys for k in ks] + [k for _, k, _ in hang]:
             out.append(self.page.ref(self._prefix(k.lstrip("~") if isinstance(k, str) else k), given.pop(0) if given else None))
         self.later.append(("chain", nets, keys, hang, out))
         return out
@@ -572,7 +592,7 @@ class Group:
             return (0, 0, 0)
         if kind == "switcher":                             # it reaches furthest and has one way to be drawn
             return (0, 1, 0)
-        if kind in ("crystal", "indicator"):
+        if kind in ("crystal", "indicator", "across"):
             return (1, side, p[1] if d[1] == 0 else p[0])
         if kind == "power_bar":
             return (2, side, p[0])
@@ -1450,6 +1470,76 @@ class Group:
         self._keep_near(inst, [tpin, bpin], [ref, c1, c2], 5.0)
         self.page.crowded.append(f"{inst.ref}: crystal drawn beside the part {getattr(self, 'why_not', '')}")
 
+    def _draw_across(self, rq):
+        inst, (pa, pb), key, ref = rq["inst"], rq["pins"], rq["key"], rq["refs"][0]
+        d = inst.pin_dir(pa)
+        name = dict(zip((pa, pb), rq["nets"]))
+        if inst.pin(pa)[1] > inst.pin(pb)[1]:
+            pa, pb = pb, pa
+        top, bot = inst.pin(pa), inst.pin(pb)
+        hang = {pin: [(k, to, r) for (n, k, to), r in zip(rq["hang"], rq["refs"][1:]) if n == name[pin]] for pin in (pa, pb)}
+        for pin, own in ((pa, "1"), (pb, "2")):
+            self._connect(name[pin], inst.ref, pin)
+            self._connect(name[pin], ref, own)
+            for k, to, r in hang[pin]:
+                self._connect(name[pin], r, "1")
+                self._connect(to, r, "2")
+
+        def plan(reach, step, shift):
+            x = snap(top[0] + d[0] * reach * P)
+            L = abs(self._two(key, ref, (0, 0), "down").pin("2")[1])
+            span = snap(L + P)                                               # room for its two texts between the lines
+            fits = bot[1] - top[1] >= span                                   # the lines stay where they are when it fits between
+            ya = top[1] if fits else snap((top[1] + bot[1]) / 2 - span / 2 + shift * P)
+            yb = bot[1] if fits else snap(ya + span)
+            part = self._two(key, ref, (x, snap(ya + (yb - ya - L) / 2)), "down")
+            side = part.bbox()[2] + 0.8 if d[0] > 0 else part.bbox()[0] - 0.8
+            cy, way = (ya + yb) / 2, "left" if d[0] > 0 else "right"
+            part.ref_at, part.val_at = (side, snap(cy) - 1.27, way), (side, snap(cy) + 1.27, way)
+            ops, items = [("part", part)], self._part_items(part)
+            beyond = x                                                       # the upper line's taps start past the lower line's name
+            for pin, at, y, q in ((pb, bot, yb, part.pin("2")), (pa, top, ya, part.pin("1"))):
+                xj = snap(x - d[0] * 2 * P)                                  # past the neighbours' names, then apart
+                xs = [snap(beyond + d[0] * (2 + i * step) * P) for i in range(len(hang[pin]))]
+                e = ((xs[-1] if xs else x) + d[0] * P, y)
+                e = (snap(e[0]), y)
+                path = [at, (xj, at[1]), (xj, y), e] if y != at[1] else [at, e]
+                ops += [("wire", path), ("label", name[pin], e, d), ("junction", (x, y))]
+                box = _label_box(name[pin], e, d)
+                items += self._wire_items(path, inst.ref) + [("label", box, None)]
+                if q != (x, y):
+                    ops.append(("wire", [(x, y), q]))
+                    items += self._wire_items([(x, y), q], ref)
+                for (k, to, r), tx in zip(hang[pin], xs):
+                    c = self._two(k, r, (tx, snap(y + P)), "down")
+                    ops += [("wire", [(tx, y), c.pin("1")]), ("part", c), ("junction", (tx, y)), ("power", to, c.pin("2"), 0)]
+                    items += self._wire_items([(tx, y), c.pin("1")], r) + self._part_items(c) + self._power_items(to, c.pin("2"))
+                if pin == pb:
+                    ends = [box] + [i[1] for i in items if hang[pb]]
+                    beyond = max(b[2] for b in ends) if d[0] > 0 else min(b[0] for b in ends)
+                    beyond = _snap_up(beyond) if d[0] > 0 else -_snap_up(-beyond)
+            return ops, items
+        if d[1] == 0 and inst.pin_dir(pb) == d:
+            # wider when a value reaches the next capacitor; up or down a little when a neighbour's part is in the way
+            for step, shift, reach in [(s, k, r) for s in (5, 6, 7) for k in (0, 1, -1, 2, -2, 3, -3, 5, -5) for r in range(3, 14)]:
+                ops, items = plan(reach, step, shift)
+                if not self._clear(items, anchor=inst.ref):
+                    continue
+                self._commit(ops, items)
+                for op in [op for op in ops if op[0] == "label"]:
+                    box = _label_box(op[1], op[2], op[3])
+                    self._mark(op[1], op[2], op[3], inst.ref, [i for i in items if i[0] == "label" and i[1] == box])
+                return
+        for pin in (pa, pb):                                                 # no room there: named at the pins, the part aside
+            self._draw_net({"inst": inst, "pin": pin, "name": name[pin], "pins": [pin]}, record=False)
+        where = f"near {inst.ref} pins {pa}, {pb}"
+        if rq["hang"]:                                                       # with its capacitors, as one line
+            self.later.append(("chain", [name[pa], name[pb]], [[key]], rq["hang"], rq["refs"]))
+        else:
+            self._aside_series(key, ref, name[pa], name[pb], where=where)
+        self._keep_near(inst, [pa, pb], [ref], 5.0)
+        self.page.crowded.append(f"{inst.ref}: {ref} across pins {pa} and {pb} drawn beside the part {getattr(self, 'why_not', '')}")
+
     # ------------------------------------------------------------------ parts drawn aside (a label at each end)
     def _beside(self, make, where):
         """A drawing set aside from the pin it serves, with a line under it saying which pin ("near U1 pin P12"):
@@ -1694,10 +1784,11 @@ class Group:
         inst.ref_at, inst.val_at = (x, at[1] - 4.45, "left"), (x, at[1] - 2.2, "left")
         return inst
 
-    def _line_part(self, key, ref, a, way):
+    def _line_part(self, key, ref, a, way, turned=False):
         """A two-pin part from point a on toward `way`: (inst, number of the pin at a, the other's, where the other is).
-        way "right": in line; "up" / "down": hanging from a. Diodes: see chain()."""
-        turn = isinstance(key, str) and key.startswith("~")
+        way "right": in line; "up" / "down": hanging from a. Diodes: see chain(). turned: the chain is read from its other
+        end, each part still with the pins it was asked for with."""
+        turn = turned != (isinstance(key, str) and key.startswith("~"))
         key = key.lstrip("~") if isinstance(key, str) else key
         led = self._prefix(key) in ("D", "LED") and "LED" in str(self._cat(key).symbol.name).upper()
         diode = self._prefix(key) in ("D", "LED", "CR", "ZD")
@@ -1712,23 +1803,47 @@ class Group:
         inst = self._two(key, ref, b, back) if far_first else self._two(key, ref, a, way)
         return inst, ("2", "1") if far_first else ("1", "2"), b
 
+    def _joint(self, nets, keys):
+        """Where a chain can run on from a line that already ends in this block: (which end, its mark), nearest first."""
+        found = []
+        marks = self.__dict__.get("marks") or {}
+        for end, net, d in ((0, nets[0], RIGHT), (-1, nets[-1], LEFT)):
+            found += [(end, m) for m in marks.get(net, []) if m["d"] == d and not self._is_rail(net)]
+        return found
+
     def _draw_chain(self, nets, keys, hang, refs):
-        irefs, trefs = refs[:len(keys)], refs[len(keys):]
+        joints, turned = self._joint(nets, keys), False
+        # a connector drawn facing right whose net the chain ends in: the same chain read from the connector on
+        plain = lambda k: isinstance(k, str) and not k.startswith("~") and self._prefix(k) in ("R", "C", "L", "FB", "F")
+        if not joints and all(plain(k) for ks in keys for k in ks) and not self._is_rail(nets[-1]) and self._joint(nets[::-1], keys):
+            count = [len(ks) for ks in keys]
+            at = [sum(count[:i]) for i in range(len(count))]
+            line = [refs[a:a + c] for a, c in zip(at, count)]
+            refs = [r for rs in line[::-1] for r in rs] + refs[sum(count):]
+            nets, keys, turned = nets[::-1], keys[::-1], True
+            joints = [j for j in self._joint(nets, keys) if j[0] == 0]
+        beside, irefs, rest = [], [], list(refs)               # the parts in line, and those drawn over them
+        for ks in keys:
+            irefs.append(rest[0])
+            beside.append(list(zip(ks[1:], rest[1:len(ks)])))
+            rest = rest[len(ks):]
+        trefs, keys = rest, [ks[0] for ks in keys]
         bare = lambda k: k.lstrip("~") if isinstance(k, str) else k
         single = {r: len({str(q["number"]) for q in self._cat(bare(k)).symbol.pins}) == 1 for (_, k, _), r in zip(hang, trefs)}
         links = []
 
-        def make(x0, y0, pad=0):
+        def make(x0, y0, pad=0, joined=None):
             ops, items, x = [], [], x0
             del links[:]
             for i, net in enumerate(nets):
                 first, last, rail = i == 0, i == len(nets) - 1, self._is_rail(net)
+                on = joined is not None and (first and joined == 0 or last and joined == -1)      # its name is there already
                 a = (snap(x), snap(y0))
                 mine = [(k, to, r) for (n, k, to), r in zip(hang, trefs) if n == net]
                 ups = [t for t in mine if t[1] is None or not is_ground(t[1]) and (self._is_rail(t[1]) or t[1] not in nets)]
                 downs = [t for t in mine if t not in ups]
                 name = not rail and not first and not last
-                if first and not rail:
+                if first and not rail and not on:
                     ops.append(("label", net, a, LEFT))
                     items.append(("label", _label_box(net, a, LEFT), None))
                 if name:                                      # its name lies on the line
@@ -1736,7 +1851,7 @@ class Group:
                     ops.append(("label", net, at, RIGHT))
                     items.append(("label", _label_box(net, at, RIGHT, flag=False), "name:" + net))
                     nodes.append((net, at))
-                past = P + font.ink_width(net) + P if name else P if (first or rail) else 0.0
+                past = P + font.ink_width(net) + P if name or first and on else P if (first or rail) else 0.0
                 xs = [x + max(past, P)] if ups else []
                 for t in ups[1:]:
                     xs.append(xs[-1] + (5 + pad) * P)
@@ -1769,6 +1884,9 @@ class Group:
                         items.append(("label", _label_box(to, e, dd), None))
                 if last and rail and not mine:
                     b = _add(a, RIGHT, P)
+                if last and on:                               # the line runs on under the name to where the pin's ends
+                    b = (_snap_up((b[0] if mine else a[0]) + font.ink_width(net) + 2 * P), a[1])
+                    ends.append(b[0])
                 if b != a:
                     ops.append(("wire", [a, b]))
                     items += self._wire_items([a, b], irefs[i - 1] if i else None)
@@ -1776,22 +1894,31 @@ class Group:
                     at = a if first else b
                     ops.append(("power", net, at, 0))
                     items += self._power_items(net, at)
-                elif last:
+                elif last and not on:
                     ops.append(("label", net, b, RIGHT))
                     items.append(("label", _label_box(net, b, RIGHT), None))
                 elif rail:                                    # a supply on the way: its symbol stands on the line
                     ops += [("power", net, _add(a, RIGHT, P), 0), ("junction", _add(a, RIGHT, P))]
                     items += self._power_items(net, _add(a, RIGHT, P))
                 if not last:
-                    inst, (near, far), e = self._line_part(keys[i], irefs[i], b, "right")
+                    inst, (near, far), e = self._line_part(keys[i], irefs[i], b, "right", turned)
                     links.append((net, irefs[i], near))
                     links.append((nets[i + 1], irefs[i], far))
                     ops.append(("part", inst))
                     items += self._part_items(inst)
+                    for j, (k, r) in enumerate(beside[i]):    # over it, between the same two points
+                        up = (4 + pad) * P * (j + 1)
+                        c, d_ = _add(b, UP, up), _add(e, UP, up)
+                        second, (near, far), e2 = self._line_part(k, r, c, "right", turned)
+                        links.append((net, r, near))
+                        links.append((nets[i + 1], r, far))
+                        left, right = [b, c], [e, d_] + ([e2] if e2[0] != d_[0] else [])
+                        ops += [("wire", left), ("wire", right), ("part", second), ("junction", b), ("junction", e)]
+                        items += self._part_items(second) + self._wire_items(left, r) + self._wire_items(right, r)
                     x = e[0]
             return ops, items
 
-        nodes = []
+        nodes, ends = [], []
         for pad in range(0, 7):                              # wider between the taps until nothing in it lands on the rest
             del nodes[:]
             if self._self_clear(make(0.0, 0.0, pad)[1]):
@@ -1800,7 +1927,29 @@ class Group:
         def placed(x, y):
             del nodes[:]
             return make(x, y, pad)
-        if self.boxes:
+        joint = None
+        for end, m in joints:                                # straight on from a pin's line
+            x, y = m["pt"]
+            if end == -1:
+                del ends[:]
+                make(0.0, 0.0, pad, end)
+                x = snap(x - ends[-1])
+            del nodes[:]
+            ops, items = make(x, y, pad, end)
+            saved = self.boxes
+            self.boxes = [b for b in self.boxes if b not in m["boxes"]]
+            ok = self._clear(items, anchor=m["owner"])
+            self.boxes = saved
+            if ok:
+                joint = (end, m)
+                break
+        if joint:
+            end, m = joint
+            m["joined"] = m.get("joined", 0) + 1
+            if m["joined"] == 2:
+                ops.append(("junction", m["pt"]))
+            nodes.append((nets[end], m["pt"]))
+        elif self.boxes:
             ops, items = self._free_spot(placed, stack="chain")
         else:
             ops, items = placed(0.0, 0.0)                    # the next chain goes under it, its start below this one's
@@ -2048,10 +2197,10 @@ class Group:
         taps = {out: [(k, "GND") for k in caps]}
         if diode:
             taps[rq["sw_net"]] = [(diode, "GND")]
-        self.later.append(("chain", [rq["sw_net"], out], [rq["inductor"]], [(n, k, to) for n, lst in taps.items() for k, to in lst],
+        self.later.append(("chain", [rq["sw_net"], out], [[rq["inductor"]]], [(n, k, to) for n, lst in taps.items() for k, to in lst],
                            [rl] + [r for n, lst in taps.items() for r in (rc if n == out else [rx])]))
         if boot:
-            self.later.append(("chain", [f"{rb}_BST", rq["sw_net"]], [boot[1]], [], [rb]))
+            self.later.append(("chain", [f"{rb}_BST", rq["sw_net"]], [[boot[1]]], [], [rb]))
         if divider:
             self.later.append(("divider", out, rq["fb_net"], divider[0], divider[1], "GND", tuple(rd), None, None))
 

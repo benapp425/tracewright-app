@@ -108,7 +108,7 @@ def netclasses(ctx):
                                {"type": "netclass"}, key=f"netclass:missing:{cls}"))
     for name in pro.classes:
         if name != "Default" and not members.get(name):
-            out.append(Finding("pcb.netclasses", "warning", f"net class {name} has no nets, so its rules never apply",
+            out.append(Finding("pcb.netclasses", "info", f"net class {name} has no nets: nothing uses its widths",
                                {"type": "netclass"}, key=f"netclass:empty:{name}"))
     examined(ctx, plural(len(pro.classes), "net class", "net classes") + " on " + plural(len(nets), "net"))
     return out

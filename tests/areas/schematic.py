@@ -1279,6 +1279,72 @@ def a_switching_regulator_is_drawn_as_its_data_sheet_does():
 
 
 @test(needs=("kicad",))
+def filters_run_on_from_the_pin_and_parts_stand_across_two_pins():
+    """A chain that ends in a connector's net is drawn in front of that connector on one line; parts side by side between two
+    nets sit one above the other; an inductor across two pins of a chip stands at them with its capacitor hanging from the line.
+    None of them counts as a support part drawn far from its pin, while a pull-up joined only by a name does."""
+    import glob
+    from tw import env
+    from tw.netlist import Netlist
+    from tw.sch import Design, stock, make_ic, finish
+    from tw.sch.builder import Part
+    from tw.sch.auto import Page
+    from tw.checks.runner import run_all
+    p = fixture_copy("runson")
+    for f in glob.glob(p.hw + "/*.kicad_sch"):
+        os.remove(f)
+    two = lambda sym, v: Part(stock("Device", sym), "Resistor_SMD:R_0402_1005Metric", v)
+    ic = make_ic("RADIO", [dict(width=17.78, left=[("1", "TX", "output"), ("2", "RX", "input"), ("3", "EN", "input")], top=[("8", "VDD", "power_in")],
+                                right=[("4", "PA", "passive"), ("5", "RFO", "passive"), None, ("6", "SW", "passive"), ("7", "VREG", "passive")],
+                                bottom=[("9", "GND", "power_in")])], ref="U", description="radio")
+    cat = {"C39p": two("C", "39p"), "L9n1": two("L", "9n1"), "C3p9": two("C", "3p9"), "L15u": two("L", "15u"), "C470n": two("C", "470n"),
+           "R10k": two("R", "10k"), "C100n": two("C", "100n"), "IC": Part(ic, "Package_DFN_QFN:QFN-24-1EP_4x4mm_P0.5mm_EP2.6x2.6mm", "RADIO"),
+           "ANT": Part(stock("Connector", "Conn_Coaxial"), "Connector_Coaxial:U.FL_Hirose_U.FL-R-SMT-1_Vertical", "u.FL")}
+    d = Design(p.stem, title="Radio")
+    d.root("Cover", paper="A4")
+    a = Page(d, d.sheet("Radio", "radio.kicad_sch", "Radio", paper="A3"), base=100, catalog=cat)
+    g = a.group("ANTENNA")
+    line = g.chain("RF_RFO", ["L9n1", "C3p9"], "RF_FLT", "C39p", "RF_ANT", taps={"RF_ANT": [("C3p9", "GND")]})
+    j = g.part("ANT", "J")
+    g.net(j, "1", "RF_ANT")
+    g.power(j, "2", "GND")
+    g = a.group("RADIO")
+    u = g.part("IC", "U")
+    g.decouple(u, "8", ["C100n"], "+3V3")
+    g.power(u, "9", "GND")
+    g.net(u, "1", "TXD")
+    g.net(u, "2", "RXD")
+    g.net(u, "3", "RADIO_EN")
+    turned = g.chain("RXD", "R10k", "RF_RFO")                             # ends at a pin that faces right: read from the pin on
+    dcdc = g.across(u, "6", "7", "L15u", ("RF_SW", "RF_VREG"), taps={"RF_VREG": [("C470n", "GND")]})
+    pa = g.across(u, "4", "5", "L9n1", ("RF_PA", "RF_RFO"), taps={"RF_PA": [("C39p", "GND"), ("C39p", "GND")]})
+    g = a.group("ENABLE")
+    far = g.chain("+3V3", "R10k", "RADIO_EN")
+    for net in ("TXD", "RXD"):
+        d.net(net)
+    a.layout()
+    ants = next(q for q in a.groups if q.title == "ANTENNA")
+    inst = {op[1].ref: op[1] for op in ants.ops if op[0] == "part"}
+    c = inst[line[2]]
+    ends = [c.pin("1"), c.pin("2")]
+    assert abs(ends[0][1] - inst[j.ref].pin("1")[1]) < 1e-6 and max(e[0] for e in ends) < inst[j.ref].pin("1")[0], "the filter is not on the antenna's line"
+    l1, l2 = inst[line[0]], inst[line[1]]
+    assert abs(l1.pin("1")[0] - l2.pin("1")[0]) < 1e-6 and l2.pin("1")[1] < l1.pin("1")[1], "side by side: one above the other"
+    d.write(p.hw)
+    s = finish(env.Project(p.root))
+    assert s["connections"] == "as asked" and s["plot"]["count"] == 0, (s["connections"], s["plot"])
+    nl = Netlist.load(os.path.join(p.build, p.stem + ".net"))
+    pins = lambda ref: {(nl.net_of(ref, q) or "").rsplit("/", 1)[-1] for q in ("1", "2")}
+    assert pins(line[0]) == pins(line[1]) == {"RF_RFO", "RF_FLT"} and pins(dcdc[0]) == {"RF_SW", "RF_VREG"} and pins(dcdc[1]) == {"RF_VREG", "GND"}, (line, dcdc)
+    assert (nl.net_of(turned[0], "1") or "").endswith("RXD"), "a chain drawn from its other end turned its part's pins round"
+    assert pins(pa[0]) == {"RF_PA", "RF_RFO"} and pins(pa[1]) == pins(pa[2]) == {"RF_PA", "GND"}, pa
+    assert not a.crowded, a.crowded
+    res = run_all(env.Project(p.root), only=["sch.support"], offline=True, write=False)
+    said = {f["where"]["ref"] for c in res["checks"] for f in c["findings"]}
+    assert said <= {far[0]}, said
+
+
+@test(needs=("kicad",))
 def chains_and_bridge_legs_are_drawn_as_a_person_draws_them():
     """A signal through two-pin parts on one straight line, what hangs from it below and above, diodes the right way round;
     half a bridge standing; parts asked for one by one joined straight under the net's name. KiCad's netlist is as asked and
