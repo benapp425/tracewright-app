@@ -15,7 +15,8 @@ SCALE = {"mV": 1e-3, "mA": 1e-3, "µA": 1e-6, "uA": 1e-6, "kΩ": 1e3, "MΩ": 1e6
 # what a typed reading may carry: a unit (148 mA), a bare prefix in the step's unit (4.7k), or nothing (the
 # unit the plan wrote). web/js/bringup.js reads them the same way.
 PREFIX = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "m": 1e-3, "k": 1e3, "M": 1e6, "G": 1e9}
-BASES = ("V", "A", "Ω", "Hz", "W", "s", "F", "°C", "%")
+BASES = ("V", "A", "Ω", "Hz", "W", "s", "F", "H", "°C", "%", "dB", "dBm", "ppm", "rpm", "lx", "Pa", "bar")
+SAID = {"c": "°C", "degc": "°C", "deg c": "°C", "celsius": "°C", "percent": "%", "dbm": "dBm", "db": "dB", "lux": "lx"}      # as people type them
 NUM = r"(\d+(?:\.\d+)?)\s*(mV|V|mA|µA|uA|A|kΩ|MΩ|Ω|°C|kHz|MHz|Hz|mW|W|ms|s)"
 EXPECT = [
     ("range", re.compile(r"=\s*" + NUM + r"\s*(?:±|\+/?-)\s*(\d+(?:\.\d+)?)\s*(%|mV|V|mA|A)?")),
@@ -92,6 +93,7 @@ def parse(md):
 def _unit(u):
     """'mV' -> ('V', 1e-3), 'Ω' -> ('Ω', 1), a bare prefix 'k' -> (None, 1e3); None when it is not a unit."""
     u = re.sub(r"(?i)ohms?$", "Ω", u)
+    u = SAID.get(u.lower(), u)
     m = re.fullmatch(r"(.*[VA])\s*(pp|p-p|pk|rms|dc|ac)", u, re.I)           # mVpp, Vrms: volts, said how
     if m:
         u = m.group(1)
@@ -157,7 +159,7 @@ def _limit(e):
     unit = str(e.get("unit") or "V").strip()
     got = _unit(unit)
     if got is None or got[0] is None:
-        raise ValueError(f"unit {unit!r}: one of V, A, Ω, Hz, W, s, °C, % (with a prefix: mV, mA, kΩ)")
+        raise ValueError(f"unit {unit!r}: one of {', '.join(sorted(BASES, key=len))} (with a prefix: mV, mA, kΩ)")
     lo, hi = (None if e.get(k) is None else float(e[k]) for k in ("min", "max"))
     if lo is None and hi is None:
         raise ValueError("each reading needs min, max or both")

@@ -52,6 +52,8 @@ LIMIT_MAX_S = 1800.0
 ROUTING_SHARE = 0.85       # ... routing stops at this share of it: the rest is the second look and the tidy pass
 FULL = 0.06                # a board is short of room when its nets' shortest trees cover this share of the routing layers
 COUPLED = 0.8              # a pair is laid again when less of it than this runs side by side (recouple)
+CUT_MM = 4.0               # a millimetre of track through another net's small pour, as millimetres of track (spare_pours)
+APART_MM = 5.0             # ... or when more than this of it runs apart and the board has a rule for the pair's widest gap
 CLEAR_SHARE = 0.35         # ... the nets still open then get this share of it at most, a try at a time (clear_ways)
 CLEAR_TRIES = 8            # tries a net, each over a wider area
 CLEAR_TRY_S = 12.0         # ... and a try's time (counted as work)
@@ -1691,6 +1693,9 @@ class GridRoute:
         n_pairs = self.recouple(failed, budget=0.5 * left()) if self.v2 and not self.sketch and left() > 3 else 0
         if n_pairs:
             self.log(f"  {n_pairs} pair{'s' if n_pairs != 1 else ''} brought back side by side")
+        n_spared = self.spare_pours(budget=0.5 * left()) if self.v2 and not self.sketch and left() > 3 else 0
+        if n_spared:
+            self.log(f"  {n_spared} net{'s' if n_spared != 1 else ''} moved off other nets' pours")
         self.pulled = self.pull_pairs(failed) if self.v2 else {}
         if self.pulled:
             self.log(f"  {len(self.pulled)} pair{'s' if len(self.pulled) != 1 else ''} drawn at the class's own gap")
@@ -2512,8 +2517,11 @@ class GridRoute:
             if k in seen or a not in by_net or b not in by_net or a in failed or b in failed or time.time() > t_end:
                 continue
             seen.add(k)
-            c0 = min(self.coupling(a, b), self.coupling(b, a))
-            if c0 >= COUPLED:
+            c0, want = min(self.coupling(a, b), self.coupling(b, a)), COUPLED
+            if drurules.has_widest_gap(self.dru, self.net_class.get(a, "Default")):      # the board's own rule: apart only at its ends
+                L = sum(geom.dist(s[1], s[2]) for r in Rt.routes if r["net"] == a for s in r["segments"])
+                want = max(COUPLED, 1 - APART_MM / max(L, 1e-6))
+            if c0 >= want:
                 continue
             start, v0, best = list(Rt.routes), nv(a, b), None
             for first, second, both in ((a, b, False), (b, a, False), (a, b, True), (b, a, True)):
@@ -2526,15 +2534,15 @@ class GridRoute:
                 if cc is None or self.route_job(by_net[second], cell_cost=cc, layers=self.layers_of(first)) is not None:
                     continue
                 c = min(self.coupling(a, b), self.coupling(b, a))
-                if c > (best[0] if best else c0 + 0.05) and nv(a, b) <= v0 + (1 if c0 < 0.4 else 0):
+                if c > (best[0] if best else c0 + min(0.05, (1 - c0) / 3)) and nv(a, b) <= v0 + (1 if c0 < 0.4 else 0):
                     best = (c, list(Rt.routes), first, second)
-            if (best[0] if best else c0) < COUPLED:          # no room for the two side by side: the tracks in the way move over
+            if (best[0] if best else c0) < want:             # no room for the two side by side: the tracks in the way move over
                 for first, second in ((a, b), (b, a)):
                     Rt.routes = list(start)
                     Rt.rebuild()
                     if self._room_for_pair(first, second, by_net, pairs):
                         c = min(self.coupling(a, b), self.coupling(b, a))
-                        if c > max(COUPLED - 0.1, best[0] if best else 0.0) and nv(a, b) <= v0 + 2:
+                        if c > max(COUPLED - 0.1, best[0] if best else c0 + min(0.05, (1 - c0) / 3)) and nv(a, b) <= v0 + 2:
                             best = (c, list(Rt.routes), first, second)
                             break
             Rt.routes = best[1] if best else start
@@ -2547,6 +2555,50 @@ class GridRoute:
                     recs = [r for r in Rt.routes if r["net"] == net and not r.get("fixed")]
                     self._emit("straightened", net, {"segments": [s for r in recs for s in r["segments"]], "vias": [v for r in recs for v in r["vias"]]})
         return n
+
+    def spare_pours(self, budget=30.0):
+        """Tracks that cut another net's small pour (a supply's copper round its capacitors) laid again round it, now that
+        everything has its place: on a full board they go straight on while room is what is missing. The longest cuts first;
+        kept when the way round costs less than the cut (CUT_MM of track for each mm inside)."""
+        Rt, by_net = self.Rt, {j.net: j for j in self.jobs()}
+        if Rt.avoid is None:
+            return 0
+        N, t_end, moved, k0 = self.B.N, time.time() + budget, 0, Rt.avoid_k
+        fixed = set(self.failed) | set(getattr(self, "coupled", {})) | set(getattr(self, "coupled", {}).values()) \
+            | getattr(self, "bus_nets", set()) | set(self.ports)
+        fixed |= {n for pair in getattr(self, "pair_jobs", ({}, {}))[1].items() for n in pair}
+
+        def inside(net, recs):
+            code = self.B.code(net)
+            cells = set(Rt.cells_of([sg for r in recs for sg in r["segments"]]))
+            return R.RES * sum(1 for l, c in cells if Rt.avoid[l * N + c] not in (-1, code))
+        mine = collections.defaultdict(list)
+        for r in Rt.routes:
+            if not r.get("fixed") and r["net"] in by_net and r["net"] not in fixed:
+                mine[r["net"]].append(r)
+        cut = {n: inside(n, recs) for n, recs in mine.items()}
+        try:
+            for net in sorted((n for n in cut if cut[n] > 0.5), key=lambda n: (-cut[n], n)):
+                if time.time() > t_end or Rt._halt():
+                    break
+                old, best = mine[net], None
+                c0 = self._cost(old) + CUT_MM * cut[net]
+                for Rt.avoid_k in (R.AVOID_K, 4 * R.AVOID_K):
+                    Rt.rip([net])
+                    Rt.rebuild()
+                    n0 = len(Rt.routes)
+                    fail = self.route_job(by_net[net])
+                    new = [r for r in Rt.routes[n0:] if r["net"] == net]
+                    c = self._cost(new) + CUT_MM * inside(net, new)
+                    if fail is None and new and c < (best[0] if best else c0) - 0.5:
+                        best = (c, new)
+                Rt.rip([net])
+                Rt.routes += best[1] if best else old
+                Rt.rebuild()
+                moved += bool(best)
+        finally:
+            Rt.avoid_k = k0
+        return moved
 
     def _room_for_pair(self, first, second, by_net, pairs):
         """Both halves of a pair laid again, `second` beside `first`, and the nets that stand where it wants to go moved out of

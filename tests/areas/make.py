@@ -710,6 +710,8 @@ def bring_up_checklist_reads_the_plan_and_judges_readings():
     assert bringup.judge(usb["expects"], "148 mA") == "pass" and bringup.judge(usb["expects"], "0.2 A") == "fail"
     assert bringup.judge(v33["expects"], "3290 mV") == "pass" and bringup.judge(v33["expects"], "3.5") == "fail"
     assert bringup.judge(short["expects"], "4.7 kΩ") == "pass" and bringup.judge(short["expects"], "300 Ω") == "fail"
+    warm, loud = (bringup.clean_steps([{"do": "Read it", "readings": [{"min": 20, "max": 30, "unit": u}]}])[0]["expects"] for u in ("C", "dBm"))
+    assert warm[0]["unit"] == "°C" and bringup.judge(warm, "24.5 degC") == "pass" and bringup.judge(loud, "14 dBm") == "fail" and bringup.judge(loud, "22") == "pass"
     assert bringup.judge(usb["expects"], "lots") is None and secs[1]["items"][0]["expects"][0]["kind"] == "approx"
     assert bringup.judge(usb["expects"], "148") == "pass" and bringup.judge(usb["expects"], "0.1 V") is None   # bare = the plan's mA
     assert bringup.judge(short["expects"], "4.7k") == "pass" and bringup.judge(short["expects"], "0.5k") == "fail"

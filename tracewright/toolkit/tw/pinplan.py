@@ -257,7 +257,9 @@ def apply(project, plan, regenerate=True, log=print):
             new[a] = c
         merged[ref] = {k: v for k, v in new.items() if k != v}
     os.makedirs(os.path.join(project.root, "design"), exist_ok=True)
-    with open(os.path.join(project.root, "design", "pin-plan.json"), "w") as f:
+    files = [os.path.join(project.root, *q) for q in (("design", "pin-plan.json"), ("docs", "pin-plan.md"))]
+    kept = {q: open(q).read() if os.path.exists(q) else None for q in files}      # put back when the schematic cannot be drawn with it
+    with open(files[0], "w") as f:
         json.dump({"swaps": merged, "why": plan.get("why") or "pins chosen from the layout by tw.pinplan: each free GPIO on "
                                                              "the connector pin that lies the way its escape leaves the chip",
                    "crossings": [plan.get("crossings_before"), plan.get("crossings_after")]}, f, indent=1)
@@ -279,7 +281,14 @@ def apply(project, plan, regenerate=True, log=print):
         last = [l for l in r.stdout.strip().splitlines() if l.strip()][-1:] or [""]
         out["schematic"] = last[0]
         if r.returncode != 0 or not last[0].startswith("Schematic done"):
-            out["error"] = "the schematic did not generate: " + (r.stderr[-800:] or last[0])
+            for q, text in kept.items():
+                if text is None:
+                    os.remove(q)
+                else:
+                    with open(q, "w") as f:
+                        f.write(text)
+            why = [l for l in r.stderr.strip().splitlines() if l.strip()]
+            out.update(saved=False, moves=0, error="the schematic did not generate with these pins, so nothing was changed: " + (why[-1] if why else last[0]))
             return out
         from .pcb import client
         s = client.sync(project)

@@ -183,6 +183,8 @@ def propose(project, board=None, log=print):
     tot = {"cb": 0, "ca": 0, "lb": 0.0, "la": 0.0}
     names = _names(project)
     pname = lambda fp, p: p.pinfunction or names.get((fp.ref, p.num), "")
+    from .pinplan import _units
+    units = _units(project)                               # a chip drawn in several units: a net stays in its own
     for fp, fam in _chips(b, pname):
         if fp.ref in fixed:
             continue
@@ -227,7 +229,11 @@ def propose(project, board=None, log=print):
         far = {n: far_of(n) for n in nets}
         inputs_only = INPUT_ONLY.get(fam["name"], set())
 
+        unit = lambda pin: units.get(fp.ref, {}).get(str(pin), 1)
+
         def allowed(net, pin):
+            if unit(pin) != unit(nets_here[net]):
+                return False
             k = _pin_key(fam, pname(fp, slots[pin]))
             if k in inputs_only and not re.search(r"BTN|BUTTON|SW|KEY|INT|IRQ|DRDY|ALERT|DET|CD|RDY|READY|PG|FAULT", _short(net), re.I):
                 return False
@@ -296,7 +302,7 @@ def propose(project, board=None, log=print):
                     perm[nets_here[n]] = best[n]
             freed = [q for q in involved if q in before and q not in after]      # a net left it: free now
             taken = [q for q in involved if q in after and q not in before]      # a free pin a net took
-            for a, c in zip(taken, freed):                 # what the script drew on the free pin (its no-connect) moves
+            for a, c in zip(sorted(taken, key=unit), sorted(freed, key=unit)):                 # what the script drew on the free pin (its no-connect) moves
                 perm[a] = c
             swaps[fp.ref] = perm
         chips.append({"ref": fp.ref, "family": fam["name"], "movable": len(nets), "free_pins": len(slots) - len(nets),
@@ -332,13 +338,15 @@ def apply(project, plan, log=print):
         return {"saved": False, "moves": len(plan["moves"]), "error": "the schematic is not drawn by design/schematic.py: "
                 "move these nets on the sheets by hand -- " + "; ".join(plan["lines"][1:])}
     nets = sorted({m["net"] for m in plan["moves"]})
-    if project.has_pcb():                                 # copper on a moved net would now join the wrong pins
-        from .pcb import client
-        client.apply(project, [{"op": "delete", "nets": nets, "kinds": ["track", "via"]}])
     out = pinplan.apply(project, dict(plan, why="GPIO moved to the pins that face the parts they go to (tw.gpioswap)",
                                       intro="GPIO moved to the microcontroller pins that face the parts they go to: "
                                             "the firmware's pin map follows (firmware/pins.h)."), log=log)
-    if not out.get("error") and os.path.exists(os.path.join(project.root, "firmware", "pins.h")):
+    if out.get("error"):
+        return out
+    if project.has_pcb():                                 # copper on a moved net now joins the wrong pins
+        from .pcb import client
+        client.apply(project, [{"op": "delete", "nets": nets, "kinds": ["track", "via"]}])
+    if os.path.exists(os.path.join(project.root, "firmware", "pins.h")):
         try:                                              # the firmware's pin map, written again from the new schematic
             from . import firmware
             from .netlist import Netlist

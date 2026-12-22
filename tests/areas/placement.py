@@ -541,6 +541,19 @@ finish(env.project({root!r}))
     assert plan["chips"] and plan["chips"][0]["family"] == "STM32", plan["chips"]
     assert plan["crossings_before"] >= 3 and plan["crossings_after"] == 0, (plan["crossings_before"], plan["crossings_after"])
     assert plan["moves"] and all(m["to_name"].startswith("PA") for m in plan["moves"]), plan["moves"]
+    from tw import pinplan
+    real, src = pinplan._units, os.path.join(root, "design", "schematic.py")
+    pinplan._units = lambda pr: {"U1": {"1": 1, "2": 1, "3": 2, "4": 2, "5": 3, "6": 3, "7": 3, "8": 3}}      # a symbol in units: each net stays in its own
+    try:
+        split = gpioswap.propose(proj, log=lambda m: None)
+    finally:
+        pinplan._units = real
+    assert {tuple(sorted((m["from"], m["to"]))) for m in split["moves"]} == {("1", "2"), ("3", "4")}, split["moves"]
+    good = open(src).read()
+    open(src, "w").write("raise RuntimeError('no such pin')\n")            # it cannot be drawn: nothing is left behind
+    bad = pinplan.apply(proj, plan, log=lambda m: None)
+    open(src, "w").write(good)
+    assert not bad["saved"] and "no such pin" in bad["error"] and not os.path.exists(os.path.join(root, "design", "pin-plan.json")), bad
     rd = redesign.changes(proj)
     assert rd["open"] and rd["changes"][0]["id"] == "pins" and rd["changes"][0]["auto"], [c["id"] for c in rd["changes"]]
     out = gpioswap.apply(proj, plan, log=lambda m: None)

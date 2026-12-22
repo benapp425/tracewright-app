@@ -9,11 +9,13 @@ import { Film, partShapes } from "./timelapse.js";
 
 const enc = encodeURIComponent;
 const PREFIX = { p: 1e-12, n: 1e-9, u: 1e-6, "µ": 1e-6, m: 1e-3, k: 1e3, M: 1e6, G: 1e9 };
-const BASES = ["V", "A", "Ω", "Hz", "W", "s", "F", "°C", "%"];
+const BASES = ["V", "A", "Ω", "Hz", "W", "s", "F", "H", "°C", "%", "dB", "dBm", "ppm", "rpm", "lx", "Pa", "bar"];
+const SAID = { c: "°C", degc: "°C", "deg c": "°C", celsius: "°C", percent: "%", dbm: "dBm", db: "dB", lux: "lx" };      // as people type them
 
 // "mV" -> ["V", 1e-3], a bare prefix "k" -> [null, 1e3]; null when it is not a unit (as bringup.py reads it)
 function unitOf(u) {
-  u = u.replace(/ohms?$/i, "Ω");
+  u = u.replace(/ohms?$/i, "Ω").replace(/^(.*[VA])\s*(pp|p-p|pk|rms|dc|ac)$/i, "$1");      // mVpp, Vrms: volts, said how
+  u = SAID[u.toLowerCase()] || u;
   if (BASES.includes(u)) return [u, 1];
   if (u.length > 1 && PREFIX[u[0]] && BASES.includes(u.slice(1))) return [u.slice(1), PREFIX[u[0]]];
   if (PREFIX[u]) return [null, PREFIX[u]];
@@ -23,7 +25,7 @@ function unitOf(u) {
 // a typed reading in the step's base unit: "3.29 V", "148mA", "4.7k" (the step's unit), or a bare "148" (the
 // unit the plan wrote); null when it does not parse or is in another unit
 export function readingOf(text, e) {
-  const m = String(text || "").trim().match(/^(-?\d+(?:\.\d+)?)\s*([a-zA-Zµ°Ω%]*)$/);
+  const m = String(text || "").trim().match(/^(-?\d+(?:\.\d+)?)\s*([a-zA-Zµ°Ω%-]*)$/);
   if (!m) return null;
   const x = parseFloat(m[1]);
   if (!m[2]) return x * ((e.shown && unitOf(e.shown)) || [null, 1])[1];
