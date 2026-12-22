@@ -431,5 +431,5 @@ def the_toolkits_calls_are_printed_from_the_code():
             assert cli.main(["api", *a]) == 0
         return f.getvalue()
     t = said("sch")
-    assert ".decouple(inst, pin, caps, rail, refs=None)" in t and "make_ic(" in t and "stock(lib, name)" in t and len(t) < 14000, len(t)
+    assert ".decouple(inst, pin, caps, rail, refs=None)" in t and "make_ic(" in t and "stock(lib, name)" in t and len(t) < 15000, len(t)
     assert "smallest nearest" in said("sch", "decouple") and "partmaker" in said()

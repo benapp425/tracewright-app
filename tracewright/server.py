@@ -6,6 +6,7 @@ from . import __version__, REPO_URL, config, history, knowledge, scaffold, auth,
 from .projects import ProjectStore, STAGES, RUN_MODES, in_cloud_only
 from .bus import Hubs
 from .runtime import ProjectRuntime
+from .agent import Elsewhere
 from tw import env as twenv, live as twlive
 
 WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
