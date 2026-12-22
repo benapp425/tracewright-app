@@ -1221,13 +1221,16 @@ def tool_list(rt, app):
          "routing quality, DFM, JLC CPL, boot straps, lessons). only: check ids or groups (default all); refresh: re-export everything. "
          "Results show in the Checks tab; returns the verdict and the findings. Each check has a time limit; one that "
          "could not verify reports it (never a pass). details: [check ids] -- nothing is run: every finding of those checks from "
-         "the last run, in full, with its place, its hint and what the check looked at.",
-         {"type": "object", "properties": {"only": {"type": "array", "items": {"type": "string"}}, "refresh": {"type": "boolean"},
+         "the last run, in full, with its place, its hint and what the check looked at. open: true -- nothing is run: every error "
+         "and warning of the last run still open (not waived), one line each with its key and place.",
+         {"type": "object", "properties": {"only": {"type": "array", "items": {"type": "string"}}, "refresh": {"type": "boolean"}, "open": {"type": "boolean"},
                                            "details": {"type": "array", "items": {"type": "string"}}}})
     async def run_checks(args):
         import threading
-        from tw.checks.runner import run_all, summary_text, details_text
+        from tw.checks.runner import run_all, summary_text, details_text, open_text
         tw = proj()
+        if args.get("open"):
+            return _text(await run(open_text, tw))
         if args.get("details"):
             return _text(await run(details_text, tw, args["details"]))
         async with rt.checks_lock:                 # waits for a run started from the Checks tab
@@ -1414,15 +1417,25 @@ def tool_list(rt, app):
         return _text("stages: " + ", ".join(f"{s['title']} {s['status']}" for s in st))
 
     @reg("waive", "Waive a check finding you have reviewed and cannot or should not fix, with the reason (required). "
-         "action: propose (key: the finding's key from the checks, reason, title, source) | withdraw (key) | list. title: "
+         "action: propose (key: the finding's key from the checks, reason, title, source; or items: several of those at once, each with "
+         "its own reason) | withdraw (key) | list. title: "
          "the decision in a few plain words, as the user reads it on the Sign-off page (\"J201 and J202 share a land "
          "pattern on purpose\"); source: where it is shown, if anywhere (\"SAM-M10Q integration manual s4.4 p.61\"). A "
          "warning or note waived no longer counts; an error you waive is only a proposal: it keeps counting until the user "
          "approves it on the Sign-off page, so say in the chat why you propose it.",
          {"type": "object", "properties": {"action": {"type": "string", "enum": ["propose", "withdraw", "list"]},
                                            "key": {"type": "string"}, "reason": {"type": "string"}, "title": {"type": "string"},
-                                           "source": {"type": "string"}}, "required": ["action"]})
+                                           "source": {"type": "string"},
+                                           "items": {"type": "array", "items": {"type": "object"}}}, "required": ["action"]})
     async def waive(args):
+        from . import signoff
+        a = args["action"]
+        if a == "propose" and args.get("items"):
+            got = [await waive_one({**x, "action": a}) for x in args["items"]]
+            return _text("\n".join(g["content"][0]["text"] for g in got), error=all(g.get("isError") or g.get("is_error") for g in got))
+        return await waive_one(args)
+
+    async def waive_one(args):
         from . import signoff
         a = args["action"]
         if a == "list":
@@ -1431,7 +1444,7 @@ def tool_list(rt, app):
                                     f"{', approved' if w.get('approved') else ''}]" for w in items) or "no waivers")
         key = (args.get("key") or "").strip()
         if not key:
-            return _text("key: the finding's key (from run_checks or build/checks.json)", error=True)
+            return _text("key: the finding's key (run_checks, open: true lists them)", error=True)
         if a == "withdraw":
             w = next((x for x in signoff.waivers(p) if x["key"] == key), None)
             if not w:

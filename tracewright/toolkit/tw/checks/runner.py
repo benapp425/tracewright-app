@@ -183,11 +183,35 @@ def details_text(project, ids):
         out.append(f"{c['id']}: {c['title']}. {c['status']}" + (f"; {rl}" if rl else ""))
         for f in c["findings"]:
             w = {k: v for k, v in (f.get("where") or {}).items() if v not in (None, "", [])}
-            out.append(f"  - [{f['severity']}] {f['message']}" + (f"  at {json.dumps(w)}" if w else ""))
+            out.append(f"  - [{f['severity']}] {f['message']}" + (f"  at {json.dumps(w)}" if w else "") + f"  key {f.get('key')}")
             for k in ("detail", "hint"):
                 if f.get(k):
                     out.append(f"      {k}: {f[k]}")
     return "\n".join(out) or f"no check named {', '.join(ids)}"
+
+
+def open_text(project):
+    """Every error and warning of the last run that is not waived, one line each with its key and place, the same finding at
+    several places once with how many: what is left to fix or to answer."""
+    try:
+        with open(os.path.join(project.build, "checks.json"), encoding="utf-8") as f:
+            res = json.load(f)
+    except (OSError, ValueError):
+        return "the checks have not run yet"
+    seen = {}
+    for sev in ("error", "warning"):
+        for c in res.get("checks", []):
+            for f in c["findings"]:
+                if f["severity"] == sev:
+                    seen.setdefault((sev, f.get("key")), []).append(f)
+    if not seen:
+        return "nothing open in the last run" + (f" ({waived_text(res)})" if waived_text(res) else "")
+    out = [f"{len(seen)} open in the last run" + (f" ({res['when']})" if res.get("when") else "") + ":"]
+    for (sev, key), fs in seen.items():
+        w = fs[0].get("where") or {}
+        at = f" at ({w['x']:g}, {w['y']:g})" if isinstance(w.get("x"), (int, float)) and isinstance(w.get("y"), (int, float)) else ""
+        out.append(f"- [{sev}] {fs[0]['message'][:300]}{at}" + (f", and {len(fs) - 1} more like it" if len(fs) > 1 else "") + f"  key {key}")
+    return "\n".join(out)
 
 
 def summary_text(res, limit=25):
@@ -211,7 +235,7 @@ def summary_text(res, limit=25):
                     continue
                 w = f.get("where", {})
                 loc = w.get("ref") or w.get("net") or w.get("sheet") or ""
-                lines.append(f"  - [{sev}] {f['message']}" + (f"  ({loc})" if loc and loc not in f["message"] else ""))
+                lines.append(f"  - [{sev}] {f['message']}" + (f"  ({loc})" if loc and loc not in f["message"] else "") + f"  key {f.get('key')}")
                 shown += 1
     total = res["counts"]["error"] + res["counts"]["warning"]
     if total > shown:

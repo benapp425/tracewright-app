@@ -158,6 +158,7 @@ class AgentManager:
         self.rebrief = False           # the conversation was just shortened: the project's brief goes with the next step
         self.stopping = False
         self.stop_asked = False        # Stop pressed while a turn was still starting
+        self._held = None              # the project's lock file, while a turn runs
         self.resume_at = None          # an unattended run waiting for the usage limit to reset: when it carries on
         self._resume_h = None
         self.limit_waits = 0
@@ -224,6 +225,36 @@ class AgentManager:
     @property
     def busy(self):
         return (self.task is not None and not self.task.done()) or bool(self.turn and self.turn["auto"])
+
+    # ------------------------------------------------------------------ one Claude a project
+    def _claim(self):
+        """Hold the project for this turn. Two copies of Tracewright on one project (a second window's server, a run that
+        both of them carry on after the usage limit) would have two Claudes writing the same files, each undoing the other.
+        The lock is the operating system's, so it goes with the process that held it. False: another copy is at work here."""
+        if self._held is not None:
+            return True
+        try:
+            import fcntl
+        except ImportError:                                # (no such lock on this system)
+            return True
+        try:
+            d = self.rt.p.state_dir()
+            os.makedirs(d, exist_ok=True)
+            f = open(os.path.join(d, "working.lock"), "a+")
+        except OSError:
+            return True
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            f.close()
+            return False
+        self._held = f
+        return True
+
+    def _release(self):
+        f, self._held = self._held, None
+        if f is not None:
+            f.close()
 
     # ------------------------------------------------------------------ permissions
     def _allowed_path(self):
@@ -512,6 +543,8 @@ class AgentManager:
         (the kickoff's intake instructions: the user sees their own brief)."""
         if self.busy:
             raise RuntimeError("Claude is still working on the last message (interrupt it first)")
+        if not self._claim():
+            raise RuntimeError("Another copy of Tracewright is working on this project. Wait for it to finish, or stop it there.")
         if by is None:
             self.cancel_wait()
         self._drop_steers()
@@ -781,6 +814,7 @@ class AgentManager:
             if self.app.settings.get("snapshot_each_turn"):          # after the turn, not holding it open
                 asyncio.ensure_future(self._after_turn(sess, tid, base, f"Claude: {_label(text)}"))
             if self.turn is None:                          # else a turn follows (a note it had not read yet)
+                self._release()
                 hub.emit("agent.status", sid=sess.sid, busy=False, turn=tid, seconds=round(time.time() - started, 1))
 
     async def _read(self, client, sess):
@@ -909,6 +943,7 @@ class AgentManager:
         sess.meta["turns"] = sess.meta.get("turns", 0) + 1
         self._save_meta(sess.meta)
         if not quiet:
+            self._release()
             self.hub.emit("agent.status", sid=sess.sid, busy=False, turn=t["tid"], seconds=round(time.time() - t["started"], 1))
         if self.app.settings.get("snapshot_each_turn"):
             asyncio.ensure_future(self._after_turn(sess, t["tid"], t.get("base"), "Claude: after background work"))

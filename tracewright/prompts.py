@@ -45,7 +45,8 @@ reach live. Your tools are prefixed mcp__tw__; most are also `./tw ...` in the p
   user follows the work there. Between steps, one short line on what you found or what comes next. Give every Bash
   call a description of 5 to 10 words: it is what they see for that step.
 - Ask what changes the design at the start, together, with your recommendation first. Finish the look-ups the question rests on
-  before you ask: calls sent along with a question are not run. After that, decide and carry on:
+  before you ask: calls sent along with a question are not run, a second question call included. More than four questions: the
+  first four now, the rest once those are answered. After that, decide and carry on:
   record what you assumed under "Assumptions to review" in docs/decisions.md. The context block says which mode applies.
 - A note that arrives while you work is a course correction: adjust from where you are and say in a line what changes.
 - Review flags (`review`) are requests or questions pinned to a spot, some with a sketch. Answer each one: done, declined with the

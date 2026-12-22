@@ -340,6 +340,11 @@ def stage_gates_waivers_and_sign_off():
         assert r.get("is_error"), say(r)                                          # a reason is required
         r = await tools["waive"].handler({"action": "propose", "key": f["key"], "reason": "the enclosure was changed to take a 50 x 35 board"})
         assert "proposed" in say(r) and not r.get("is_error"), say(r)
+        t = say(await tools["run_checks"].handler({"open": True}))                 # what is open, with the keys a waiver needs
+        assert "1 open" in t and f"key {f['key']}" in t, t
+        r = await tools["waive"].handler({"action": "propose", "items": [{"key": "no:such", "reason": "never was there"},
+                                                                        {"key": f["key"], "reason": "the enclosure was changed to take a 50 x 35 board"}]})
+        assert "no finding no:such" in say(r) and "proposed: " + f["key"] in say(r) and not r.get("is_error"), say(r)
         res = runner.run_all(p.reload().tw, only=["req.limits"], offline=True, write=True)
         kept = [x for c in res["checks"] for x in c["findings"] if x["key"] == f["key"]]
         assert res["counts"]["error"] == 1 and kept and kept[0]["waiver"]["by"] == "claude", (res["counts"], kept)

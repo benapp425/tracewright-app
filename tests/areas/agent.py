@@ -1368,6 +1368,28 @@ def unattended_run_waits_for_the_usage_limit_and_carries_on():
     ok, scheduled, wait = asyncio.run(restart())
     assert ok and scheduled and 0 < wait <= 21, (ok, scheduled, wait)
 
+    async def elsewhere():                                           # another copy of the app has a turn running here
+        import fcntl
+        app = App()
+        rt = app.rt(pid)
+        a = AgentManager(app, rt)
+        os.makedirs(rt.p.state_dir(), exist_ok=True)
+        other = open(os.path.join(rt.p.state_dir(), "working.lock"), "a+")
+        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            try:
+                await a.send("Hello")
+                return "sent", a.busy
+            except RuntimeError as e:
+                said = str(e)
+            other.close()                                            # it has finished: the project is free again
+            return said, a._claim()
+        finally:
+            a._release()
+            rt.stop()
+    said, free = asyncio.run(elsewhere())
+    assert "Another copy of Tracewright" in said and free is True, (said, free)
+
 
 @test()
 def an_expired_sign_in_is_said_plainly():
