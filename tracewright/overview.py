@@ -42,7 +42,7 @@ def _bom(rt):
     return None if d.get("empty") else d.get("totals")
 
 
-AUTOMATIC = ("Before updating the toolkit",)          # housekeeping checkpoints: in History, not in Recent activity
+AUTOMATIC = ("Before updating the toolkit", "Before: ")          # housekeeping checkpoints: in History, not in Recent activity
 
 
 def _activity(rt, app, n=6):
@@ -102,6 +102,9 @@ def next_steps(p, board, bom, checks, sourcing, stock=None):
     c = (checks or {}).get("counts") or {}
     if not checks:
         out.append({"icon": "list-checks", "title": "Run checks", "detail": f"{check_count()} design, fab and assembly checks.", "action": {"kind": "command", "name": "run-checks"}})
+    elif checks.get("stale"):
+        out.append({"icon": "list-checks", "title": "Run the checks again", "detail": "The design changed after the last run.",
+                    "action": {"kind": "command", "name": "run-checks"}})
     elif c.get("error"):
         out.append({"icon": "circle-x", "title": f"Fix {c['error']} check error{'s' if c['error'] != 1 else ''}", "detail": "Errors block ordering.",
                     "action": ask("Explain the check errors, most important first, and fix what you can.")})
@@ -115,7 +118,7 @@ def next_steps(p, board, bom, checks, sourcing, stock=None):
         n = stock.get("out", 0) + stock.get("gone", 0)
         out.append({"icon": "package", "title": f"{n} part{'s' if n != 1 else ''} short for {stock['boards']} boards",
                     "detail": "Out of stock or discontinued: find stand-ins in the BOM.", "action": {"kind": "tab", "tab": "bom"}})
-    if checks and not c.get("error") and tw.has_pcb():
+    if checks and not checks.get("stale") and not c.get("error") and tw.has_pcb():
         from . import signoff
         so = signoff.current(p)
         if so and so["valid"]:
@@ -154,4 +157,12 @@ def overview(app, rt):
     return {"project": p.summary(), "board": board, "bom": bom, "checks": checks, "sourcing": sourcing, "estimate": est,
             "estimate_parts": bool(bom and bom.get("cost") is not None),
             "next": next_steps(p, board, bom, checks, sourcing, _stock(rt)), "activity": _activity(rt, app), "check_count": check_count(),
-            "has_sch": p.tw.has_sch(), "has_pcb": p.tw.has_pcb()}
+            "has_sch": p.tw.has_sch(), "has_pcb": p.tw.has_pcb(), "picture": _picture(p)}
+
+
+def _picture(p):
+    """What the board's picture was drawn from (its address changes only when the board does)."""
+    try:
+        return str(os.stat(p.tw.pcb).st_mtime_ns) if p.tw.has_pcb() else ""
+    except OSError:
+        return ""

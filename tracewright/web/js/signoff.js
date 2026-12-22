@@ -2,7 +2,7 @@
 // then every requirement with what shows it is met, the waivers as cards (a plain title, the reasoning, where it is
 // shown; Claude's waivers on errors wait here for your approval), what only the built board can show, the stages and
 // how the run went. The review packet is the same page, printable. See signoff.py.
-import { h, clear, api, toast, btn, fmtTime, confirmDialog, promptDialog } from "./util.js";
+import { h, clear, api, toast, btn, fmtTime, confirmDialog, promptDialog, spent, paysPerUse } from "./util.js";
 import { icon } from "./icons.js";
 import { native, isNative } from "./native.js";
 import { fmtDuration } from "./mission.js";
@@ -166,13 +166,12 @@ export class SignoffView {
   report(r) {
     if (!r || !r.stages || !r.stages.length) return null;
     const tr = (x) => h("tr", h("td", x.title), h("td", x.start ? fmtTime(new Date(x.start * 1000).toISOString()) : ""),
-      h("td.n", fmtDuration(x.wall_s)), h("td.n", x.claude_s ? fmtDuration(x.claude_s) : "—"), h("td.n", String(x.turns)), h("td.n", x.cost ? `$${x.cost.toFixed(2)}` : "—"));
+      h("td.n", fmtDuration(x.wall_s)), h("td.n", x.claude_s ? fmtDuration(x.claude_s) : "—"), h("td.n", String(x.turns)), paysPerUse() ? h("td.n", spent(x.cost) || "—") : null);
     return this.section("activity", "How the run went", [
-      h("table.so-report", h("thead", h("tr", ["Stage", "Started", "Took", "Claude working", "Turns", "Cost"].map((t) => h("th", t)))),
+      h("table.so-report", h("thead", h("tr", ["Stage", "Started", "Took", "Claude working", "Turns", paysPerUse() ? "Cost" : null].filter(Boolean).map((t) => h("th", t)))),
         h("tbody", r.stages.map(tr)),
         h("tfoot", h("tr", h("td", "All"), h("td"), h("td.n", r.first && r.last ? fmtDuration(Math.round(r.last - r.first)) : ""),
-          h("td.n", fmtDuration(r.claude_s)), h("td.n", String(r.turns)), h("td.n", r.cost ? `$${r.cost.toFixed(2)}` : "—")))),
-      h("div.tiny.faint", "Cost at API prices; on a Claude subscription it comes out of the plan's usage instead.")]);
+          h("td.n", fmtDuration(r.claude_s)), h("td.n", String(r.turns)), paysPerUse() ? h("td.n", spent(r.cost) || "—") : null)))]);
   }
 
   section(ic, title, body, sub) {

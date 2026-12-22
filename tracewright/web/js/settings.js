@@ -1,8 +1,8 @@
 // Settings (sections: general, Claude, GitHub, KiCad and tools, server, about) and the lessons
 // knowledge base.
-import { h, clear, api, toast, modal, btn, confirmDialog, fmtTime } from "./util.js";
+import { h, clear, api, toast, modal, btn, confirmDialog, fmtTime, setBilling } from "./util.js";
 import { icon } from "./icons.js";
-import { topbar, state, setTheme, setPalette, setMotion, PALETTES, resolvedTheme, go, repoUrl } from "./app.js";
+import { topbar, state, setTheme, setPalette, setMotion, setTextSize, PALETTES, resolvedTheme, go, repoUrl } from "./app.js";
 import { avatar } from "./brand.js";
 import { markdown } from "./markdown.js";
 import { native, isNative } from "./native.js";
@@ -69,7 +69,7 @@ export class SettingsPage {
     if (!Object.keys(body).length) { this.saveBar.style.display = "none"; return; }
     try {
       this.s = await api("/api/settings", { method: "PATCH", body });
-      state.info = await api("/api/info");
+      state.info = await api("/api/info"); setBilling(state.info);
       this.dirtyKeys.clear();
       toast(quiet ? "Saved" : "Settings saved", "ok", 1800);
       if (!quiet || Object.keys(body).some((k) => SECRET.includes(k))) this.render(); else this.saveBar.style.display = "none";
@@ -140,10 +140,13 @@ export class SettingsPage {
     const theme = h("div.seg", [["system", "System", "laptop"], ["light", "Light", "sun"], ["dark", "Dark", "moon"]].map(([t, label, ic]) =>
       h("button" + (state.theme === t ? ".on" : ""), { onclick: () => { setTheme(t); this.render(); } }, icon(ic, 13), label)));
     const pals = h("div.palettes", Object.entries(PALETTES).map(([k, p]) => h("button.pal" + (state.palette === k ? ".on" : ""),
-      { onclick: () => { setPalette(k); this.render(); } }, h("i", { style: { background: p[resolvedTheme()][0] } }), p.name)));
+      { "data-tip": p.name, "aria-label": p.name, "aria-pressed": String(state.palette === k), onclick: () => { setPalette(k); this.render(); } }, h("i", { style: { background: p[resolvedTheme()][0] } }))));
+    const size = h("div.seg", [["compact", "Small"], ["", "Medium"], ["large", "Large"]].map(([v, t]) =>
+      h("button" + ((state.textSize || "") === v ? ".on" : ""), { onclick: () => { setTextSize(v); this.render(); } }, t)));
     const motion = h("input", { type: "checkbox", checked: state.motion === "reduced", onchange: (e) => setMotion(e.target.checked ? "reduced" : "full") });
     this.group("Appearance", null, [this.row("Theme", null, theme),
       this.row("Accent color", null, pals),
+      this.row("Text size", null, size),
       this.row("Reduce motion", null, h("label.switch", motion, h("span.track")))]);
     if (isNative) {
       const lockSw = h("input", { type: "checkbox", disabled: true });
@@ -168,7 +171,7 @@ export class SettingsPage {
       };
       after.onchange = () => native.lockSet({ minutes: Number(after.value) });
     }
-    const ws = this.inp("workspace");
+    const ws = this.inp("workspace", { style: { width: "300px" } });
     const prefs = (state.auth && state.auth.user && state.auth.user.prefs) || {};
     let flow = prefs.workflow || localStorage.getItem("tw.workflow") || "guided";
     const flowSeg = h("div.seg", [["guided", "Guided"], ["classic", "Classic"]].map(([v, t]) => h("button" + (flow === v ? ".on" : ""), { onclick: async (e) => {
@@ -214,13 +217,15 @@ export class SettingsPage {
       this.row("Allow web lookups", "Data sheets and part searches", this.sw("allow_web")),
       this.row("Watch part stock", "Once a day, JLC and LCSC stock for the parts on a board you open", this.sw("stock_watch")),
       this.row("Checkpoint every turn", "Undo any turn from History", this.sw("snapshot_each_turn"))]);
-    this.group("Usage", "In-app runs use your Claude plan, so they share its limit with Claude Code everywhere else.", [
-      this.row("Pause runs near the limit", "Claude finishes the step it is on and stops, leaving room for your own work",
-        this.sel("pause_at_pct", [["0", "Never"], ["75", "At 75 %"], ["85", "At 85 %"], ["90", "At 90 % (default)"], ["95", "At 95 %"]])),
-      this.row("Look-ups on a cheaper model", "Part numbers, stock and data sheet values go to a helper on a cheaper model. It leaves more of your plan for the design itself.",
-        this.sel("lookup_model", [["sonnet", "Sonnet (default)"], ["haiku", "Haiku"], ["off", "Off"]])),
-      this.row("A second opinion on each run", "A separate reviewer reads what each run changed and says what looks wrong. It uses your plan too.",
+    this.group("While Claude works", null, [
+      this.row("Check each change", "The checks a change can affect run right after it, so Claude sees a mistake at once", this.sw("auto_checks")),
+      this.row("Look-ups", "Part numbers, stock and data sheet values are looked up side by side by helpers on this model",
+        this.sel("lookup_model", [["sonnet", "Sonnet (default)"], ["haiku", "Haiku"], ["opus", "Opus"], ["off", "Off: Claude looks things up itself"]])),
+      this.row("A second opinion on each run", "Another Claude reads what the run changed and says what looks wrong",
         this.sel("second_opinion", [["off", "Off (default)"], ["sonnet", "Sonnet"], ["opus", "Opus"], ["haiku", "Haiku"]]))]);
+    if (info.billing !== "api") this.group("Usage", "In-app runs use your Claude plan, so they share its limit with Claude Code everywhere else.", [
+      this.row("Pause runs near the limit", "Claude finishes the step it is on and stops, leaving room for your own work",
+        this.sel("pause_at_pct", [["0", "Never"], ["75", "At 75 %"], ["85", "At 85 %"], ["90", "At 90 % (default)"], ["95", "At 95 %"]]))]);
     this.group("Needs your OK", "Claude never stops a run to ask. At the end of one, these go on a short list for you to keep or undo.", [
       this.row("Part swaps", "Once the parts are agreed (a stand-in for a part out of stock too)", this.sw("approve_parts")),
       this.row("Floorplan changes", "The outline, mounting holes or connectors moved once the floorplan is agreed", this.sw("approve_floorplan")),
@@ -250,15 +255,15 @@ export class SettingsPage {
     const info = this.info, live = this.live;
     this.group("KiCad", null, [
       this.status("KiCad", !!info.kicad.cli, info.kicad.cli ? `${info.kicad.version}` : "Not found"),
-      this.status("kicad-cli", !!info.kicad.cli, info.kicad.cli || "Not found"),
-      this.status("KiCad Python", !!info.kicad.python, info.kicad.python || "Not found"),
+      this.status("kicad-cli", !!info.kicad.cli, info.kicad.cli ? pathValue(info.kicad.cli) : "Not found"),
+      this.status("KiCad Python", !!info.kicad.python, info.kicad.python ? pathValue(info.kicad.python) : "Not found"),
       liveRow(info, live, () => this.render()),
       this.row("kicad-cli location", "Leave empty to detect", this.inp("kicad_cli", { placeholder: info.kicad.cli || "" })),
       this.row("KiCad Python location", "Leave empty to detect", this.inp("kicad_python", { placeholder: info.kicad.python || "" }))]);
     this.group("Tools", null, [
-      this.status("Claude Code", !!info.claude_cli, info.claude_cli || "Not found"),
+      this.status("Claude Code", !!info.claude_cli, info.claude_cli ? pathValue(info.claude_cli) : "Not found"),
       this.status("Git", info.git, info.git ? "Installed" : "Not found"),
-      this.status("Java", info.java ? true : null, info.java || "Optional"),
+      this.status("Java", info.java ? true : null, info.java ? pathValue(info.java) : "Optional"),
       this.row("Freerouting", "Optional autorouter (.jar)", this.inp("freerouting_jar", { placeholder: info.freerouting || "freerouting-2.x.jar" }))]);
   }
 
@@ -276,7 +281,7 @@ export class SettingsPage {
     api("/api/doctor").then((d) => {
       clear(setup);
       for (const c of d.checks) setup.appendChild(h("div.srow2.dr-row", h("div.sl", h("div.st.row", h("span.dot" + (c.ok ? ".ok" : c.required ? ".err" : "")), c.title),
-        !c.ok && c.fix ? h("div.sd", c.fix) : null), h("div.sc", h("span.sv" + (/^[\/~]/.test(c.detail) ? ".mono" : ""), c.detail))));
+        !c.ok && c.fix ? h("div.sd", c.fix) : null), h("div.sc", setupValue(c.detail))));
     }).catch((e) => { clear(setup).appendChild(h("div.small.muted", e.message)); });
     const upd = h("span.sv", "Checking…");
     api("/api/update").then((u) => {
@@ -291,8 +296,8 @@ export class SettingsPage {
       this.status("Version", null, info.version, upd),
       this.row("Release notes", null, btn("sparkles", "View", { onclick: () => import("./app.js").then((m) => m.whatsNew(true)) }, "sm")),
       this.row("Check for updates", "Daily, from GitHub", this.sw("update_check")),
-      this.status("Data folder", null, info.data_dir, isNative ? btn("folder", null, { "data-tip": "Show in Finder", onclick: () => native.reveal(info.data_dir) }, "sm ghost") : null),
-      this.status("Projects folder", null, info.workspace),
+      this.status("Data folder", null, pathValue(info.data_dir), isNative ? btn("folder", null, { "data-tip": "Show in Finder", onclick: () => native.reveal(info.data_dir) }, "sm ghost") : null),
+      this.status("Projects folder", null, pathValue(info.workspace)),
       this.row("Keyboard shortcuts", null, btn("keyboard", "View", { onclick: () => import("./app.js").then((m) => m.runCommand("shortcuts")) }, "sm")),
       this.row("Quit Tracewright", null, btn("log-out", "Quit", { onclick: async () => {
         if (!await confirmDialog({ title: "Quit Tracewright?", text: "Claude will stop in every project.", ok: "Quit", danger: true })) return;
@@ -301,6 +306,19 @@ export class SettingsPage {
         document.body.innerHTML = '<div style="padding:40px;font:15px -apple-system,sans-serif;color:#8b8d96">Tracewright has quit. Open it again from Applications (or run <code>tracewright</code>).</div>';
       } }, "sm danger"))]);
   }
+}
+
+// a file path on one line: its end, which is what tells it apart, with the whole of it in the tooltip
+function pathValue(p) {
+  const t = String(p || "").replace(/^\/Users\/[^/]+/, "~");
+  return h("span.pathv", { "data-tip": t }, h("bdi", t));
+}
+
+// "10.0.6 (/Applications/.../kicad-cli)": the part to read, the path in the tooltip
+function setupValue(d) {
+  const m = /^(.*?)\s*\((\/[^)]+)\)$/.exec(d);
+  if (m) return h("span.sv", { "data-tip": m[2] }, m[1]);
+  return /^[\/~]/.test(d) ? pathValue(d) : h("span.sv", d);
 }
 
 function shortAgent(ua) {

@@ -16,7 +16,7 @@ const MEASURED = {
 
 export class ChecksPanel {
   constructor(el, ws) {
-    this.el = el; this.ws = ws; this.pid = ws.pid; this.open = new Set(); this.running = {}; this.filter = "all"; this.sel = new Map();
+    this.el = el; this.ws = ws; this.pid = ws.pid; this.open = new Set(); this.running = {}; this.unfold = new Set(); this.sel = new Map();
     this.box = h("div.panel");
     el.appendChild(this.box);
     ws.ev.on("checks.start", (e) => { this.running = { _all: true, _only: e.only || null, _t: Date.now() }; this.render(); });
@@ -64,44 +64,58 @@ export class ChecksPanel {
     const counts = d.counts || { error: 0, warning: 0, info: 0 };
     const busy = !!this.running._all;
     const cur = busy && this.running._cur ? (d.checks || []).find((c) => c.id === this.running._cur.id) : null;
-    const verdict = d.never_run ? "Not checked yet" : counts.error ? "Not ready" : counts.warning ? "Review the warnings" : "All checks pass";
-    const vcls = busy ? "" : d.never_run ? "" : counts.error ? "err" : counts.warning ? "warn" : "ok";
+    const verdict = d.never_run ? "Not checked yet" : d.stale ? "Out of date" : counts.error ? "Not ready" : counts.warning ? "Review the warnings" : "All checks pass";
+    const vcls = busy ? "" : d.never_run || d.stale ? "" : counts.error ? "err" : counts.warning ? "warn" : "ok";
     inner.appendChild(h("div.checks-head",
       h("div.verdict", h("div.vic" + (vcls ? "." + vcls : ""), busy ? h("span.spinner.lg") : icon(vcls === "ok" ? "shield-check" : vcls === "err" ? "circle-x" : vcls === "warn" ? "triangle-alert" : "list-checks", 22)),
         h("div.vtext", h("div.vt", busy ? "Running checks…" : verdict),
           h("div.vs", busy ? (cur ? cur.title : "Starting…")
+            : d.stale ? `The design changed after this run (${fmtTime(d.generated)}). Run the checks again.`
             : d.never_run ? `${(d.checks || []).length} design, fab and assembly checks`
-            : `${counts.error} errors · ${counts.warning} warnings · ${counts.info} notes · ${fmtTime(d.generated)}${d.seconds ? ` · ${d.seconds} s` : ""}${d.stopped ? " · stopped early" : ""}`))),
+            : `${[counts.error && plural(counts.error, "error"), counts.warning && plural(counts.warning, "warning"), counts.info && plural(counts.info, "note")].filter(Boolean).join(", ") || "Nothing found"}. Checked ${fmtTime(d.generated)}${d.stopped ? ", stopped early" : ""}.`))),
       h("div.grow"),
       h("div.vbtns",
         busy ? btn("circle-stop", "Stop", { onclick: () => this.stop(), "data-tip": "Stop after the current step" }) : null,
         busy ? null : btn("refresh-cw", "Re-export and run", { "data-tip": "Export the netlist, ERC, DRC and plots again", onclick: () => api(`/api/projects/${enc(this.pid)}/checks/run`, { body: { refresh: true } }).catch((e) => toast(e.message, "error")) }),
-        busy ? null : btn("play", "Run all checks", { onclick: () => this.ws.runChecks(), "data-kbd": "mod+shift+k", "data-tip": "Run all checks" }, counts.error + counts.warning ? "" : "primary"),
-        counts.error + counts.warning && !busy ? btn("wrench", "Fix the findings", { onclick: () => this.ws.ask("Go through the check findings, most important first: fix what is clearly wrong, and for each warning either fix it or tell me why it can be waived.") }, "primary") : null)));
+        busy ? null : btn("play", "Run all checks", { onclick: () => this.ws.runChecks(), "data-kbd": "mod+shift+k", "data-tip": "Run all checks" }, (counts.error + counts.warning) && !d.stale ? "" : "primary"),
+        counts.error + counts.warning && !busy && !d.stale ? btn("wrench", "Fix the findings", { onclick: () => this.ws.ask("Go through the check findings, most important first: fix what is clearly wrong, and for each warning either fix it or tell me why it can be waived.") }, "primary") : null)));
     const checks = d.checks || [];
-    const n = (fn) => checks.filter(fn).length;
-    const stat = (k, label, count) => h("div.stat" + (this.filter === k ? ".on" : ""), { onclick: () => { this.filter = k; this.render(); } }, h("b", String(count)), label);
-    inner.appendChild(h("div.stats", stat("all", "checks", checks.length), stat("fail", "failing", n((c) => c.status === "fail" || c.status === "error")),
-      stat("warn", "with warnings", n((c) => c.status === "warn")), stat("pass", "passing", n((c) => c.status === "pass")),
-      n((c) => c.status === "skipped") ? stat("skipped", "skipped or n/a", n((c) => c.status === "skipped")) : null,
-      n((c) => c.status === "not run") ? stat("notrun", "not run yet", n((c) => c.status === "not run")) : null));
-    const keep = (c) => this.filter === "all" || (this.filter === "fail" ? c.status === "fail" || c.status === "error" : this.filter === "notrun" ? c.status === "not run" : c.status === this.filter);
-    const groups = {};
-    for (const c of checks) if (keep(c)) (groups[c.group] = groups[c.group] || []).push(c);
-    const names = ORDER.concat(Object.keys(groups).filter((k) => !ORDER.includes(k)));
-    let any = false;
-    for (const g of names) {
-      if (!groups[g]) continue;
-      any = true;
-      const bad = groups[g].filter((c) => c.status === "fail" || c.status === "error").length;
-      inner.appendChild(h("div.cgroup", h("h4.label", g, bad ? h("span.badge.err", String(bad)) : null), groups[g].map((c) => this.row(c))));
+    const kind = (c) => c.status === "fail" || c.status === "error" ? "fail" : c.status === "warn" ? "warn" : c.status === "pass" ? ((c.findings || []).length ? "note" : "pass") : "off";
+    const by = { fail: [], warn: [], note: [], pass: [], off: [] };
+    for (const c of checks) by[kind(c)].push(c);
+    const rank = (c) => { const i = ORDER.indexOf(c.group); return i < 0 ? 99 : i; };
+    for (const k in by) by[k].sort((a, b) => rank(a) - rank(b));
+    // what needs attention comes first and in full; what passed is one line until it is asked for
+    if (!this.seeded && !busy && !d.never_run) {
+      this.seeded = true;
+      for (const c of by.fail.slice(0, 3)) if ((c.findings || []).length <= 6) this.open.add(c.id);
     }
-    if (!any) inner.appendChild(h("div.empty", h("div.eicon", icon("list-checks", 20)), h("h3", "No matching checks")));
+    if (busy || d.never_run) {
+      const groups = {};
+      for (const c of checks) (groups[c.group] = groups[c.group] || []).push(c);
+      for (const g of ORDER.concat(Object.keys(groups).filter((k) => !ORDER.includes(k)))) {
+        if (groups[g]) inner.appendChild(h("section.cgroup", h("h4", g, h("span.n", String(groups[g].length))), h("div.clist", groups[g].map((c) => this.row(c)))));
+      }
+    } else {
+      const sect = (k, title, tip) => by[k].length ? h("section.cgroup." + k, h("h4", title, h("span.n", String(by[k].length)), tip ? h("span.tip", tip) : null),
+        h("div.clist", by[k].map((c) => this.row(c, true)))) : null;
+      const fold = (k, title) => {
+        if (!by[k].length) return null;
+        const on = this.unfold.has(k);
+        return h("section.cgroup.fold" + (on ? ".on" : ""),
+          h("button.foldhead", { "aria-expanded": String(on), onclick: () => { on ? this.unfold.delete(k) : this.unfold.add(k); this.render(); } },
+            icon("chevron-right", 14), h("span.sti." + (k === "pass" ? "pass" : "na"), icon(k === "pass" ? "circle-check" : "circle-minus", 16)), h("b", `${by[k].length} ${title}`),
+            on ? null : h("span.ellipsis.muted", [...new Set(by[k].map((c) => c.group))].join(", "))),
+          on ? h("div.clist", by[k].map((c) => this.row(c, true))) : null);
+      };
+      for (const el of [sect("fail", "Must be fixed"), sect("warn", "Worth a look"), sect("note", "Notes"), fold("pass", by.pass.length === 1 ? "check passes" : "checks pass"), fold("off", "not run or not needed")]) if (el) inner.appendChild(el);
+    }
+    if (!checks.length) inner.appendChild(h("div.empty", h("div.eicon", icon("list-checks", 20)), h("h3", "No checks to show")));
     if (this.sel.size) inner.appendChild(this.selectionBar());
     this.box.scrollTop = scroll;
   }
 
-  row(c) {
+  row(c, showGroup) {
     const run = this.running[c.id];
     const only = this.running._only;
     const inRun = this.running._all && (!only || only.some((o) => o === c.id || o === c.group));
@@ -115,7 +129,8 @@ export class ChecksPanel {
         h("span.t.ellipsis", c.title, key === "running" ? h("span.el.muted", this.elapsed()) : c.scope && !inRun ? h("span.scope", c.scope) : null),
         key === "na" ? h("span.badge.soft", "n/a") : key === "notrun" && c.new ? h("span.badge.soft", "new") : null,
         c.waived && !inRun ? h("span.badge.soft", { title: "Findings waived with a reason (tracewright.json checks.waive)" }, `${c.waived} waived`) : null,
-        nf && !inRun ? h("span.badge" + (worst ? "." + worst : ""), `${nf} finding${nf === 1 ? "" : "s"}`) : null, h("span.id", c.id), h("span.chev", icon("chevron-right", 14))),
+        nf && !inRun ? h("span.badge" + (worst ? "." + worst : ""), `${nf} finding${nf === 1 ? "" : "s"}`) : null,
+        showGroup ? h("span.grp", c.group) : null, h("span.chev", icon("chevron-right", 14))),
       h("div.cb",
         c.doc ? h("div.doc", tidyDoc(c.doc)) : null,
         c.status === "skipped" ? h("div.small.muted", { style: { margin: "0 4px 8px" } }, (c.na ? "Not applicable: " : "Skipped: ") + (c.reason || "")) : null,
@@ -126,7 +141,8 @@ export class ChecksPanel {
         nf > 300 ? h("div.small.muted", `${nf - 300} more in build/checks_report.md`) : null,
         h("div.row", { style: { margin: "8px 4px 0" } },
           btn("play", "Run this check", { disabled: !!this.running._all, onclick: () => api(`/api/projects/${enc(this.pid)}/checks/run`, { body: { only: [c.id] } }).catch((e) => toast(e.message, "error")) }, "sm"),
-          nf ? btn("check-check", "Select all", { onclick: () => { (c.findings || []).forEach((f, i) => this.sel.set(`${c.id}|${i}`, [c, f])); this.render(); } }, "sm ghost") : null)));
+          nf ? btn("check-check", "Select all", { onclick: () => { (c.findings || []).forEach((f, i) => this.sel.set(`${c.id}|${i}`, [c, f])); this.render(); } }, "sm ghost") : null,
+          h("span.grow"), h("span.cid", { "data-tip": "This check's name in tracewright.json and ./tw check" }, c.id))));
     return el;
   }
 
@@ -152,7 +168,7 @@ export class ChecksPanel {
 
   // open one check and bring it into view (from the sign-off page's evidence)
   focus(id) {
-    this.filter = "all"; this.open.add(id);
+    this.unfold.add("pass").add("off"); this.open.add(id);
     if (this.data) this.render();
     const go = () => { const row = this.box.querySelector(`.crow[data-id="${CSS.escape(id)}"]`); if (row) row.scrollIntoView({ block: "center" }); return !!row; };
     if (!go()) setTimeout(go, 400);
@@ -182,6 +198,8 @@ export class ChecksPanel {
       btn("x", null, { "data-tip": "Clear selection", onclick: () => { this.sel.clear(); this.render(); } }, "sm ghost"));
   }
 }
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 // A check's docstring as prose: lines joined, blank lines kept as paragraph breaks.
 function tidyDoc(doc) {

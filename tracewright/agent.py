@@ -101,6 +101,12 @@ def limit_reset(text, now=None):
     return max(cand.timestamp(), t0)
 
 
+def _label(text, n=72):
+    """A request in one line for a checkpoint's name, cut at a word."""
+    t = " ".join((text or "").split())
+    return t if len(t) <= n else t[:n].rsplit(" ", 1)[0].rstrip(",;:.") + "…"
+
+
 class Session:
     """One conversation (our transcript + the SDK's session id for resume)."""
 
@@ -725,7 +731,7 @@ class AgentManager:
         base = None
         try:
             if self.app.settings.get("snapshot_each_turn"):
-                base = await self._snapshot(f"Before: {text.strip()[:60]}")
+                base = await self._snapshot(f"Before: {_label(text)}")
             if self.stop_asked:
                 raise _Stopped()
             client = await self.connect()
@@ -773,7 +779,7 @@ class AgentManager:
             sess.meta["turns"] = sess.meta.get("turns", 0) + 1
             self._save_meta(sess.meta)
             if self.app.settings.get("snapshot_each_turn"):          # after the turn, not holding it open
-                asyncio.ensure_future(self._after_turn(sess, tid, base, f"Claude: {text.strip()[:60]}"))
+                asyncio.ensure_future(self._after_turn(sess, tid, base, f"Claude: {_label(text)}"))
             if self.turn is None:                          # else a turn follows (a note it had not read yet)
                 hub.emit("agent.status", sid=sess.sid, busy=False, turn=tid, seconds=round(time.time() - started, 1))
 

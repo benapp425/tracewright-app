@@ -3,7 +3,7 @@
 // board, parts, cost), and what happened lately.
 import { h, clear, api, fmtTime, btn } from "./util.js";
 import { icon } from "./icons.js";
-import { runCommand, state } from "./app.js";
+import { runCommand } from "./app.js";
 
 const enc = encodeURIComponent;
 
@@ -13,7 +13,15 @@ export class OverviewPanel {
     this.el = h("div.ov");
     el.appendChild(h("div.panel", h("div.panel-inner.ov-inner", this.el)));
     for (const e of ["checks.done", "board.changed", "stages", "history.snapshot", "bom.changed", "agent.done"]) ws.ev.on(e, () => this.soon());
+    this.skeleton();
     this.load();
+  }
+
+  // the page's shape while the project is read, so nothing jumps when it arrives
+  skeleton() {
+    const line = (w, hh) => h("div.skeleton", { style: { width: w, height: hh + "px", borderRadius: "6px" } });
+    this.el.append(h("section.ov-hero", h("div.ov-hi.sk", line("60%", 34), line("90%", 14), line("72%", 14), line("150px", 36)), h("div.ov-pic.wait")),
+      h("section.ov-facts", [0, 1, 2, 3].map(() => h("div.ov-fact", line("50%", 11), line("70%", 22), line("85%", 11)))));
   }
 
   shown() { this.load(); }
@@ -21,6 +29,9 @@ export class OverviewPanel {
 
   async load() {
     try { this.d = await api(`/api/projects/${enc(this.pid)}/overview`); } catch (e) { clear(this.el).appendChild(h("div.small.muted", e.message)); return; }
+    const key = JSON.stringify(this.d);
+    if (key === this.key) return;                          // nothing new: leave the page alone
+    this.key = key;
     this.render();
   }
 
@@ -32,51 +43,47 @@ export class OverviewPanel {
   }
 
   render() {
-    const waivedN = (c) => { const w = c.waived || {}; return w.total != null ? w.total : (w.error || 0) + (w.warning || 0) + (w.info || 0); };
     const d = this.d, p = d.project, b = d.board, c = d.checks, bom = d.bom;
     const el = clear(this.el);
+    el.classList.toggle("first", !this.drawn); this.drawn = true;
     const stages = p.stages || [];
-    const active = stages.find((s) => s.status === "active");
-    const thumb = h("div.ov-thumb", d.has_pcb ? { style: { backgroundImage: `url(/api/projects/${enc(this.pid)}/thumb?t=${Date.now()})` } } : null,
-      d.has_pcb ? null : h("div.ov-noimg", icon(d.has_sch ? "waypoints" : "pencil", 26), h("span", d.has_sch ? "No board yet" : "Not started")));
-    el.appendChild(h("section.ov-hero", thumb,
+    const next = d.next || [], first = next[0], rest = next.slice(1);
+    el.appendChild(h("section.ov-hero" + (d.has_pcb ? "" : ".plain"),
       h("div.ov-hi",
-        h("div.ov-kind", p.kind === "imported" ? "Imported project" : p.kind === "in_place" ? "Opened in place" : p.kind === "demo" ? "Demo" : "Project",
-          h("span", "·"), h("span", d.sourcing === "self" ? "Self-assembled" : "JLC turnkey"), h("span", "·"), h("span", `Edited ${fmtTime(p.updated)}`)),
         h("h1", p.name),
         p.description ? h("p.ov-desc", p.description) : null,
-        h("div.ov-stages", stages.map((s) => h("div.ov-st." + s.status, { "data-tip": s.note || s.description || s.title }, h("i"), h("span", s.title)))),
-        h("div.ov-actions",
-          state.info && state.info.server_mode ? null : btn("external-link", "Open in KiCad", { onclick: () => this.ws.openKicad(d.has_pcb ? "board" : d.has_sch ? "schematic" : "project") }, "primary"),
-          btn("list-checks", "Run checks", { onclick: () => runCommand("run-checks") }),
-          d.has_pcb ? btn("shopping-cart", "Order", { onclick: () => this.ws.show("outputs") }) : null,
-          active ? h("span.ov-now", icon("circle-dot", 12), `Now: ${active.title}`) : null))));
-    if (d.next.length) el.appendChild(h("section.ov-sec", h("div.ov-h", icon("list-todo", 14), "Next steps"),
-      h("div.ov-next", d.next.map((n, i) => h("button.ov-step", { onclick: () => this.act(n.action), style: { animationDelay: `${i * 0.05}s` },
-        "data-tip": n.action.kind === "chat" ? "Puts the request in the message box" : n.action.kind === "tab" ? "Opens it" : "Runs it" },
-        h("span.ov-si", icon(n.icon || "arrow-right", 16)), h("div.grow", h("b", n.title), h("span", n.detail)),
-        h("span.ov-go", icon("arrow-right", 14)))))));
-    const cc = (c && c.counts) || {};
-    const tiles = [
-      tile("list-checks", "Checks", c ? (c.verdict === "checks pass" ? "Passing" : c.verdict === "not ready" ? `${cc.error} error${cc.error === 1 ? "" : "s"}` : `${cc.warning} warning${cc.warning === 1 ? "" : "s"}`) : "Not run",
-        c ? `${cc.error || 0} errors · ${cc.warning || 0} warnings · ${cc.info || 0} notes${waivedN(c) ? ` · ${waivedN(c)} waived` : ""}` : `${d.check_count || ""} checks`.trim(), c ? (c.verdict === "checks pass" ? "ok" : c.verdict === "not ready" ? "bad" : "warn") : "", () => this.ws.show("checks")),
-      tile("circuit-board", "Board", b ? `${b.w} × ${b.h} mm` : "—",
-        b ? `${b.layers} layers · ${b.placed}/${b.parts} placed · ${b.nets ? Math.round(100 * b.routed / b.nets) : 0}% routed` : "No board yet", "", () => this.ws.show("board"),
-        b && b.nets ? b.routed / b.nets : null),
-      tile("list", "Parts", bom ? `${bom.parts} parts` : "—", bom ? `${bom.lines} lines · ${bom.basic || 0} Basic · ${bom.extended || 0} Extended${bom.no_lcsc ? ` · ${bom.no_lcsc} without LCSC` : ""}` : "No parts yet", "", () => this.ws.show("bom")),
-      tile("shopping-cart", "5 boards", d.estimate ? `≈ $${Math.round(d.estimate)}${d.estimate_parts ? "" : " + parts"}` : "—",
-        !d.estimate ? "Needs a board" : !d.estimate_parts ? "Parts not priced yet"
-          : d.sourcing === "self" ? "Boards, stencil and parts" : "Made and assembled at JLC", "", () => this.ws.show(d.estimate_parts ? "outputs" : "bom")),
-    ];
-    el.appendChild(h("section.ov-tiles", tiles));
-    if (d.activity.length) el.appendChild(h("section.ov-sec", h("div.ov-h", icon("history", 14), "Recent activity", h("div.grow"), h("button.linkbtn", { onclick: () => this.ws.show("history") }, "History")),
-      h("div.ov-act", d.activity.map((a) => h("div.ov-ai" + (a.kind === "conversation" ? ".conv" : ""), { onclick: () => a.kind === "conversation" ? this.ws.chat.useSession(a.sid) : this.ws.show("history") },
-        h("span.ov-aic", icon(a.kind === "conversation" ? "message-square" : a.by === "claude" ? "sparkles" : "bookmark", 13)),
-        h("span.grow.ellipsis", a.text), a.turns ? h("span.tiny.muted", `${a.turns} turn${a.turns === 1 ? "" : "s"}`) : null, h("span.tiny.muted", fmtTime(a.when)))))));
+        first ? h("div.ov-first",
+          btn(null, first.title, { onclick: () => this.act(first.action), "data-tip": hintOf(first) }, "primary lg"),
+          h("span", first.detail)) : null),
+      d.has_pcb ? h("button.ov-pic.wait", { onclick: () => this.ws.show("board"), "aria-label": "Open the board" }, h("img", { src: `/api/projects/${enc(this.pid)}/thumb?w=1200&v=${encodeURIComponent(d.picture || "")}`, alt: "", decoding: "async",
+        onload: (e) => e.target.parentNode.classList.remove("wait"), onerror: (e) => e.target.parentNode.remove() })) : null));
+    el.appendChild(h("section.ov-track", { role: "list", "aria-label": "Design stages" }, stages.map((s) => h("button.ov-st." + s.status,
+      { role: "listitem", "data-tip": s.note || s.description || s.title, onclick: () => this.ws.stagesPop(this.ws.stageEl) }, h("i", s.status === "done" ? icon("check", 9) : null), h("span", s.title)))));
+    const cc = (c && c.counts) || {}, n = (k, w) => `${k} ${w}${k === 1 ? "" : "s"}`;
+    const w = (c && c.waived) || {}, waived = w.total != null ? w.total : (w.error || 0) + (w.warning || 0) + (w.info || 0);
+    const pct = b && b.nets ? Math.round(100 * b.routed / b.nets) : 0;
+    el.appendChild(h("section.ov-facts",
+      fact("Checks", c && c.stale ? "Out of date" : c ? (cc.error ? n(cc.error, "error") : cc.warning ? n(cc.warning, "warning") : "Passing") : "Not run",
+        c && c.stale ? `Last run ${fmtTime(c.generated)}` : c ? [cc.error && cc.warning ? n(cc.warning, "warning") : null, waived ? `${waived} waived` : null, cc.info ? n(cc.info, "note") : null].filter(Boolean).join(", ") || "Nothing found" : `${d.check_count || ""} checks`,
+        c && c.stale ? "" : c ? (cc.error ? "bad" : cc.warning ? "warn" : "ok") : "", () => this.ws.show("checks")),
+      fact("Board", b ? `${b.w} × ${b.h} mm` : "None yet", b ? `${b.layers} layers, ${b.placed < b.parts ? `${b.placed} of ${b.parts} parts placed` : pct < 100 ? `${pct}% routed` : "fully routed"}` : "Comes after the schematic", "", () => this.ws.show("board")),
+      fact("Parts", bom ? String(bom.parts) : "None yet", bom ? (bom.no_lcsc ? `${bom.no_lcsc} without an LCSC code` : `${bom.lines} different, ${bom.extended || 0} Extended`) : "Chosen with the schematic", bom && bom.no_lcsc ? "warn" : "", () => this.ws.show("bom")),
+      fact("5 boards", d.estimate ? `$${Math.round(d.estimate)}` : "–", !d.estimate ? "Needs a board" : !d.estimate_parts ? "Without parts, not priced yet" : d.sourcing === "self" ? "Boards, stencil and parts" : "Made and assembled at JLC", "",
+        () => this.ws.show(d.estimate_parts ? "outputs" : "bom"))));
+    const act = d.activity || [];
+    if (rest.length || act.length) el.appendChild(h("section.ov-cols" + (rest.length ? "" : ".one"),
+      rest.length ? h("div", h("h2.ov-h", "Also to do"), h("div.ov-list", rest.map((x) => h("button.ov-row", { onclick: () => this.act(x.action), "data-tip": hintOf(x) },
+        h("div.grow", h("b", x.title), h("span", x.detail)), icon("chevron-right", 14))))) : null,
+      act.length ? h("div", h("h2.ov-h", "Recent", h("button.linkbtn", { onclick: () => this.ws.show("history") }, "History")),
+        h("div.ov-list", act.map((a) => h("button.ov-row.slim", { onclick: () => a.kind === "conversation" ? this.openChat(a.sid) : this.ws.show("history") },
+          h("span.grow.ellipsis", a.text), h("span.when", fmtTime(a.when)))))) : null));
   }
+
+  openChat(sid) { if (this.ws.chatPane.classList.contains("collapsed")) this.ws.toggleChat(); this.ws.chat.useSession(sid); }
 }
 
-function tile(ic, label, value, sub, cls, onclick, frac) {
-  return h("button.ov-tile" + (cls ? "." + cls : ""), { onclick }, h("div.ov-tl", icon(ic, 14), h("span", label)), h("b", value), h("span.ov-ts", sub),
-    frac !== null && frac !== undefined ? h("div.ov-meter", h("i", { style: { width: `${Math.round(100 * frac)}%` } })) : null);
+const hintOf = (n) => n.action.kind === "chat" ? "Writes the request in the message box, for you to send" : null;
+
+function fact(label, value, sub, cls, onclick) {
+  return h("button.ov-fact" + (cls ? "." + cls : ""), { onclick }, h("span.l", label), h("b", value), h("span.s", sub));
 }

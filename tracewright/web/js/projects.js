@@ -23,12 +23,12 @@ export class ProjectsPage {
     this.q = ""; this.sort = localStorage.getItem("tw.sort") || "recent"; this.showArchived = false;
     const info = state.info || {};
     root.appendChild(topbar([], [
-      h("button.btn.ghost.sm", { onclick: () => openPalette(), "data-tip": "Search and commands", "data-kbd": "mod+k" },
+      h("button.btn.ghost.sm.hometool", { onclick: () => openPalette(), "data-tip": "Search and commands", "data-kbd": "mod+k" },
         icon("search", 14), h("span", "Search"), h("span.kbd", "⌘K")),
       h("div.sep-v"),
       btn("calculator", null, { onclick: () => runCommand("calculators"), "data-tip": "Calculators", "data-kbd": "mod+shift+c" }, "ghost sm"),
-      btn("microchip", "My parts", { onclick: () => go("library"), "data-tip": "Parts you saved to use again" }, "ghost sm"),
-      btn("book-open", "Lessons", { onclick: () => go("lessons"), "data-tip": "Design lessons" }, "ghost sm"),
+      btn("microchip", "My parts", { onclick: () => go("library"), "data-tip": "Parts you saved to use again" }, "ghost sm hometool"),
+      btn("book-open", "Lessons", { onclick: () => go("lessons"), "data-tip": "Design lessons" }, "ghost sm hometool"),
       btn("settings", null, { onclick: () => go("settings"), "data-tip": "Settings", "data-kbd": "mod+," }, "ghost sm"),
       info.auth ? btn("log-out", null, { "data-tip": "Sign out", onclick: async () => { await api("/api/logout", { body: {} }); location.href = "/login"; } }, "ghost sm") : null]));
     this.page = h("div.page");
@@ -111,7 +111,7 @@ export class ProjectsPage {
     this.search = h("input", { placeholder: "Filter", value: this.q, oninput: (e) => { this.q = e.target.value; this.drawGrid(); } });
     const sort = h("div.seg", [["recent", "Recent"], ["name", "Name"]].map(([v, t]) => h("button" + (this.sort === v ? ".on" : ""),
       { onclick: () => { this.sort = v; localStorage.setItem("tw.sort", v); this.render(); } }, t)));
-    inner.appendChild(h("div.toolbar", h("div.input-icon", { style: { width: "240px" } }, icon("search", 14), this.search), h("div.grow"),
+    inner.appendChild(h("div.toolbar", h("div.input-icon.homefilter", icon("search", 14), this.search), h("div.grow"),
       h("span.small.muted", `${live.length} project${live.length === 1 ? "" : "s"}`), sort));
     this.grid = h("div.cards");
     inner.appendChild(this.grid);

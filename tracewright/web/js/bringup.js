@@ -4,6 +4,7 @@
 import { h, clear, api, toast, btn, promptDialog } from "./util.js";
 import { icon } from "./icons.js";
 import { native } from "./native.js";
+import { inline } from "./markdown.js";
 
 const enc = encodeURIComponent;
 const PREFIX = { p: 1e-12, n: 1e-9, u: 1e-6, "µ": 1e-6, m: 1e-3, k: 1e3, M: 1e6, G: 1e9 };
@@ -58,7 +59,7 @@ export class BringUpView {
     const boards = h("div.seg.bu-boards", d.boards.map((b) => h("button" + (b === d.current ? ".on" : ""), { onclick: () => this.select(b) }, `Board ${b}`)),
       h("button", { onclick: () => this.addBoard(), "data-tip": "Add board" }, icon("plus", 12)));
     el.appendChild(h("div.bu-head",
-      h("div.grow", h("div.bu-title", icon("list-checks", 16), h("b", "Bring-up"), h("span.muted", "docs/bring-up.md")),
+      h("div.grow", h("div.bu-title", h("b", "Bring-up")),
         h("div.bu-prog", h("div.bu-bar", h("i", { style: { width: pct + "%" } })), h("span", `${d.done} of ${d.total} steps on board ${d.current}`),
           d.fails ? h("span.bu-fail", icon("circle-alert", 12), `${d.fails} out of range`) : null)),
       boards,
@@ -86,7 +87,7 @@ export class BringUpView {
         v === "pass" ? "in range" : v === "fail" ? "out of range" : v === "unread" ? `in ${e.shown || e.unit}? ${want}` : want);
       row.classList.toggle("fail", v === "fail");
     };
-    const row = h("label.bu-row" + (r.done ? ".on" : ""), cb, h("div.grow", h("div.bu-text", it.text)), val ? h("div.bu-meas", val, tag) : null);
+    const row = h("label.bu-row" + (r.done ? ".on" : ""), cb, h("div.grow", h("div.bu-text", { html: inline(it.text) })), val ? h("div.bu-meas", val, tag) : null);
     if (val) paint();
     return row;
   }

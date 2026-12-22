@@ -6,8 +6,7 @@ import { icon } from "./icons.js";
 import { SimView, simRuns } from "./sims.js";
 
 const enc = encodeURIComponent;
-const TABS = [["drop", "Voltage drop", "zap"], ["return", "Return paths", "route"], ["heat", "Heat", "sun"],
-  ["signal", "Signals", "activity"], ["pdn", "Power delivery", "gauge"], ["circuit", "Circuits", "cpu"]];
+const TABS = [["drop", "Voltage drop"], ["return", "Return paths"], ["heat", "Heat"], ["signal", "Signals"], ["pdn", "Power delivery"], ["circuit", "Circuits"]];
 const RAMP = { warm: [[0, [40, 70, 160]], [0.35, [40, 170, 170]], [0.65, [240, 200, 70]], [1, [235, 70, 55]]],
   drop: [[0, [45, 150, 95]], [0.5, [235, 200, 70]], [1, [235, 70, 55]]] };
 const num = (v) => v === "" || v == null ? null : +v;
@@ -127,9 +126,10 @@ export class SimulateView {
   constructor(el, ws) {
     this.el = el; this.ws = ws; this.pid = ws.pid;
     this.tab = localStorage.getItem("tw.sim.tab") || "drop";
+    this.bar = h("div.sm-tabs.subnav.vt-l");            // shown in the workspace's toolbar
     this.box = h("div.panel.simview");
     el.appendChild(this.box);
-    this.res = {}; this.form = {};
+    this.res = {}; this.form = {}; this.tried = {}; this.failed = {};
     ws.ev.on("board.changed", () => { this.stale = true; this.board = null; });
     ws.ev.on("schematic.changed", () => { this.stale = true; });
     ws.ev.on("sims.changed", () => { if (this.tab === "circuit") this.render(); });
@@ -140,6 +140,7 @@ export class SimulateView {
   destroy() {}
 
   async load() {
+    this.res = {}; this.tried = {}; this.failed = {};
     clear(this.box).appendChild(h("div.pl-empty", "Reading the board…"));
     try {
       const [info, board] = await Promise.all([api(`/api/projects/${enc(this.pid)}/simulate`), api(`/api/projects/${enc(this.pid)}/board`).catch(() => null)]);
@@ -150,8 +151,8 @@ export class SimulateView {
 
   render() {
     const box = clear(this.box), I = this.info || {};
-    box.appendChild(h("div.sm-tabs", TABS.map(([id, label, ic]) => h("button" + (id === this.tab ? ".on" : ""), { "data-sim": id,
-      onclick: () => { this.tab = id; localStorage.setItem("tw.sim.tab", id); this.render(); } }, icon(ic, 13), label))));
+    clear(this.bar).append(...TABS.map(([id, label]) => h("button" + (id === this.tab ? ".on" : ""), { "data-sim": id,
+      onclick: () => { this.tab = id; localStorage.setItem("tw.sim.tab", id); this.render(); } }, label)));
     if (I.error) { box.appendChild(h("div.empty", h("h3", "The board could not be read"), h("p", I.error))); return; }
     const body = h("div.sm-body");
     box.appendChild(body);
@@ -162,8 +163,12 @@ export class SimulateView {
 
   // ---------------------------------------------------------------- shared
   controls(body, items, run, note) {
-    const row = h("div.sm-ctl", items, h("button.btn.primary.sm.sm-run", { onclick: (e) => run(e.currentTarget) }, icon("play", 12), "Run"));
+    // each takes a second or two, so the first answer comes by itself, and again when another rail or net is picked
+    const b = h("button.btn.sm.sm-run", { onclick: () => run(b) }, icon("play", 12), "Run");
+    const row = h("div.sm-ctl", items, b);
+    for (const s of row.querySelectorAll("select")) s.addEventListener("change", () => run(b));
     body.appendChild(row);
+    if (!this.res[this.tab] && !this.tried[this.tab]) { this.tried[this.tab] = true; setTimeout(() => run(b), 0); }
     if (note) body.appendChild(h("div.sm-note", note));
     return row;
   }
@@ -186,8 +191,8 @@ export class SimulateView {
 
   async run(kind, body, b) {
     if (b) { b.disabled = true; b.classList.add("busy"); }
-    try { this.res[kind] = await api(`/api/projects/${enc(this.pid)}/simulate/${kind}`, { body }); }
-    catch (e) { toast(e.message, "error", 6000); }
+    try { this.res[kind] = await api(`/api/projects/${enc(this.pid)}/simulate/${kind}`, { body }); this.failed[kind] = false; }
+    catch (e) { this.failed[kind] = true; toast(e.message, "error", 6000); }
     if (b) { b.disabled = false; b.classList.remove("busy"); }
     this.render();
   }
@@ -197,6 +202,14 @@ export class SimulateView {
   map(body) {
     if (!this.board) return null;
     return new BoardMap(body, this.board);
+  }
+
+  // before the first answer: the board, plain
+  waiting(body) {
+    const m = this.map(body);
+    if (!m) return;
+    m.set({});
+    m.el.appendChild(h("div.sm-wait", this.failed[this.tab] ? "No answer for this one. Change what it works on and run it again." : [h("span.spinner"), "Working it out…"]));
   }
 
   // ---------------------------------------------------------------- voltage drop
@@ -210,7 +223,7 @@ export class SimulateView {
       (b) => this.run("drop", { net: this.form.drop_net, amps: num(this.form.drop_amps) }, b),
       "From its source to its loads through the copper as it is: tracks, pours and vias. Each load draws an even share unless Claude sets them.");
     const r = this.res.drop;
-    if (!r) return;
+    if (!r) { this.waiting(body); return; }
     this.lines(body, r);
     const layers = Object.keys(r.layers || {});
     this.dropLayer = layers.includes(this.dropLayer) ? this.dropLayer : layers[0];
@@ -237,7 +250,7 @@ export class SimulateView {
     this.controls(body, [this.field("Net", pick)], (b) => this.run("return", { net: this.form.ret_net }, b),
       "A fast edge's return current runs in the plane right under its track. Where the plane has a gap, it goes round: the loop it opens radiates and picks up noise.");
     const r = this.res.return;
-    if (!r) return;
+    if (!r) { this.waiting(body); return; }
     this.lines(body, r);
     const m = this.map(body);
     if (!m) return;
@@ -285,7 +298,7 @@ export class SimulateView {
       (b) => this.run("heat", { sources: this.form.heat_src.filter((s) => s.ref && s.watts > 0), air: this.form.heat_air, ambient: num(this.form.heat_amb) }, b),
       "Heat spreads through the copper and the board and leaves both faces into the air. Regulators are filled in from their drop and current.");
     const r = this.res.heat;
-    if (!r) return;
+    if (!r) { this.waiting(body); return; }
     this.lines(body, r);
     const m = this.map(body);
     if (m && r.grid) m.set({ field: r.grid, frame: r.frame, ramp: "warm", unit: "°C", label: "board temperature" });
@@ -303,7 +316,7 @@ export class SimulateView {
       (b) => this.run("signal", { net: this.form.sig_net, rise_ns: num(this.form.sig_rise), rs: num(this.form.sig_rs) || 25, series: num(this.form.sig_ser) }, b),
       "The route from the driver to the far end, its impedance piece by piece from the stack-up, and the edge as it arrives (lines simulated in ngspice).");
     const r = this.res.signal;
-    if (!r) return;
+    if (!r) { this.waiting(body); return; }
     this.lines(body, r);
     if (r.svg) body.appendChild(h("div.sm-svg", { html: r.svg }));
     const pieces = [];                               // the route as it reads: alike pieces in a row are one
@@ -328,7 +341,7 @@ export class SimulateView {
       (b) => this.run("pdn", { net: this.form.pdn_net, ripple: (num(this.form.pdn_rip) || 5) / 100, step: num(this.form.pdn_step) }, b),
       "The rail's impedance from its capacitors (typical ESR and ESL, plus their vias) and any plane pair, against the target its loads set.");
     const r = this.res.pdn;
-    if (!r) return;
+    if (!r) { this.waiting(body); return; }
     this.lines(body, r);
     if (r.svg) body.appendChild(h("div.sm-svg", { html: r.svg }));
     if ((r.caps || []).length) body.appendChild(h("table.sm-table", h("tr", h("th", "Capacitor"), h("th", "Value"), h("th", "ESL with vias"), h("th", "Resonance")),

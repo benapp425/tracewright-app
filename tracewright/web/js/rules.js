@@ -19,6 +19,7 @@ const TEMPLATES = [
   ["Clearance inside one footprint", '(rule "J1 pegs"\n  (condition "A.memberOfFootprint(\'J1\') && B.memberOfFootprint(\'J1\')")\n  (constraint hole_clearance (min 0.15mm)))'],
 ];
 
+const FAB = { jlcpcb: "JLCPCB", jlc: "JLCPCB", pcbway: "PCBWay", oshpark: "OSH Park" };
 const num = (v) => v === null || v === undefined || v === "" ? "" : String(+(+v).toFixed(4));
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -94,8 +95,8 @@ export class RulesView {
     }
     const n = this.count();
     this.head = h("div.rules-head",
-      h("div.verdict", h("div.vic", icon("sliders-horizontal", 20)), h("div", h("div.vt", "Design rules"),
-        h("div.vs", `${o.files.project}${o.files.rules_exists ? " · " + o.files.rules : ""} · ${(o.fab.house || "").toUpperCase()} ${o.fab.layers}-layer limits`))),
+      h("div.verdict", h("div", { "data-tip": [o.files.project, o.files.rules_exists ? o.files.rules : null].filter(Boolean).map((f) => f.split("/").pop()).join(" and ") }, h("div.vt", "Design rules"),
+        h("div.vs", `Compared with what ${FAB[o.fab.house] || (o.fab.house || "the fab").toUpperCase()} makes on ${o.fab.layers} layers`))),
       h("div.grow"),
       h("div.vbtns",
         btn("play", "Run DRC", { onclick: () => this.ws.runChecks(["drc", "dfm.rules", "pcb.netclasses"]), "data-tip": "Run DRC with the saved rules" }),
@@ -145,7 +146,7 @@ export class RulesView {
         h("div.rl", h("div.rt", c.label), c.help ? h("div.rd", c.help) : null),
         h("div.rv", input, h("span.unit", c.kind === "count" ? "" : "mm")),
         h("div.rf", lo !== null && lo !== undefined ? h("span.fabchip." + st, { "data-tip": st === "below" ? "Below the fab's minimum" : st === "tight" ? `Below the recommended ${rec} mm` : "Within fab limits" },
-          icon(st === "below" ? "circle-x" : st === "tight" ? "triangle-alert" : "circle-check", 12), `fab ${lo}${rec && rec !== lo ? ` · rec ${rec}` : ""}`) : h("span.muted.small", "")));
+          icon(st === "below" ? "circle-x" : st === "tight" ? "triangle-alert" : "circle-check", 12), st === "below" ? `the fab needs ${lo}` : st === "tight" ? `${rec} is safer` : `${lo} or more`) : h("span.muted.small", "")));
       return row;
     });
     return this.card("cons", "Board constraints", "Board Setup › Constraints", h("div.rrows", rows),

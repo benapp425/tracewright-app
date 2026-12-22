@@ -2,7 +2,7 @@
 // needs you, the plan and stages, the board as it changes (parts moving into place, the router drawing
 // copper in), the recent steps with any that failed, the checks, and the time and usage so far. Notes
 // and Stop from here reach Claude the same way as from the chat.
-import { h, clear, api, toast, btn } from "./util.js";
+import { h, clear, api, toast, btn, spent, paysPerUse } from "./util.js";
 import { icon } from "./icons.js";
 import { Film, partShapes, applyFrame } from "./timelapse.js";
 import { stepText, ICON, toolName } from "./chat.js";
@@ -98,7 +98,7 @@ export class MissionControl {
       h("div.mc-win",
         h("header.mc-head",
           h("div.mc-title", h("b", this.ws.p.name), this.statusEl),
-          h("div.mc-meta", h("span", icon("clock", 13), this.elapsedEl), h("span", { "data-tip": "Usage of your Claude account in this conversation" }, icon("gauge", 13), this.costEl), this.planWrap),
+          h("div.mc-meta", h("span", icon("clock", 13), this.elapsedEl), paysPerUse() ? h("span", { "data-tip": "Used in this conversation" }, icon("gauge", 13), this.costEl) : null, this.planWrap),
           h("div.grow"),
           h("label.mc-auto", { "data-tip": "Open this view when an autonomous run starts" },
             h("input", { type: "checkbox", checked: localStorage.getItem("tw.mission.auto") !== "0", onchange: (e) => localStorage.setItem("tw.mission.auto", e.target.checked ? "1" : "0") }),
@@ -365,7 +365,7 @@ export class MissionControl {
     if (!this.el) return;
     const s = (this.busy || !this.endedAt ? Date.now() / 1000 : this.endedAt) - this.startedAt;
     this.elapsedEl.textContent = fmtDuration(s);
-    this.costEl.textContent = this.cost != null ? `$${Number(this.cost).toFixed(2)}` : "—";
+    this.costEl.textContent = spent(this.cost) || "—";
   }
 
   send() {

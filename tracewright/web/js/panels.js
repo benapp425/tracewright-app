@@ -65,6 +65,9 @@ async function viewFile(ws, path, into) {
   } catch (e) { body.appendChild(h("div.empty.plain", h("p", e.message))); }
 }
 
+// what Tracewright keeps in a project for itself: its settings, its toolkit's launcher, Claude's notes on the project
+const ofTheApp = (e) => /^\./.test(e.name) || ["tw", "tw.cmd", "tracewright.json", "CLAUDE.md"].includes(e.name);
+
 export class FilesPanel {
   constructor(el, ws) {
     this.pid = ws.pid; this.ws = ws; this.path = "";
@@ -104,7 +107,9 @@ export class FilesPanel {
     this.list.appendChild(h("div.listhead", h("div.grow", crumbs), picker,
       btn("upload", null, { "data-tip": "Upload files", onclick: () => picker.click() }, "sm ghost")));
     if (d.path) this.list.appendChild(h("div.fitem.dir", { onclick: () => this.load(d.path.split("/").slice(0, -1).join("/")) }, icon("arrow-left", 14), h("span.fn", "..")));
-    for (const e of d.entries) {
+    const support = d.path ? [] : d.entries.filter(ofTheApp);
+    const shown = this.all ? d.entries : d.entries.filter((e) => !support.includes(e));
+    for (const e of shown) {
       const it = h("div.fitem" + (e.dir ? ".dir" : ""), { "data-path": e.path, onclick: () => {
         if (e.dir) this.load(e.path);
         else { this.list.querySelectorAll(".fitem").forEach((x) => x.classList.remove("on")); it.classList.add("on"); viewFile(this.ws, e.path, this.view); }
@@ -113,8 +118,16 @@ export class FilesPanel {
       this.list.appendChild(it);
     }
     if (!d.entries.length) this.list.appendChild(h("div.small.muted", { style: { padding: "14px" } }, "Empty folder"));
-    if (!this.view.firstChild) this.view.appendChild(h("div.empty.plain", { style: { marginTop: "70px" } }, h("div.eicon", icon("folder-open", 22)), h("h3", "Project files"),
-      h("p", "Select a file to preview it. Files dropped on the window are attached to your next message.")));
+    if (support.length) this.list.appendChild(h("button.fmore", { onclick: () => { this.all = !this.all; this.load(this.path); } },
+      this.all ? "Hide the app's own files" : `Show the app's own files (${support.length})`));
+    if (!this.view.firstChild && !this.opening) {
+      const first = shown.find((e) => /^(README|BRIEF)\.md$/i.test(e.name)) || shown.find((e) => !e.dir);
+      if (first) {
+        const it = [...this.list.querySelectorAll(".fitem")].find((x) => x.dataset.path === first.path);
+        if (it) it.classList.add("on");
+        viewFile(this.ws, first.path, this.view);
+      } else this.view.appendChild(h("div.empty.plain", { style: { marginTop: "70px" } }, h("div.eicon", icon("folder-open", 22)), h("h3", "Project files"), h("p", "Select a file to preview it.")));
+    }
   }
 }
 
@@ -124,7 +137,8 @@ export class HistoryPanel {
     this.gh = h("div.ghcard");
     this.list = h("div.hscroll");
     this.view = h("div.fview");
-    el.appendChild(h("div.split2", h("div.histcol", this.gh, h("div.listhead", h("b", "History"), h("div.grow"), h("button.btn.sm", { onclick: () => ws.timelapse(), "data-tip": "Play back every change" }, icon("play", 13), "Timelapse")), this.list), this.view));
+    el.appendChild(h("div.split2", h("div.histcol", h("div.listhead", h("b", "History"), h("div.grow"), this.ghBtn = h("button.btn.sm.ghost", { style: { display: "none" }, "data-tip": "Sync this project with a private repository", onclick: () => { this.gh.classList.toggle("open"); } }, icon("git-branch", 13), "GitHub"),
+      h("button.btn.sm.ghost", { onclick: () => ws.timelapse(), "data-tip": "Play back every change" }, icon("play", 13), "Timelapse")), this.gh, this.list), this.view));
     ws.ev.on("github.status", (e) => this.renderGh(e));
     this.reload();
   }
@@ -142,6 +156,8 @@ export class HistoryPanel {
 
   renderGh(g) {
     const b = clear(this.gh);
+    this.gh.classList.toggle("off", !!g && !g.connected);
+    this.ghBtn.style.display = g && !g.connected ? "" : "none";
     if (!g) return;
     if (!g.connected) {
       const repo = h("input", { placeholder: "New repository, owner/name or URL" });
@@ -167,18 +183,22 @@ export class HistoryPanel {
       const who = /^(Claude|Before):/.test(c.message) ? "claude" : /^(Imported|Restored)/.test(c.message) ? "" : "user";
       const stat = (c.stat || "").replace(/ files? changed/, " files").replace(/ insertions?\(\+\)/, " +").replace(/ deletions?\(-\)/, " −");
       const it = h("div.hitem", { onclick: () => { this.list.querySelectorAll(".hitem").forEach((x) => x.classList.remove("on")); it.classList.add("on"); this.show(c); } },
-        h("span.hdot." + who), h("div.grow", h("div.hm", c.message), h("div.hd", h("span.mono", c.hash), h("span", fmtTime(c.date)), stat ? h("span", stat) : null)));
+        h("span.hdot." + who), h("div.grow", h("div.hm", c.message), h("div.hd", h("span", fmtTime(c.date)), stat ? h("span", stat) : null)));
       this.list.appendChild(it);
     }
-    if (!this.view.firstChild) this.view.appendChild(h("div.empty.plain", { style: { marginTop: "70px" } }, h("div.eicon", icon("history", 22)), h("h3", "History"),
-      h("p", "Select a checkpoint to see its changes or restore it.")));
+    const items = [...this.list.querySelectorAll(".hitem")], at = d.findIndex((c) => this.shownRev && c.hash === this.shownRev);
+    if (at >= 0) items[at].classList.add("on");
+    else if (d.length) { items[0].classList.add("on"); this.show(d[0]); }
+    else if (!this.view.firstChild) this.view.appendChild(h("div.empty.plain", { style: { marginTop: "70px" } }, h("div.eicon", icon("history", 22)), h("h3", "No history yet"),
+      h("p", "Each change Claude makes is kept here, and any of them can be undone.")));
   }
 
   async show(c) {
-    clear(this.view);
+    this.shownRev = c.hash;
     const files = await api(`/api/projects/${enc(this.pid)}/history/${c.hash}`).catch(() => []);
-    this.view.appendChild(h("div", { style: { padding: "22px 26px" } },
-      h("h3", { style: { margin: "0 0 4px", fontSize: "16px" } }, c.message), h("div.small.muted", `${c.hash} · ${new Date(c.date).toLocaleString()} · ${c.author}`),
+    if (this.shownRev !== c.hash) return;                  // another one was picked meanwhile
+    clear(this.view).appendChild(h("div", { style: { padding: "22px 26px" } },
+      h("h3", { style: { margin: "0 0 4px", fontSize: "var(--fs-lg)" } }, c.message), h("div.small.muted", `${c.hash} · ${new Date(c.date).toLocaleString()} · ${c.author}`),
       h("div.row", { style: { margin: "16px 0 18px" } }, this.ws.p.has_pcb ? btn("git-branch", "Compare with now", { onclick: () => new Compare(this.ws, c).open() }, "primary") : null,
         btn("rotate-ccw", "Restore", { onclick: async () => {
         if (!await confirmDialog({ title: "Restore this version?", text: `Files return to ${c.hash}. The current state is saved first, so you can undo this.`, ok: "Restore" })) return;
@@ -246,7 +266,7 @@ export class OutputsPanel {
 export class DocsPanel {
   constructor(el, ws) {
     this.pid = ws.pid; this.ws = ws; this.el = el;
-    this.list = h("div.flist", { style: { width: "250px" } }); this.view = h("div.fview");
+    this.list = h("div.flist.docs"); this.view = h("div.fview");
     el.appendChild(h("div.split2", this.list, this.view));
     ws.ev.on("sims", () => { if (el.classList.contains("on")) { this.reopen = (this.current || "").startsWith("sim:"); this.load(); } });
     this.load();

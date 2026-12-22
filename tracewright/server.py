@@ -3,7 +3,7 @@ import os, re, sys, json, time, asyncio, mimetypes, subprocess, traceback, loggi
 from aiohttp import web, WSMsgType
 
 from . import __version__, REPO_URL, config, history, knowledge, scaffold, auth, accounts, overview, usage, models
-from .projects import ProjectStore, STAGES, RUN_MODES
+from .projects import ProjectStore, STAGES, RUN_MODES, in_cloud_only
 from .bus import Hubs
 from .runtime import ProjectRuntime
 from tw import env as twenv, live as twlive
@@ -539,7 +539,7 @@ def make_app():
                       "live_api": twlive.HAVE_KIPY and not app.server_mode, "platform": sys.platform,
                       "problems": await asyncio.to_thread(config.native_problems),
                       "doctor": await asyncio.to_thread(_doctor, app.settings),
-                      "server_mode": app.server_mode, "auth": app.require_auth, "claude_auth": _claude_auth(app.settings),
+                      "server_mode": app.server_mode, "auth": app.require_auth, "claude_auth": _claude_auth(app.settings), "billing": "api" if _claude_auth(app.settings) == "api_key" else "plan",
                       "check_count": overview.check_count(), "plan_usage": usage.last(), "models": models.MODELS,
                       "repo": REPO_URL})
 
@@ -2666,6 +2666,8 @@ def make_app():
                 d.setdefault("checks", []).append({"id": c.id, "title": c.title, "group": c.group, "doc": c.doc,
                                                    "status": "not run", "findings": [], "new": True})
         d["running"] = rt.checks_lock.locked()
+        from . import gates
+        d["stale"] = not gates.checks_fresh(rt.p, d)[1]
         return jresp(d)
 
     @routes.post("/api/projects/{pid}/checks/run")
@@ -3308,9 +3310,11 @@ def make_app():
     @routes.get("/api/projects/{pid}/thumb")
     async def thumb(request):
         rt = app.rt(request.match_info["pid"])
-        f = rt.p.thumbnail()
-        if not f:
-            f = await asyncio.to_thread(_make_thumb, rt)
+        try:
+            f = await asyncio.to_thread(_make_thumb, rt, min(1600, max(320, int(request.query.get("w") or 960))))
+        except Exception as e:                               # a board it cannot draw: the last picture there was
+            app.log(f"{rt.p.id}: picture: {type(e).__name__}: {e}")
+            f = rt.p.thumbnail()
         if not f:
             return err("no board yet", 404)
         return web.FileResponse(f, headers={"Cache-Control": "no-cache"})
@@ -3848,14 +3852,23 @@ def _selftest():
     return rc, buf.getvalue()
 
 
-def _make_thumb(rt):
-    b = rt.board()
-    if b is None or not b.fp_list:
+def _make_thumb(rt, width=960):
+    """The board's portrait (tw.portrait), drawn again when the board is newer than the picture."""
+    from tw import portrait
+    pcb = rt.p.tw.pcb if rt.p.tw.has_pcb() else None
+    f = os.path.join(rt.p.state_dir(), f"portrait-{width}.png")
+    if not pcb:
         return None
-    from tw import render
-    im = render.board_image(b, max_px=640)
-    f = os.path.join(rt.p.state_dir(), "thumb.png")
-    im.save(f)
+    if os.path.exists(f) and os.path.getmtime(f) >= max(os.path.getmtime(pcb), os.path.getmtime(portrait.__file__)):
+        return f
+    if in_cloud_only(os.stat(pcb)):                          # reading the board would download it: any picture there is
+        return f if os.path.exists(f) else rt.p.thumbnail()
+    b = rt.board()
+    if b is None or not (b.fp_list or b.outline):
+        return None
+    im = portrait.portrait(b, width)
+    im.save(f + ".tmp", "PNG")
+    os.replace(f + ".tmp", f)
     return f
 
 

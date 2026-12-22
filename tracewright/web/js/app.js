@@ -1,7 +1,7 @@
 // Tracewright UI: a hash router over the pages (projects, a project's workspace, settings, lessons),
 // the shared top bar, the command registry behind the menus / shortcuts / palette, the theme, and
 // files dropped on the window.
-import { h, clear, api, toast, initTooltips, modal, kbd, isMac, menu } from "./util.js";
+import { h, clear, api, toast, initTooltips, modal, kbd, isMac, menu, setBilling } from "./util.js";
 import { icon } from "./icons.js";
 import { native, isNative, events as nativeEvents, initNative } from "./native.js";
 import { ProjectsPage } from "./projects.js";
@@ -15,7 +15,7 @@ import { Tour } from "./tour.js";
 import { BRAND, mark, avatar } from "./brand.js";
 
 export const state = { info: null, auth: null, theme: localStorage.getItem("tw.theme") || "system", current: null, pending: null,
-  palette: localStorage.getItem("tw.palette") || "ember", motion: localStorage.getItem("tw.motion") || "full" };
+  palette: localStorage.getItem("tw.palette") || "ember", motion: localStorage.getItem("tw.motion") || "full", textSize: localStorage.getItem("tw.text") || "" };
 
 // ------------------------------------------------------------------ theme, colour palette, motion
 // A palette is the accent for each theme; some also tint the surfaces (bg, then surface 1-4).
@@ -46,10 +46,12 @@ function applyTheme() {
   TINTED.forEach((k, i) => tint ? root.style.setProperty(k, k === "--menu" ? tint[3] : tint[i]) : root.style.removeProperty(k));
   root.dataset.palette = state.palette;
   root.dataset.motion = state.motion;
+  if (state.textSize) root.dataset.text = state.textSize; else delete root.dataset.text;
   native.theme(state.theme, tint ? tint[0] : t === "light" ? "#f5f5f7" : "#0f1012");
 }
 export function setTheme(t) { state.theme = t; localStorage.setItem("tw.theme", t); applyTheme(); }
 export function setPalette(p) { if (!PALETTES[p]) return; state.palette = p; localStorage.setItem("tw.palette", p); applyTheme(); }
+export function setTextSize(v) { state.textSize = v; localStorage.setItem("tw.text", v); applyTheme(); window.dispatchEvent(new Event("resize")); }
 export function setMotion(m) { state.motion = m === "reduced" ? "reduced" : "full"; localStorage.setItem("tw.motion", state.motion); applyTheme(); }
 media.addEventListener("change", () => { if (state.theme === "system") applyTheme(); });
 applyTheme();
@@ -348,6 +350,7 @@ async function route() {
     }
     document.documentElement.classList.remove("signedout");
     if (!state.info) state.info = await api("/api/info");
+    setBilling(state.info);
     BRAND.repo = state.info.repo || BRAND.repo;
   } catch (e) {
     root.appendChild(h("div.page", h("div.page-inner", h("div.empty", h("div.eicon", icon("plug", 22)), h("h3", "Tracewright is not reachable"), h("p", String(e.message)),

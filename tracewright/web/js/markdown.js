@@ -3,7 +3,7 @@
 // rules). No raw HTML passes.
 import { esc } from "./util.js";
 
-function inline(s) {
+export function inline(s) {
   const codes = [];
   s = s.replace(/`([^`]+)`/g, (_, c) => { codes.push(c); return `\u0000${codes.length - 1}\u0000`; });
   s = esc(s);

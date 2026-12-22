@@ -45,6 +45,8 @@ export const placeOf = (view) => (PLACES.find((p) => p[3].includes(view)) || PLA
 export const tabKey = (i) => i < 9 ? `mod+${i + 1}` : null;
 const VIEWS = { overview: OverviewPanel, board: BoardView, schematic: SchematicView, "3d": Viewer3D, bom: BomView, checks: ChecksPanel, signoff: SignoffView, rules: RulesView, simulate: SimulateView, make: MakeView,
   files: FilesPanel, history: HistoryPanel, outputs: OutputsPanel, docs: DocsPanel };
+const mark = (el, on, attr) => { el.classList.toggle("on", on); if (attr === "aria-current") { if (on) el.setAttribute(attr, "page"); else el.removeAttribute(attr); } else el.setAttribute(attr, String(on)); };
+const clock = (ms) => { const s = Math.max(0, Math.round(ms / 1000)), m = Math.floor(s / 60); return m >= 60 ? `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}` : `${m}:${String(s % 60).padStart(2, "0")}`; };
 const STAGE_ICON = { done: "check", blocked: "x", active: null, todo: null, skipped: null };
 
 export class Workspace {
@@ -62,6 +64,7 @@ export class Workspace {
   destroy() {
     this.root.classList.remove("guided", "canvas-on", "guided-peek");
     this.ev.close();
+    clearInterval(this.runTick);
     this.unreg.forEach((f) => f());
     for (const v of Object.values(this.views)) v && v.destroy && v.destroy();
     this.chat && this.chat.destroy();
@@ -81,46 +84,62 @@ export class Workspace {
     this.nameEl = h("span.ellipsis", this.p.name);
     this.stageEl = h("button.stagechip", { onclick: (e) => this.stagesPop(e.currentTarget) });
     this.liveEl = h("span.kdot");
-    this.checkEl = h("button.pill", { onclick: () => this.show("checks"), "data-tip": "Checks", "data-kbd": "mod+6" });
+    this.checkEl = h("button.hbtn.checks", { onclick: () => this.show("checks") });
+    this.placesEl = h("nav.places", { "aria-label": "Project" });
+    this.chatBtn = h("button.hbtn.chatbtn", { onclick: () => this.toggleChat(), "data-tip": "Hide or show the chat", "data-kbd": "mod+\\", "aria-label": "Chat" }, icon("panel-left", 16));
+    this.reviewBtn = h("button.hbtn.review", { onclick: () => this.toggleReview(), "data-tip": "Review flags", "data-kbd": "mod+shift+r", "aria-label": "Review flags" });
+    this.runEl = h("div.runpill", { role: "button", tabindex: 0, "aria-label": "What Claude is doing", "data-tip": "Open the run monitor", onclick: () => this.mission(),
+      onkeydown: (e) => { if (e.key === "Enter" && e.target === this.runEl) this.mission(); } });
     const guided = !!this.p.start_phase;
     this.startBtn = guided ? btn("play", "Start design", { onclick: () => this.startDesign() }, "sm primary startbtn") : null;
     this.peekBtn = guided ? btn("layout-grid", "Workspace", { onclick: () => this.peek(), "data-tip": "Look at the full workspace" }, "sm ghost peekbtn") : null;
     const bar = topbar([
-      h("div.crumbs-top", h("span.cs", icon("chevron-right", 14)),
+      this.chatBtn,
+      h("div.crumbs-top",
         h("button.cbtn", { onclick: (e) => this.projectMenu(e.currentTarget), "data-tip": this.p.root }, this.nameEl, icon("chevron-down", 13))),
-      this.stageEl,
+      this.placesEl,
     ], [
+      this.runEl,
       this.startBtn, this.peekBtn,
-      this.checkEl,
+      this.stageEl, this.checkEl, this.reviewBtn,
       state.info.server_mode ? btn("download", "Download", { onclick: () => this.download() }, "sm")
         : this.kicadBtn = h("div.kicadsplit",
           h("button.btn.sm.kicadbtn", { onclick: () => this.openKicad(this.p.has_pcb ? "board" : this.p.has_sch ? "schematic" : "project"),
-            "data-kbd": "mod+shift+b" }, this.liveEl, icon("external-link", 13), h("span", "Open in KiCad")),
+            "data-kbd": "mod+shift+b" }, this.liveEl, h("span", "Open in KiCad")),
           h("button.btn.sm.kicadmore", { onclick: (e) => this.kicadMenu(e.currentTarget), "data-tip": "Board, schematic or project; the live link" }, icon("chevron-down", 12))),
     ]);
     this.root.appendChild(bar);
     const ws = h("div.ws");
     this.chatPane = h("div.chatpane");
     this.chatPane.style.width = (+localStorage.getItem("tw.chatw") || 420) + "px";
-    if (localStorage.getItem("tw.chat.hidden") === "1") this.chatPane.classList.add("collapsed");
-    const split = h("div.splitter");
+    this.small = matchMedia("(max-width: 980px)");           // the chat is a panel over the design (app.css)
+    if (this.small.matches || localStorage.getItem("tw.chat.hidden") === "1") this.chatPane.classList.add("collapsed");
+    const onSmall = () => {
+      this.chatPane.classList.toggle("collapsed", this.small.matches || localStorage.getItem("tw.chat.hidden") === "1");
+      this.renderPlaces();
+    };
+    this.small.addEventListener("change", onSmall);
+    this.unreg.push(() => this.small.removeEventListener("change", onSmall));
+    const split = h("div.splitter", { role: "separator", "aria-orientation": "vertical", "aria-label": "Resize the chat", tabindex: 0 });
     this.main = h("div.mainpane");
-    ws.append(this.chatPane, split, this.main);
+    ws.append(this.chatPane, split, this.main, h("div.chatscrim", { onclick: () => this.toggleChat() }));
     this.root.appendChild(ws);
     this.dragSplit(split);
-    this.tabsEl = h("div.tabs");
+    this.subEl = h("div.subnav", { role: "tablist" });
+    this.toolSlot = h("div.viewtools");
+    this.barEl = h("div.viewbar", this.subEl, this.toolSlot);
     this.body = h("div.tabbody");
     this.reviewPanel = new ReviewPanel(this);
     this.mainBody = h("div.main-body", this.body);
-    this.main.append(this.tabsEl, this.mainBody);
+    this.main.append(this.barEl, this.mainBody);
     this.inspector = new Inspector(this);                     // one part picked anywhere: what it is and connects
     this.inspector.mount(this.mainBody);
     this.renderStages(this.p.stages);
     this.renderLive(this.p.live);
     this.renderChecks(this.p.checks);
     this.chat = new Chat(this.chatPane, this);
-    this.renderTabs();
-    this.review.on("changed", () => { this.renderTabs(); this.viewIf("board", (v) => v.flagsChanged && v.flagsChanged()); });
+    this.renderPlaces();
+    this.review.on("changed", () => { this.renderReview(); this.viewIf("board", (v) => v.flagsChanged && v.flagsChanged()); });
     this.show(this.tab);
     if (localStorage.getItem("tw.review.open") === "1") this.toggleReview(true);
     if (guided) this.enterGuided();
@@ -250,6 +269,7 @@ export class Workspace {
     });
     ev.on("project.changed", (e) => { if (e.summary) { this.p = { ...this.p, ...e.summary }; this.renderStages(this.p.stages); this.nameEl.textContent = this.p.name; } });
     ev.on("live.status", (e) => this.renderLive(e));
+    ev.on("checks.quick", (e) => this.renderQuick(e));
     ev.on("highlight", (e) => {
       const view = e.view === "schematic" ? "schematic" : "board";
       if (this.tab !== view) this.show(view);
@@ -275,6 +295,9 @@ export class Workspace {
       api(`/api/projects/${enc(this.pid)}`).then((p) => { this.p.checks = p.checks; this.renderChecks(p.checks); });
     });
     ev.on("notice", (e) => toast(e.text, e.level === "error" ? "error" : e.level === "ok" ? "ok" : "info"));
+    // the design changed: the last run no longer speaks for it (the quick checks after Claude's changes say more)
+    const older = () => { if (this.p.checks && !this.p.checks.stale && !this.p.checks.quick) { this.p.checks.stale = true; this.renderChecks(this.p.checks); } };
+    ev.on("board.changed", older); ev.on("schematic.changed", older);
     ev.on("history.snapshot", () => this.viewIf("history", (v) => v.reload(false)));
     ev.on("_disconnected", () => this.renderLive({ ...this.lastLive, _offline: true }));
     ev.on("_connected", () => { this.renderLive(this.lastLive || {}); this.review.load(); });
@@ -307,35 +330,58 @@ export class Workspace {
     localStorage.setItem(`tw.place.${this.pid}.${placeOf(name)}`, name);
     const want = `#/p/${enc(this.pid)}/${name}`;
     if (location.hash !== want) history.replaceState(null, "", want);          // the address follows the view (no reload)
-    if (was !== placeOf(name) || !this.tabsEl.querySelector(".subnav")) this.renderTabs();
     for (const [k, v] of Object.entries(this.views)) { v.holder.classList.toggle("on", k === name); if (k !== name && v.hidden) v.hidden(); }
     const v = this.view(name);
     v.holder.classList.add("on");
+    this.dock(v);
+    if (was !== placeOf(name) || !this.subEl.children.length) this.renderPlaces();
     v.shown && v.shown();
-    for (const t of this.tabsEl.querySelectorAll(".tab")) t.classList.toggle("on", t.dataset.place === placeOf(name));
-    for (const t of this.tabsEl.querySelectorAll(".subnav button")) t.classList.toggle("on", t.dataset.view === name);
+    for (const t of this.placesEl.querySelectorAll(".tab")) mark(t, t.dataset.place === placeOf(name), "aria-current");
+    for (const t of this.subEl.children) mark(t, t.dataset.view === name, "aria-selected");
   }
 
-  renderTabs() {
-    clear(this.tabsEl);
-    if (this.chatPane.classList.contains("collapsed"))
-      this.tabsEl.appendChild(btn("panel-left", null, { onclick: () => this.toggleChat(), "data-tip": "Show the chat", "data-kbd": "mod+\\" }, "sm ghost"));
-    const nChecks = this.p.checks && this.p.checks.counts ? (this.p.checks.counts.error || 0) : 0;
+  // the shown view's tools (its `bar`: nodes, or an object {left, right}) in the toolbar beside the view switch
+  dock(v) {
+    const bar = v.bar || [];
+    clear(this.toolSlot).append(...(Array.isArray(bar) ? bar : [bar]).filter(Boolean));
+    const alone = (PLACES.find((p) => p[0] === placeOf(this.tab)) || PLACES[1])[3].length < 2;
+    this.subEl.style.display = alone ? "none" : "";
+    this.barEl.classList.toggle("none", alone && !this.toolSlot.children.length);
+  }
+
+  renderPlaces() {
     const here = placeOf(this.tab || "overview");
-    PLACES.forEach(([id, label, ic, views], i) => {
-      this.tabsEl.appendChild(h("div.tab" + (id === here ? ".on" : ""), { "data-place": id, onclick: () => this.show(id === here ? this.tab : this.lastIn(id)),
-        "data-tip": label, "data-kbd": tabKey(i) }, icon(ic, 14), h("span", label),
-        id === "checks" && nChecks ? h("span.count", { style: { background: "var(--err)", color: "#fff" } }, String(nChecks)) : null));
-    });
+    const n = this.p.checks && this.p.checks.counts ? (this.p.checks.counts.error || 0) : 0;
+    clear(this.placesEl).append(...PLACES.map(([id, label, ic], i) => h("button.tab" + (id === here ? ".on" : ""),
+      { "data-place": id, "data-kbd": tabKey(i), "aria-current": id === here ? "page" : null, onclick: () => this.show(id === here ? this.tab : this.lastIn(id)) },
+      icon(ic, 14), h("span", label), id === "checks" && n ? h("span.count", { "aria-label": `${n} errors` }, String(n)) : null)));
     const views = (PLACES.find((p) => p[0] === here) || PLACES[1])[3];
-    if (views.length > 1)
-      this.tabsEl.appendChild(h("div.subnav", views.map((v) => h("button" + (v === this.tab ? ".on" : ""), { "data-view": v, onclick: () => this.show(v) }, SUB[v]))));
+    clear(this.subEl).append(...views.map((v) => h("button" + (v === this.tab ? ".on" : ""), { "data-view": v, role: "tab", "aria-selected": String(v === this.tab), onclick: () => this.show(v) }, SUB[v])));
+    this.chatBtn.classList.toggle("on", !this.chatPane.classList.contains("collapsed"));
+    this.renderReview();
+  }
+
+  renderReview() {
     const active = this.review.active().length;
-    const open = this.reviewOpen;
-    requestAnimationFrame(() => this.fitTabs());
-    this.tabsEl.appendChild(h("div.tabs-right",
-      h("button.btn.sm" + (open ? ".on" : ".ghost"), { onclick: () => this.toggleReview(), "data-tip": "Review flags", "data-kbd": "mod+shift+r" },
-        icon("flag", 14), h("span", "Review"), active ? h("span.count" + (open ? "" : ".muted"), String(active)) : null)));
+    this.reviewBtn.classList.toggle("on", !!this.reviewOpen);
+    clear(this.reviewBtn).append(icon("flag", 14), h("span", "Review"), active ? h("span.count.muted", String(active)) : "");
+  }
+
+  // what Claude is doing, in the header whatever view is open: the step of its plan, how far along, how long
+  renderRun() {
+    const c = this.chat, el = this.runEl;
+    const on = !!(c && c.busy);
+    el.classList.toggle("on", on);
+    if (!on) { clearInterval(this.runTick); this.runTick = null; this.runFrom = null; return; }
+    this.runFrom = this.runFrom || Date.now();
+    const ag = c.agenda, items = (ag && ag.items) || [], act = items.findIndex((i) => i.status === "active");
+    const waits = c.dock && c.dock.children.length > 0;
+    el.classList.toggle("wait", waits);
+    this.runClock = h("span.rp-c", clock(Date.now() - this.runFrom));
+    clear(el).append(h("span.rp-dot"), h("span.rp-t", waits ? "Claude has a question" : act >= 0 ? items[act].text : c.phaseText ? c.phaseText() : "Claude is working"),
+      act >= 0 ? h("span.rp-n", `${act + 1} of ${items.length}`) : "", this.runClock,
+      h("button.rp-stop", { "aria-label": "Stop Claude", "data-tip": "Stop Claude", "data-kbd": "mod+.", onclick: (e) => { e.stopPropagation(); c.stop(); } }, icon("square", 10)));
+    if (!this.runTick) this.runTick = setInterval(() => { if (this.runClock) this.runClock.textContent = clock(Date.now() - this.runFrom); }, 1000);
   }
 
   // the view alone: the chat and the review panel out of the way, until you leave it
@@ -359,21 +405,13 @@ export class Workspace {
     for (const v of Object.values(this.views)) v.resize && v.resize();
   }
 
-  // tabs as icons only when their labels do not fit
-  fitTabs() {
-    const el = this.tabsEl;
-    el.classList.remove("compact");
-    if (el.scrollWidth > el.clientWidth + 1) el.classList.add("compact");
-    if (!this.tabsRO) { this.tabsRO = new ResizeObserver(() => this.fitTabs()); this.tabsRO.observe(el); }
-  }
-
   // ------------------------------------------------------------------ review flags
   toggleReview(on = !this.reviewOpen) {
     this.reviewOpen = on;
     localStorage.setItem("tw.review.open", on ? "1" : "0");
     if (on) { this.reviewPanel.render(); this.mainBody.appendChild(this.reviewPanel.el); }
     else this.reviewPanel.el.remove();
-    this.renderTabs();
+    this.renderReview();
     for (const v of Object.values(this.views)) v.resize && v.resize();
   }
 
@@ -396,8 +434,8 @@ export class Workspace {
 
   toggleChat() {
     const c = this.chatPane.classList.toggle("collapsed");
-    localStorage.setItem("tw.chat.hidden", c ? "1" : "0");
-    this.renderTabs();
+    if (!this.small.matches) localStorage.setItem("tw.chat.hidden", c ? "1" : "0");
+    this.renderPlaces();
     for (const v of Object.values(this.views)) v.resize && v.resize();
     if (!c) this.chat.input.focus();
   }
@@ -453,13 +491,23 @@ export class Workspace {
 
   renderChecks(c, running) {
     const el = this.checkEl;
-    if (running) { el.className = "pill"; clear(el).append(h("span.spinner", { style: { width: "11px", height: "11px" } }), h("span", "Checking…")); return; }
-    if (!c) { el.className = "pill"; clear(el).append(icon("list-checks", 13), h("span", "Not checked")); return; }
-    const n = c.counts || {};
-    el.className = "pill " + (n.error ? "err" : n.warning ? "warn" : "ok");
-    clear(el).append(icon(n.error ? "circle-x" : n.warning ? "triangle-alert" : "circle-check", 13),
-      h("span", n.error ? `${n.error} error${n.error === 1 ? "" : "s"}` : n.warning ? `${n.warning} warning${n.warning === 1 ? "" : "s"}` : "Checks pass"));
-    if (this.tabsEl) this.renderTabs();
+    if (running) { el.className = "hbtn checks"; clear(el).append(h("span.spinner", { style: { width: "12px", height: "12px" } }), h("span", "Checking…")); return; }
+    if (!c) { el.className = "hbtn checks"; el.dataset.tip = "Not checked yet"; clear(el).append(icon("list-checks", 14), h("span", "Not checked")); return; }
+    if (c.stale) {
+      el.className = "hbtn checks"; el.dataset.tip = `The design changed after the checks ran (${fmtTime(c.generated)})`;
+      clear(el).append(icon("list-checks", 14), h("span", "Checks out of date")); this.renderPlaces(); return;
+    }
+    const n = c.counts || {}, what = n.error ? `${n.error} error${n.error === 1 ? "" : "s"}` : n.warning ? `${n.warning} warning${n.warning === 1 ? "" : "s"}` : "Checks pass";
+    el.className = "hbtn checks " + (n.error ? "err" : n.warning ? "warn" : "ok");
+    el.dataset.tip = what;
+    clear(el).append(icon(n.error ? "circle-x" : n.warning ? "triangle-alert" : "circle-check", 14), h("span", what));
+    this.renderPlaces();
+  }
+
+  // the checks that ran by themselves after a change: the header follows, without a word about it
+  renderQuick(e) {
+    this.p.checks = { ...(this.p.checks || {}), stale: false, quick: true, counts: { ...((this.p.checks || {}).counts || {}), error: e.errors, warning: e.warnings } };
+    this.renderChecks(this.p.checks);
   }
 
   liveHelp() {
@@ -577,6 +625,14 @@ export class Workspace {
   }
 
   dragSplit(el) {
+    el.addEventListener("keydown", (e) => {
+      const d = { ArrowLeft: -24, ArrowRight: 24 }[e.key];
+      if (!d) return;
+      e.preventDefault();
+      this.chatPane.style.width = Math.max(320, Math.min(innerWidth * 0.62, this.chatPane.getBoundingClientRect().width + d)) + "px";
+      localStorage.setItem("tw.chatw", parseInt(this.chatPane.style.width));
+      this.viewIf(this.tab, (v) => v.resize && v.resize());
+    });
     el.addEventListener("mousedown", (e) => {
       e.preventDefault();
       el.classList.add("drag");

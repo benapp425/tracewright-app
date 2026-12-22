@@ -2,7 +2,7 @@
 // folded once a burst of work is over), its agenda as a live checklist, notes you send while it works
 // (read at its next step), its questions docked above the composer, permission prompts, the context
 // you attach (selections, KiCad's selection) and the review flags you send.
-import { h, clear, api, toast, lightbox, fmtTime, btn, menu, copyText, upload, confirmDialog } from "./util.js";
+import { h, clear, api, toast, lightbox, fmtTime, btn, menu, copyText, upload, confirmDialog, spent, paysPerUse, took } from "./util.js";
 import { icon } from "./icons.js";
 import { markdown } from "./markdown.js";
 import { native, isNative } from "./native.js";
@@ -124,6 +124,13 @@ export function stepText(name, inp) {
   }
 }
 
+// what Claude is doing, for the status line and the header
+const PHASE = { starting: "Starting", thinking: "Thinking", Bash: "Running a command", Read: "Reading", Grep: "Searching", Glob: "Searching", Write: "Writing", Edit: "Editing",
+  WebSearch: "Searching the web", WebFetch: "Reading a page", Agent: "Working with a helper", research: "Looking things up", parts: "Looking up parts", lessons: "Checking past lessons",
+  status: "Reading the project", design: "Reading the design", board: "Reading the board", find: "Measuring the board", render: "Looking at the result", run_checks: "Checking the design",
+  place: "Placing parts", arrange: "Arranging parts", route: "Routing", copper: "Drawing copper", breakout: "Breaking out pins", fanout: "Fanning out pins", sync_board: "Updating the board",
+  silk: "Tidying the silkscreen", outputs: "Making the fab files", design_review: "Reviewing the design", board_sim: "Simulating the board", simulate: "Simulating the circuit", snapshot: "Saving a checkpoint" };
+
 // "claude-haiku-4-5-20251001" -> "Haiku 4.5", "claude-opus-5-5" -> "Opus 5.5"
 export function modelLabel(id) {
   if (!id || id === "default") return "Claude";
@@ -152,7 +159,6 @@ export class Chat {
 
   build() {
     this.titleEl = h("span.ellipsis", "Claude");
-    this.costEl = h("span.cost", { "data-tip": "Estimated at API prices. Not billed on a Claude subscription." });
     this.modeBtn = h("button.modepill", { onclick: () => this.toggleMode() });
     this.planEl = h("span.planpill", { hidden: true });
     this.el.append(h("div.chathead",
@@ -419,7 +425,7 @@ export class Chat {
     if (this.sid) {
       const s = await api(`/api/projects/${encodeURIComponent(this.pid)}/sessions/${this.sid}`);
       this.renderTranscript(s.transcript || [], r.busy);
-      this.costEl.textContent = s.meta.cost ? `≈ $${s.meta.cost.toFixed(2)}` : "";
+      this.sessionCost = s.meta.cost || 0;
     }
     if (!this.msgs.children.length) this.suggestions();
     for (const p of r.pending || []) (p.kind === "question" ? this.question(p) : this.permission(p));
@@ -443,14 +449,14 @@ export class Chat {
   }
 
   chatMenu(anchor) {
-    const cost = this.costEl.textContent;
+    const cost = spent(this.sessionCost);
     menu(anchor, [
       { label: "New conversation", icon: "plus", kbd: "mod+shift+n", run: () => this.newSession() },
       { label: "Conversations…", icon: "messages-square", run: () => this.sessionsMenu(this.el.querySelector(".ctitle")) },
       { label: "Run monitor", icon: "activity", kbd: "mod+shift+m", run: () => this.ws.mission() },
       "-",
       { label: this.mode === "autonomous" ? "Switch to step by step" : "Switch to autonomous", icon: this.mode === "autonomous" ? "messages-square" : "zap", run: () => this.toggleMode() },
-      cost ? { label: `Cost: ${cost}`, icon: "info", disabled: true, hint: "API prices" } : null,
+      cost ? { label: `Used so far: ${cost}`, icon: "info", disabled: true } : null,
       "-",
       { label: "Hide chat", icon: "panel-left-close", kbd: "mod+\\", run: () => this.ws.toggleChat() },
     ], { align: "end" });
@@ -586,7 +592,7 @@ export class Chat {
       this.put(h("div.noteline", icon(e.allow ? "check" : "x", 13), e.allow ? "You allowed it." : "You declined it."));
       this.setPending(this.pending - 1);
     });
-    ev.on("agent.done", (e) => { this.closeSteps(); this.turnMeta(e); if (e.session_cost) this.costEl.textContent = `≈ $${e.session_cost.toFixed(2)}`; });
+    ev.on("agent.done", (e) => { this.closeSteps(); this.turnMeta(e); if (e.session_cost) this.sessionCost = e.session_cost; });
     ev.on("usage.plan", (e) => this.planPill(e));
     api("/api/usage").then((d) => this.planPill(d.plan)).catch(() => {});
     ev.on("agent.changes", (e) => { if (!e.sid || e.sid === this.sid) this.changesCard(e, false); });
@@ -650,7 +656,7 @@ export class Chat {
       const text = "A second opinion on your last run raised:\n" + e.concerns.map((c, i) => `${i + 1}. ${c.what}${c.where ? ` (${c.where})` : ""}: ${c.why}`).join("\n") +
         "\nLook into each: change what is right, and say why for what is not.";
       el = h("div.review2.card2", { "data-turn": e.turn },
-        h("div.r2-h", icon("scan-search", 13), h("b", `Second opinion: ${e.concerns.length} concern${e.concerns.length === 1 ? "" : "s"}`), e.cost ? h("span.r2-cost", `$${e.cost.toFixed(2)}`) : null),
+        h("div.r2-h", icon("scan-search", 13), h("b", `Second opinion: ${e.concerns.length} concern${e.concerns.length === 1 ? "" : "s"}`), spent(e.cost) ? h("span.r2-cost", spent(e.cost)) : null),
         h("ol.r2-list", e.concerns.map((c) => h("li", h("div.r2-what", c.what, c.where ? h("span.r2-where", c.where) : null), c.why ? h("div.r2-why", c.why) : null))),
         h("div.r2-acts", h("button.btn.sm", { onclick: () => { this.input.value = text; this.grow(); this.input.focus(); this.estimateSoon(); } }, icon("send", 12), "Ask Claude about these")));
     }
@@ -697,7 +703,7 @@ export class Chat {
     const flags = (attachments || []).filter((a) => a && a.kind === "flag");
     if (flags.length) {
       this.put(h("div.msg.user.flags", h("div.row", { style: { gap: "6px", fontWeight: 600 } }, icon("flag", 14), `${flags.length} review flag${flags.length === 1 ? "" : "s"} sent`),
-        h("div.col", { style: { gap: "3px", marginTop: "6px", fontSize: "12.5px" } }, flags.slice(0, 12).map((a) => h("a", { style: { color: "inherit", cursor: "pointer" },
+        h("div.col", { style: { gap: "3px", marginTop: "6px", fontSize: "var(--fs-sm)" } }, flags.slice(0, 12).map((a) => h("a", { style: { color: "inherit", cursor: "pointer" },
           onclick: () => { const f = this.ws.review.get(a.id); if (f) this.ws.showFlag(f); } }, a.label))),
         flags.length > 12 ? h("div.small.muted", `and ${flags.length - 12} more`) : null));
       this.scroll(true);
@@ -1036,9 +1042,9 @@ export class Chat {
 
   turnMeta(e) {
     const bits = [];
-    if (e.duration_ms) bits.push(e.duration_ms >= 90000 ? `${(e.duration_ms / 60000).toFixed(1)} min` : `${(e.duration_ms / 1000).toFixed(0)} s`);
-    if (e.turns) bits.push(`${e.turns} steps`);
-    if (e.cost) bits.push(`≈ $${e.cost.toFixed(2)}`);
+    if (e.duration_ms) bits.push(e.duration_ms >= 90000 ? took(e.duration_ms / 1000) : `${Math.max(1, Math.round(e.duration_ms / 1000))} s`);
+    if (e.turns) bits.push(`${e.turns} step${e.turns === 1 ? "" : "s"}`);
+    if (spent(e.cost)) bits.push(spent(e.cost));
     if (bits.length) this.put(h("div.turnmeta", bits.map((b) => h("span", b))));
   }
 
@@ -1125,8 +1131,14 @@ export class Chat {
   }
 
   // What Claude is doing now: its phase, the agenda step it is on, how long it has been working.
+  phaseText() {
+    const p = (this.phase || "").replace(/^using /, "").replace("mcp__tw__", "");
+    return PHASE[p] || (p && p !== "working" ? "Working" : "Thinking");
+  }
+
   renderStatus() {
     clearInterval(this.tick);
+    if (this.ws.renderRun) this.ws.renderRun();
     clear(this.status);
     this.status.classList.toggle("on", this.busy);
     if (!this.busy) return;
@@ -1135,9 +1147,9 @@ export class Chat {
     upd(); this.tick = setInterval(upd, 1000);
     const ag = this.agenda, act = ag && ag.items.find((i) => i.status === "active");
     const idx = act ? ag.items.indexOf(act) + 1 : 0;
-    const ph = (this.phase || "working").replace("mcp__tw__", "").replace(/^using /, "using ");
+    const ph = this.phaseText();
     this.status.append(h("span.st-dot"), act ? h("span.st-step", h("b", `Step ${idx} of ${ag.items.length}`), act.text) : null,
-      h("span.st-ph", ph + "..."), el);
+      h("span.st-ph", ph + "…"), el);
   }
 
   async stop() { await api(`/api/projects/${encodeURIComponent(this.pid)}/chat/interrupt`, { body: {} }).catch(() => {}); }
@@ -1172,7 +1184,8 @@ export class Chat {
     return ready.map((en) => ({ kind: "file", ftype: en.rec.kind, path: en.rec.path, name: en.rec.name, label: en.rec.label, thumb: en.thumb }));
   }
 
-  // what the message would likely cost, from the app's past runs like it (estimate.py), shown as you type
+  // what the message would likely take, from the app's past runs like it (estimate.py), shown as you type:
+  // time and the share of the plan's limit, or money for someone who pays per use
   estimateSoon() {
     clearTimeout(this.estT);
     const text = this.input.value.trim();
@@ -1184,9 +1197,13 @@ export class Chat {
         this.est = e.n ? e : null;
         if (!e.n) { this.costEl.style.display = "none"; return; }
         const money = (v) => v < 0.1 ? "under $0.10" : `$${v.toFixed(v < 10 ? 2 : 0)}`;
-        this.costEl.textContent = `about ${money(e.cost)}` + (e.pct != null ? ` · ~${e.pct < 1 ? "<1" : Math.round(e.pct)} % of the ${e.window} limit` : "");
-        this.costEl.dataset.tip = `From ${e.n} past ${e.basis === "other" ? "runs" : "runs of " + e.label}: most cost ${money(e.low)} to ${money(e.high)}` +
-          (e.minutes ? `, about ${e.minutes < 1 ? "under a minute" : Math.round(e.minutes) + " min"}` : "") + ".";
+        const mins = !e.minutes ? "" : e.minutes < 1 ? "under a minute" : `about ${took(e.minutes * 60)}`;
+        const share = e.pct == null ? "" : `${e.pct < 1 ? "under 1" : Math.round(e.pct)}% of the ${e.window} limit`;
+        const line = paysPerUse() ? `about ${money(e.cost)}` : share && e.pct >= 5 ? share : mins;
+        if (!line) { this.costEl.style.display = "none"; return; }
+        this.costEl.textContent = line;
+        this.costEl.dataset.tip = `Going by ${e.n} past ${e.basis === "other" ? "runs" : "runs of " + e.label}: ` +
+          [mins, paysPerUse() ? `${money(e.low)} to ${money(e.high)}` : share].filter(Boolean).join(", ") + ".";
         this.costEl.style.display = "";
       } catch { this.costEl.style.display = "none"; }
     }, 650);

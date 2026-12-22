@@ -34,6 +34,8 @@ export function h(tag, attrs, ...kids) {
     if (kid === null || kid === undefined || kid === false) continue;
     el.appendChild(kid instanceof Node ? kid : document.createTextNode(String(kid)));
   }
+  // a control that shows only a picture still has a name: its tooltip's
+  if (attrs && attrs["data-tip"] && !attrs["aria-label"] && /^(button|input|select|a)$/.test(name) && !el.textContent.trim()) el.setAttribute("aria-label", attrs["data-tip"]);
   if (value !== undefined) {
     if ("value" in el) el.value = value; else el.setAttribute("value", value);
   }
@@ -50,13 +52,30 @@ export function btn(ic, label, attrs = {}, mods = "") {
   return h(cls, attrs, ic ? icon(ic, mods.includes("sm") ? 14 : 15) : null, label ? h("span", label) : null);
 }
 
+// Two views asking for the same thing in the same moment share one request (each gets its own copy). Any change sent
+// to the server ends the sharing, so an answer from before a change is never handed to someone asking after it.
+const reading = new Map();
+const SHARE_MS = 250;
+
+async function read(path, init) {
+  const r = await fetch(path, init);
+  return { status: r.status, ok: r.ok, statusText: r.statusText, json: (r.headers.get("content-type") || "").includes("json"), text: await r.text() };
+}
+
 export async function api(path, opts = {}) {
   const init = { method: opts.method || (opts.body !== undefined ? "POST" : "GET"), headers: {} };
   if (opts.body !== undefined) { init.body = JSON.stringify(opts.body); init.headers["Content-Type"] = "application/json"; }
-  const r = await fetch(path, init);
-  let data = null;
-  const ct = r.headers.get("content-type") || "";
-  if (ct.includes("json")) data = await r.json(); else data = await r.text();
+  let r;
+  if (init.method === "GET") {
+    const was = reading.get(path);
+    if (was && performance.now() - was.at < SHARE_MS) r = await was.answer;
+    else {
+      const mine = { at: performance.now(), answer: read(path, init) };
+      reading.set(path, mine);
+      try { r = await mine.answer; } finally { if (reading.get(path) === mine) reading.delete(path); }
+    }
+  } else { reading.clear(); try { r = await read(path, init); } finally { reading.clear(); } }
+  const data = r.json ? (r.text ? JSON.parse(r.text) : null) : r.text;
   if (r.status === 401 && !path.startsWith("/api/login")) signedOut(data);
   if (!r.ok) {
     const msg = (data && data.error) || (typeof data === "string" ? data : r.statusText);
@@ -361,3 +380,18 @@ export class Events extends Emitter {
 }
 
 export const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+// What Claude's work used. With an API key it is money, so the app shows dollars; on a Claude plan nothing is
+// billed per run, so it shows time and the plan's limit instead.
+const billing = { api: false };
+export function setBilling(info) { billing.api = !!info && info.billing === "api"; }
+export const paysPerUse = () => billing.api;
+export const spent = (usd) => (billing.api && usd ? (usd < 0.01 ? "under $0.01" : `$${Number(usd).toFixed(2)}`) : "");
+
+// How long something took, said the short way: "48 s", "12 min", "1 h 9 min".
+export function took(seconds) {
+  const s = Math.max(1, Math.round(seconds));
+  if (s < 90) return `${s} s`;
+  const m = Math.round(s / 60);
+  return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ""}`;
+}

@@ -33,6 +33,21 @@ IGNORE_COPY = shutil.ignore_patterns("__pycache__", "*.pyc", "libastar.so", ".DS
 SF_DATALESS = 0x40000000          # macOS: the file's contents are in iCloud (or another file provider) only
 
 
+def one_line(brief, n=220):
+    """A project's description from the brief it started from: its first sentences, never cut inside a word."""
+    text = " ".join((brief.strip().splitlines() or [""])[0].split())
+    if len(text) <= n:
+        return text
+    cut = text[:n]
+    ends = [m.end() for m in re.finditer(r"[.!?](?=\s)", cut)]
+    return cut[:ends[-1]] if ends and ends[-1] > 40 else cut[:cut.rfind(" ")].rstrip(",;:") + "…"
+
+
+def _tidy(text):
+    """A description an earlier version cut at 160 characters, in the middle of a word: back to its last sentence."""
+    return one_line(text + " ", 159) if len(text) == 160 and text[-1:].isalnum() else text
+
+
 def in_cloud_only(st):
     """A stat result for a file macOS has moved to iCloud only (a placeholder until it is opened)."""
     return bool(getattr(st, "st_flags", 0) & SF_DATALESS)
@@ -153,6 +168,12 @@ class Project:
         return datetime.datetime.fromtimestamp(max(ts)).isoformat(timespec="seconds") if ts else self.cfg.get("created", "")
 
     def checks_summary(self):
+        """The last check run in short, with stale: the design changed after it (what Sign-off goes by too)."""
+        from . import gates
+        d = self._checks_summary()
+        return d and {**d, "stale": not gates.checks_fresh(self, d)[1]}
+
+    def _checks_summary(self):
         f = os.path.join(self.tw.build, "checks.json")
         try:
             st = os.stat(f)
@@ -203,7 +224,7 @@ class Project:
                 "has_sch": self.tw.has_sch(), "has_pcb": self.tw.has_pcb(),
                 "kicad_project": os.path.relpath(self.tw.pro, self.root) if self.tw.pro else None,
                 "stages": self.stages(), "checks": self.checks_summary(), "thumbnail": bool(self.thumbnail()),
-                "description": self.cfg.get("description", ""), "archived": self.cfg.get("archived", False),
+                "description": _tidy(self.cfg.get("description", "")), "archived": self.cfg.get("archived", False),
                 "toolkit": self.cfg.get("toolkit"), "fab": self.cfg.get("fab", {}), "run_mode": self.run_mode(),
                 "unattended": self.unattended(), "start_phase": self.start_phase(),
                 "schematic_style": self.schematic_style(), "schematic": self.schematic_conventions(),
@@ -390,7 +411,7 @@ class ProjectStore:
         stem = kicad_stem(options.get("kicad_name") or name)
         cfg = {"schema": 1, "id": os.path.basename(root), "name": name, "created": now(), "kind": "new",
                "kicad_project": f"hardware/{stem}/{stem}.kicad_pro",
-               "description": (brief.strip().splitlines() or [""])[0][:160],
+               "description": one_line(brief),
                "fab": {"house": options.get("fab_house", config.settings().get("fab_house", "jlcpcb")),
                        "layers": int(options.get("layers", 2)), "assembly": bool(options.get("assembly", True))},
                "checks": {}, "stages": {"brief": {"status": "active", "note": "", "updated": now()}},

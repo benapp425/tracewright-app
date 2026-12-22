@@ -193,30 +193,25 @@ export class BomView {
     const t = d.totals;
     const busy = !!this.lookup;
     const stat = (v, label, cls, tip) => h("div.bstat" + (cls ? "." + cls : ""), tip ? { "data-tip": tip } : {}, h("b", v), h("span", label));
-    head.append(
-      h("div.bom-title", h("div.vic", icon("package", 18)), h("div", h("div.vt", "Bill of materials"),
-        h("div.vs", `${t.lines} lines · ${t.parts} parts${t.dnp ? ` · ${t.dnp} not placed` : ""}${d.checked ? ` · checked ${fmtTime(d.checked)}` : ""}`),
-        d.stock && (d.stock.out || d.stock.low || d.stock.gone) ? h("div.vs.bom-short", icon("triangle-alert", 12),
-          [d.stock.out ? `${d.stock.out} short` : null, d.stock.low ? `${d.stock.low} low` : null, d.stock.gone ? `${d.stock.gone} discontinued` : null].filter(Boolean).join(", ") +
-          ` for ${d.stock.boards} boards${d.stock.oldest ? ` · stock asked ${fmtTime(d.stock.oldest)}` : ""}`) : null)),
-      h("div.grow"),
-      h("div.bom-actions",
-        busy ? h("div.bom-look", h("span.spinner"), h("span", this.lookup.total ? `Looking up ${this.lookup.done} of ${this.lookup.total}` : "Looking up…"),
-          h("button.btn.sm.ghost", { onclick: () => api(`/api/projects/${enc(this.pid)}/bom/stop`, { body: {} }) }, "Stop"))
-          : btn("refresh-cw", t.lib_known >= t.codes && t.codes ? "Refresh stock" : "Look up stock", { onclick: () => this.startLookup(),
-            "data-tip": "Stock, library and price from LCSC and JLC" }, t.lib_known < t.codes ? "primary sm" : "sm"),
-        t.lib_known && t.extended ? btn("piggy-bank", "Save money", { onclick: () => this.savings(), "data-tip": "Find Basic-part equivalents" }, "sm") : null,
-        h("button.btn.sm", { onclick: (e) => this.exportMenu(e.currentTarget) }, icon("download", 14), h("span", "Export"), icon("chevron-down", 12)),
-        h("button.btn.sm.ghost" + (this.side ? ".on" : ""), { onclick: () => this.toggleSide(), "data-tip": this.side ? "Hide preview" : "Show preview" }, icon("panel-right", 14))));
-    const statsRow = h("div.bom-stats",
-      stat(String(t.assembled), "placed by JLC", null, `${t.assembled_lines} lines`),
-      stat(String(t.codes), "part codes"),
-      stat(t.lib_known ? `${t.basic} / ${t.extended}` : "-", "Basic / Extended", t.extended ? "warn" : null,
-        t.lib_known ? `About $3 per Extended part per order${t.lib_known < t.codes ? ` · ${t.codes - t.lib_known} not looked up` : ""}` : "Look up stock to see the library"),
-      stat(t.cost !== null ? fmtPrice(t.cost) : "-", "parts per board", null, t.cost !== null ? `${t.priced} of ${t.assembled_lines} lines priced, at quantity 1` : "No prices yet"),
-      t.no_lcsc ? stat(String(t.no_lcsc), "without LCSC code", "err") : null,
-      t.missing_board ? stat(String(t.missing_board), "not on the board", "err") : null);
-    head.appendChild(statsRow);
+    this.bar = [h("div.bom-actions",
+      busy ? h("div.bom-look", h("span.spinner"), h("span", this.lookup.total ? `Looking up ${this.lookup.done} of ${this.lookup.total}` : "Looking up…"),
+        h("button.btn.sm.ghost", { onclick: () => api(`/api/projects/${enc(this.pid)}/bom/stop`, { body: {} }) }, "Stop"))
+        : btn("refresh-cw", t.lib_known >= t.codes && t.codes ? "Refresh stock" : "Look up stock", { onclick: () => this.startLookup(),
+          "data-tip": "Stock, library and price from LCSC and JLC" }, t.lib_known < t.codes ? "primary sm" : "ghost sm"),
+      t.lib_known && t.extended ? btn("piggy-bank", "Save money", { onclick: () => this.savings(), "data-tip": "Find Basic-part equivalents" }, "ghost sm") : null,
+      h("button.btn.sm.ghost", { onclick: (e) => this.exportMenu(e.currentTarget), "data-tip": "Export the BOM" }, icon("download", 14), h("span", "Export"), icon("chevron-down", 12)),
+      h("button.tbtn" + (this.side ? ".on" : ""), { onclick: () => this.toggleSide(), "data-tip": this.side ? "Hide the board and schematic" : "Show the board and schematic" }, icon("panel-right", 14)))];
+    if (this.ws.tab === "bom") this.ws.dock(this);
+    const st = d.stock, short = st && (st.out || st.low || st.gone);
+    head.append(h("div.bom-facts",
+      stat(String(t.parts), "parts", null, `${t.lines} lines${t.dnp ? `, ${t.dnp} not placed` : ""}`),
+      stat(t.cost !== null ? fmtPrice(t.cost) : "–", "per board", null, t.cost !== null ? `${t.priced} of ${t.assembled_lines} lines priced, at quantity 1` : "No prices yet: look up stock"),
+      t.lib_known ? stat(String(t.extended), "Extended", null, `${t.basic} Basic. Each Extended part adds about $3 to an order${t.lib_known < t.codes ? `; ${t.codes - t.lib_known} not looked up` : ""}.`) : null,
+      short ? stat([st.out ? `${st.out} short` : null, st.low ? `${st.low} low` : null, st.gone ? `${st.gone} discontinued` : null].filter(Boolean).join(", "), `for ${st.boards} boards`, "warn",
+        st.oldest ? `Stock looked up ${fmtTime(st.oldest)}` : "") : null,
+      t.no_lcsc ? stat(String(t.no_lcsc), "without an LCSC code", "err") : null,
+      t.missing_board ? stat(String(t.missing_board), "not on the board", "err") : null,
+      d.checked ? h("span.bom-when", `Looked up ${fmtTime(d.checked)}`) : null));
     // tools
     const tools = clear(this.tools);
     const search = h("input", { placeholder: "Filter", value: this.q, spellcheck: false,
@@ -238,7 +233,7 @@ export class BomView {
     const scroll = this.table.scrollTop;
     const tb = clear(this.table);
     tb.appendChild(h("div.bom-tr.bom-th", h("div.c-qty", "Qty"), h("div.c-refs", "Designators"), h("div.c-val", "Value"),
-      h("div.c-mpn", "Part"), h("div.c-lcsc", "LCSC · JLC"), h("div.c-stock", "Stock"), h("div.c-iss", "")));
+      h("div.c-mpn", "Part"), h("div.c-lcsc", "LCSC"), h("div.c-stock", "Stock"), h("div.c-iss", "")));
     if (!rows.length) { tb.appendChild(h("div.empty.small", h("p", "No part matches."))); return; }
     for (const r of rows) tb.appendChild(this.row(r));
     if (!this.selBar) { this.selBar = h("div.selbar.bom-selbar", { style: { display: "none" } }); this.left.appendChild(this.selBar); }

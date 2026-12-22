@@ -474,7 +474,7 @@ export class ReviewPanel {
     if (!shown.length) {
       list.appendChild(h("div.empty.plain", { style: { padding: "34px 14px" } }, h("div.eicon.accent", icon("flag", 20)),
         h("h3", this.filter === "active" ? (r.flags.length ? "All replied" : "No flags yet") : "No flags"),
-        h("p", { style: { fontSize: "12.5px" } }, "Press ", h("span.kbd", "C"), " on any view to leave a comment or ask a question.")));
+        h("p", { style: { fontSize: "var(--fs-sm)" } }, "Press ", h("span.kbd", "C"), " on any view to leave a comment or ask a question.")));
     }
     for (const f of shown) list.appendChild(this.row(f));
     el.appendChild(list);

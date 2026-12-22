@@ -9,9 +9,9 @@ import { BoardEditor } from "./boardedit.js";
 import { trackLength } from "./boardgeom.js";
 
 const COL = {
-  "F.Cu": [226, 64, 64], "B.Cu": [64, 110, 232], "In1.Cu": [214, 170, 48], "In2.Cu": [70, 180, 100], "In3.Cu": [180, 100, 210],
-  "In4.Cu": [60, 180, 180], "In5.Cu": [222, 128, 64], "In6.Cu": [120, 196, 226], "In7.Cu": [226, 118, 166], "In8.Cu": [150, 200, 90], pad: [201, 171, 92], padB: [150, 132, 90], via: [196, 200, 210], silkF: [236, 236, 236],
-  silkB: [200, 150, 230], edge: [238, 214, 72], sel: [91, 155, 248], hl: [255, 226, 110], kicad: [67, 194, 131],
+  "F.Cu": [240, 88, 80], "B.Cu": [88, 134, 246], "In1.Cu": [214, 170, 48], "In2.Cu": [70, 180, 100], "In3.Cu": [180, 100, 210],
+  "In4.Cu": [60, 180, 180], "In5.Cu": [222, 128, 64], "In6.Cu": [120, 196, 226], "In7.Cu": [226, 118, 166], "In8.Cu": [150, 200, 90], pad: [214, 183, 106], padB: [140, 126, 92], via: [186, 192, 206], silkF: [226, 229, 234],
+  silkB: [186, 150, 222], edge: [226, 202, 104], sel: [91, 155, 248], hl: [255, 226, 110], kicad: [67, 194, 131],
 };
 const rgba = (c, a = 1) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
 const ease = (t) => t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
@@ -60,7 +60,7 @@ export class BoardView {
     this.selBar = h("div.selbar", { style: { display: "none" } });
     this.flash = h("div.flash", { style: { display: "none" } });
     this.banner = h("div.vbanner", { style: { display: "none" } });
-    this.progress = h("div.hudbox", { style: { display: "none", padding: "0 10px", height: "32px", fontSize: "12px", gap: "8px" } });
+    this.progress = h("div.hudbox", { style: { display: "none", padding: "0 10px", height: "32px", fontSize: "var(--fs-xs)", gap: "8px" } });
     this.measureEl = h("div.measure", { style: { display: "none" } });
     this.sideBtn = h("button.tbtn.sidebtn", { onclick: () => this.setSide(), "data-tip": "Flip board", "data-kbd": "b" }, icon("layers", 14), h("span", "Top"));
     this.findIn = h("input", { placeholder: "Find a part or net", spellcheck: false });
@@ -69,17 +69,18 @@ export class BoardView {
     this.wireFind();
     this.toolBtns = {
       select: h("button.tbtn.on", { onclick: () => this.setTool("select"), "data-tip": "Select and pan" }, icon("mouse-pointer-2", 15)),
-      measure: h("button.tbtn", { onclick: () => this.setTool(this.tool === "measure" ? "select" : "measure"), "data-tip": "Measure", "data-kbd": "m" }, icon("ruler", 15)),
+      measure: h("button.tbtn.opt2", { onclick: () => this.setTool(this.tool === "measure" ? "select" : "measure"), "data-tip": "Measure", "data-kbd": "m" }, icon("ruler", 15)),
       flag: h("button.tbtn", { onclick: () => this.flags.toggle(), "data-tip": "Flag an issue", "data-kbd": "c" }, icon("flag", 15)),
     };
     const tools = h("div.hudbox", this.sideBtn, h("div.tsep"), find, h("div.tsep"), this.toolBtns.select, this.toolBtns.measure, this.toolBtns.flag, this.ed.btn, h("div.tsep"),
-      h("button.tbtn", { "data-tip": "Zoom out", onclick: () => this.zoomAt(this.w / 2, this.h / 2, 1 / 1.4) }, icon("zoom-out", 15)),
-      h("button.tbtn", { "data-tip": "Zoom in", onclick: () => this.zoomAt(this.w / 2, this.h / 2, 1.4) }, icon("zoom-in", 15)),
+      h("button.tbtn.opt2", { "data-tip": "Zoom out", onclick: () => this.zoomAt(this.w / 2, this.h / 2, 1 / 1.4) }, icon("zoom-out", 15)),
+      h("button.tbtn.opt2", { "data-tip": "Zoom in", onclick: () => this.zoomAt(this.w / 2, this.h / 2, 1.4) }, icon("zoom-in", 15)),
       h("button.tbtn", { "data-tip": "Fit the board", "data-kbd": "f", onclick: () => this.fit(true) }, icon("scan", 15)), h("div.tsep"),
-      h("button.tbtn", { "data-tip": "Timelapse", "data-kbd": "mod+shift+t", onclick: () => this.ws.timelapse() }, icon("play", 15)));
+      h("button.tbtn.opt2", { "data-tip": "Timelapse", "data-kbd": "mod+shift+t", onclick: () => this.ws.timelapse() }, icon("play", 15)));
+    this.bar = tools;                                  // shown in the workspace's toolbar
     this.hudTc = h("div.hud.tc");
     this.el.appendChild(h("div.viewer", this.canvas,
-      h("div.hud.tl", this.layerBox), h("div.hud.tr", tools), this.hudTc,
+      h("div.hud.tl", this.layerBox), this.hudTc,
       h("div.hud.bl", h("div.hudbox", this.coords), this.progress),
       h("div.hud.br", this.selBar), this.tip, this.flash, this.banner, this.measureEl));
     this.viewer = this.el.firstChild;
@@ -389,7 +390,8 @@ export class BoardView {
     const r = this.viewer.getBoundingClientRect();
     if (!r.width) return;
     const dpr = window.devicePixelRatio || 1;
-    if (this.w && this.fitted) { this.ox += (r.width - this.w) / 2; this.oy += (r.height - this.h) / 2; }   // keep the view centred
+    const refit = this.fitted && !this.moved && this.w && (r.width !== this.w || r.height !== this.h);      // still the whole board: keep it so
+    if (this.w && this.fitted && !refit) { this.ox += (r.width - this.w) / 2; this.oy += (r.height - this.h) / 2; }   // else keep the view centred
     this.w = r.width; this.h = r.height; this.dpr = dpr;
     this.canvas.width = Math.round(r.width * dpr); this.canvas.height = Math.round(r.height * dpr);
     this.layerBox.style.maxHeight = Math.max(160, r.height - 70) + "px";
@@ -397,7 +399,7 @@ export class BoardView {
     this.viewer.classList.toggle("narrower", r.width < 640);
     const fold = r.width < 700;                        // a narrow view folds the side panel away (a click opens it)
     if (fold !== !!this.autoFold) { this.autoFold = fold; this.forceOpen = false; if (this.data) this.renderLayers(); }
-    if (!this.fitted && this.data) this.fit(false);
+    if ((refit || !this.fitted) && this.data) this.fit(false);
     this.dirty();
   }
 
@@ -406,6 +408,16 @@ export class BoardView {
     const [x0, y0, x1, y1] = this.data.bbox;
     this.flyTo([x0, y0, x1, y1], animate ? 350 : 0, 0.88);
     this.fitted = true;
+    this.moved = false;
+  }
+
+  // a quiet dot grid behind the board: 1, 5, 10 or 50 mm apart, whichever keeps the dots apart on screen
+  drawGrid(c, dpr) {
+    const step = [1, 5, 10, 50].find((v) => v * this.scale >= 22);
+    if (!step) return;
+    const s = step * this.scale, x0 = ((this.ox % s) + s) % s, y0 = ((this.oy % s) + s) % s;
+    c.fillStyle = "rgba(255,255,255,.055)";
+    for (let y = y0; y < this.h; y += s) for (let x = x0; x < this.w; x += s) c.fillRect(Math.round(x * dpr), Math.round(y * dpr), dpr, dpr);
   }
 
   // the part of the view the side panel covers (so a fitted board sits beside it)
@@ -416,6 +428,7 @@ export class BoardView {
   }
 
   flyTo([x0, y0, x1, y1], ms = 400, fill = 0.8) {
+    this.moved = true;
     const inset = Math.min(this.inset(), this.w * 0.4);
     const w = this.w - inset;
     const s = Math.min(w * fill / Math.max(x1 - x0, 1e-3), this.h * fill / Math.max(y1 - y0, 1e-3));
@@ -438,6 +451,7 @@ export class BoardView {
   zoomAt(px, py, f) {
     const s = Math.min(Math.max(this.scale * f, 0.5), 600);
     const k = s / this.scale;
+    this.moved = true;
     this.ox = px - (px - this.ox) * k; this.oy = py - (py - this.oy) * k; this.scale = s;
     this.dirty();
   }
@@ -454,7 +468,7 @@ export class BoardView {
       if (e.ctrlKey || Math.abs(e.deltaY) > Math.abs(e.deltaX) * 0.5 && !e.shiftKey) {
         const r = c.getBoundingClientRect();
         this.zoomAt(e.clientX - r.left, e.clientY - r.top, Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0022)));
-      } else { this.ox -= e.deltaX; this.oy -= e.deltaY; this.dirty(); }
+      } else { this.moved = true; this.ox -= e.deltaX; this.oy -= e.deltaY; this.dirty(); }
     }, { passive: false });
     c.addEventListener("mousedown", (e) => {
       if (this.flags.down(e)) return;
@@ -484,7 +498,7 @@ export class BoardView {
       if (drag) {
         const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
         if (Math.abs(dx) + Math.abs(dy) > 3) { drag.moved = true; c.classList.add("panning"); this.tip.style.display = "none"; }
-        if (drag.moved) { this.ox = drag.ox + dx; this.oy = drag.oy + dy; this.dirty(); }
+        if (drag.moved) { this.moved = true; this.ox = drag.ox + dx; this.oy = drag.oy + dy; this.dirty(); }
         return;
       }
       if (px < 0 || py < 0 || px > this.w || py > this.h || !this.el.classList.contains("on")) { this.tip.style.display = "none"; return; }
@@ -1820,9 +1834,10 @@ export class BoardView {
     const c = this.ctx, d = this.data;
     const dpr = this.dpr || 1;
     c.setTransform(1, 0, 0, 1, 0, 0);
-    c.fillStyle = "#0d0e11";
+    c.fillStyle = "#0c0d10";
     c.fillRect(0, 0, this.canvas.width, this.canvas.height);
     if (!d) return;
+    this.drawGrid(c, dpr);
     const now = performance.now();
     let animating = false;
     for (const [ref, a] of Object.entries(this.anim)) {
@@ -1837,8 +1852,11 @@ export class BoardView {
     c.setTransform(S * dpr, 0, 0, S * dpr, this.ox * dpr, this.oy * dpr);
     const px = 1 / S;
     // board body
-    c.fillStyle = this.panel === "copper" ? "#141a17" : "#16241b";
+    c.save();
+    c.shadowColor = "rgba(0,0,0,.55)"; c.shadowBlur = 26 * dpr; c.shadowOffsetY = 8 * dpr;
+    c.fillStyle = "#13171e";                            // a neutral ground: the copper's colours stay clean on it
     c.fill(this.boardFill, "evenodd");
+    c.restore();
     const copperMode = this.panel === "copper";
     if (copperMode) this.drawCopper(c, px);
     const order = copperMode ? [] : this.side === "F" ? [...this.copper].reverse() : [...this.copper];
@@ -1847,13 +1865,12 @@ export class BoardView {
       if (!this.layerOn(l)) continue;
       const col = COL[l] || [160, 160, 160];
       const front = l === top;
-      const dim = front ? 1 : 0.55;
       const plane = l !== "F.Cu" && l !== "B.Cu" && this.layerRole(l).endsWith("plane");     // an inner plane: a faint wash
-      if (this.vis.zones && this.zonePaths[l]) { c.fillStyle = rgba(col, plane ? 0.045 : 0.2 * dim + (front ? 0.08 : 0)); c.fill(this.zonePaths[l]); }
+      if (this.vis.zones && this.zonePaths[l]) { c.fillStyle = rgba(col, plane ? 0.035 : front ? 0.17 : 0.07); c.fill(this.zonePaths[l]); }
       c.lineCap = "round"; c.lineJoin = "round";
       for (const tp of this.trackPaths) {
         if (tp.l !== l) continue;
-        c.strokeStyle = rgba(col, front ? 0.95 : 0.6);
+        c.strokeStyle = rgba(col, front ? 1 : 0.5);
         c.lineWidth = tp.w;
         c.stroke(tp.p);
       }
@@ -1876,7 +1893,7 @@ export class BoardView {
     if (this.vis.zones) {
       c.setLineDash([4 * px, 3 * px]);
       c.lineWidth = 1.2 * px;
-      for (const r of this.rulePaths) { c.strokeStyle = r.z.name.startsWith("TW neck") ? "rgba(120,160,255,.35)" : "rgba(255,110,110,.7)"; c.stroke(r.p); }
+      for (const r of this.rulePaths) { c.strokeStyle = r.z.name.startsWith("TW neck") ? "rgba(120,160,255,.35)" : "rgba(255,120,120,.5)"; c.stroke(r.p); }
       c.setLineDash([]);
     }
     // live routing overlay (glow)
@@ -1910,7 +1927,7 @@ export class BoardView {
       if (!copperMode) this.drawSilkText(c);
     }
     // edge
-    c.strokeStyle = rgba(COL.edge, 0.95); c.lineWidth = Math.max(0.15, 1.5 * px); c.stroke(this.edge);
+    c.strokeStyle = rgba(COL.edge, 0.95); c.lineWidth = Math.max(0.1, 1.5 * px); c.stroke(this.edge);
     // what is still to connect: the ratsnest from the copper (its ends follow a part being moved), else the last DRC's
     const rats = d.ratsnest || d.unrouted;
     if (this.vis.unrouted && rats && rats.length) {

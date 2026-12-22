@@ -17,9 +17,35 @@ async function three() {
   return lib;
 }
 
-const MASKS = [["green", "Green", 0x1d5a3a], ["black", "Black", 0x121212], ["matte-black", "Matte black", 0x1c1c1c], ["blue", "Blue", 0x173d80],
+const MASKS = [["green", "Green", 0x0c5a35], ["black", "Black", 0x121212], ["matte-black", "Matte black", 0x1c1c1c], ["blue", "Blue", 0x173d80],
   ["red", "Red", 0x8e1b1b], ["white", "White", 0xe8e8e8], ["purple", "Purple", 0x4a2379], ["yellow", "Yellow", 0xc9a515]];
 const VIEWS = { top: [0, 0.0001], bottom: [0, Math.PI - 0.0001], front: [0, 1.02], iso: [0.62, 0.95], left: [-Math.PI / 2, 1.1], right: [Math.PI / 2, 1.1] };
+
+// a dark studio wall: lighter behind the board, falling off to the edges
+function backdrop(THREE) {
+  const c = document.createElement("canvas");
+  c.width = 512; c.height = 512;
+  const x = c.getContext("2d"), g = x.createRadialGradient(256, 235, 20, 256, 256, 380);
+  g.addColorStop(0, "#2b2e36"); g.addColorStop(0.55, "#17191e"); g.addColorStop(1, "#0c0d10");
+  x.fillStyle = g; x.fillRect(0, 0, 512, 512);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+// KiCad's model export says every material is a rough metal, which draws plastic as black and pins as chalk. What a
+// colour is made of, by the colour: light neutral greys and gold are metal; everything else is plastic, ceramic or paint.
+function surface(m) {
+  const c = {}; m.color.getHSL(c, "srgb");
+  const v = c.l + c.s * Math.min(c.l, 1 - c.l), sat = v ? 2 * (1 - c.l / v) : 0;          // as HSV reads it
+  const tin = sat < 0.2 && v > 0.55 && v < 0.88, gold = sat > 0.25 && sat < 0.75 && v > 0.6 && c.h > 0.08 && c.h < 0.17;
+  if (tin || gold) { m.metalness = 0.9; m.roughness = gold ? 0.32 : 0.38; }
+  else {
+    m.metalness = 0; m.roughness = 0.58;
+    if (v < 0.2) m.color.setHex(0x2b2c30);                    // black moulding is a dark grey
+  }
+  m.needsUpdate = true;
+}
 
 export class Viewer3D {
   constructor(el, ws) {
@@ -38,16 +64,15 @@ export class Viewer3D {
     this.modeSeg = h("div.hudbox",
       h("button.tbtn.on", { onclick: () => this.renders(false), "data-mode": "model" }, icon("rotate-3d", 14), h("span", "Model")),
       h("button.tbtn", { onclick: () => this.renders(true), "data-mode": "renders" }, icon("camera", 14), h("span", "Renders")));
-    const vbtn = (k, label, ic) => h("button.tbtn", { onclick: () => this.view(k), "data-tip": label + " view" }, ic ? icon(ic, 15) : h("span", label));
+    const vbtn = (k, label, ic) => h("button.tbtn", { onclick: () => this.view(k), "data-tip": label + " view" }, ic ? icon(ic, 15) : h("span.keep", label));
     this.hudTc = h("div.hud.tc");
-    this.stage = h("div.viewer.v3d", this.loading,
-      h("div.hud.tl", this.modeSeg),
-      h("div.hud.tr", h("div.hudbox", vbtn("top", "Top"), vbtn("bottom", "Bottom"), vbtn("front", "Front"), vbtn("iso", "Iso"), h("div.tsep"),
+    this.bar = [h("div.vt-l", this.modeSeg),           // shown in the workspace's toolbar
+      h("div.hudbox", h("span.vt-views.opt", vbtn("top", "Top"), vbtn("bottom", "Bottom"), vbtn("front", "Front"), vbtn("iso", "Iso"), h("div.tsep")),
         this.partsBtn, this.maskBtn, h("div.tsep"), this.flagBtn, h("div.tsep"),
         h("button.tbtn", { onclick: () => this.savePicture(), "data-tip": "Save image" }, icon("camera", 15)),
-        h("button.tbtn", { onclick: () => this.view(this.lastView || "iso"), "data-tip": "Fit the board", "data-kbd": "f" }, icon("scan", 15)))),
+        h("button.tbtn", { onclick: () => this.view(this.lastView || "iso"), "data-tip": "Fit the board", "data-kbd": "f" }, icon("scan", 15)))];
+    this.stage = h("div.viewer.v3d", this.loading,
       this.hudTc,
-      h("div.hud.bl", h("div.hudbox", h("div.coords", h("span", "Drag to orbit"), h("span", "right-drag to pan"), h("span", "scroll to zoom")))),
       h("div.hud.br", this.info), this.tip);
     this.el.appendChild(this.stage);
     this.gallery = h("div.v3d-renders", { style: { display: "none" } });
@@ -105,20 +130,29 @@ export class Viewer3D {
     renderer.setPixelRatio(this.dpr);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 0.9;
+    renderer.toneMappingExposure = 1.0;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer = renderer;
     this.canvas = renderer.domElement;
     this.canvas.__view = this;                         // for debugging from the console
     this.stage.insertBefore(this.canvas, this.stage.firstChild);
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x121316);
+    scene.background = backdrop(THREE);
     const pmrem = new THREE.PMREMGenerator(renderer);
     scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    scene.environmentIntensity = 0.75;
-    scene.add(new THREE.HemisphereLight(0xffffff, 0x202028, 0.25));
-    const sun = new THREE.DirectionalLight(0xffffff, 0.9);
-    sun.position.set(0.3, 1, 0.5);
-    scene.add(sun);
+    scene.environmentIntensity = 0.42;
+    scene.add(new THREE.HemisphereLight(0xdfe8ff, 0x1a1a20, 0.35));
+    const sun = new THREE.DirectionalLight(0xfff4e6, 2.1);          // a key light from one side: edges and heights read
+    sun.position.set(0.55, 1, 0.35);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.bias = -0.0004;
+    scene.add(sun, sun.target);
+    this.sun = sun;
+    const rim = new THREE.DirectionalLight(0x9fb8ff, 0.5);
+    rim.position.set(-0.8, 0.5, -0.7);
+    scene.add(rim);
     this.scene = scene;
     this.camera = new THREE.PerspectiveCamera(32, 1, 0.0005, 20);
     const controls = new OrbitControls(this.camera, this.canvas);
@@ -222,7 +256,8 @@ export class Viewer3D {
     this.partBoxes = this.partNodes.map((p) => ({ p, box: new THREE.Box3().setFromObject(p) }));
     root.traverse((o) => { if (o.isMesh) { o.matrixAutoUpdate = false; o.updateMatrix(); } });
     this.setParts(this.parts);
-    if (this.mask) this.setMask(this.mask);
+    this.finish(root);
+    this.setMask(this.mask);
     if (!keepCam) this.view("iso", true);
     this.flagLayer.render();
     if (this.pendingProbe) { const r = this.pendingProbe; this.pendingProbe = null; this.probe(r); }
@@ -437,18 +472,36 @@ export class Viewer3D {
   }
 
   maskMenu(anchor) {
-    menu(anchor, [{ head: "Solder mask" }, { label: "As designed", checked: !this.mask, run: () => this.setMask(null) },
-      ...MASKS.map(([k, label]) => ({ label, checked: this.mask === k, run: () => this.setMask(k) })),
+    menu(anchor, [{ head: "Solder mask" }, ...MASKS.map(([k, label]) => ({ label, checked: (this.mask || "green") === k, run: () => this.setMask(k) })),
       "-", { label: this.showMask ? "Hide the mask (see the copper)" : "Show the mask", icon: this.showMask ? "eye-off" : "eye", run: () => this.toggleMask() }], { align: "end" });
+  }
+
+  // How the model catches the light: the solder mask as a glossy film over the copper, parts that throw a shadow on the
+  // board, and the light aimed at a board of this size.
+  finish(root) {
+    const THREE = this.T, size = this.box.getSize(new THREE.Vector3()), c = this.box.getCenter(new THREE.Vector3()), r = Math.max(size.x, size.z) * 0.75, done = new Set();
+    root.traverse((o) => {
+      if (!o.isMesh) return;
+      const part = this.partNodes.some((p) => isAncestor(p, o));
+      o.castShadow = part; o.receiveShadow = true;
+      for (const m of Array.isArray(o.material) ? o.material : [o.material]) if (m.color && !(this.maskMats || []).includes(m) && !done.has(m)) { done.add(m); surface(m); }
+    });
+    const s = this.sun;
+    s.position.copy(c).add(new THREE.Vector3(0.55, 1, 0.35).multiplyScalar(r * 2.2));
+    s.target.position.copy(c); s.target.updateMatrixWorld();
+    Object.assign(s.shadow.camera, { left: -r, right: r, top: r, bottom: -r, near: r * 0.2, far: r * 6 });
+    s.shadow.camera.updateProjectionMatrix();
+    s.shadow.normalBias = r * 0.0006;
   }
 
   setMask(k) {
     this.mask = k;
-    const m = MASKS.find((x) => x[0] === k);
+    const m = MASKS.find((x) => x[0] === (k || "green"));
     for (const mat of this.maskMats || []) {
-      if (m) mat.color.setHex(m[2]); else if (mat.userData.baseColor) mat.color.copy(mat.userData.baseColor);
-      if (mat.userData.baseRough === undefined) mat.userData.baseRough = mat.roughness;
-      mat.roughness = k === "matte-black" ? 0.92 : mat.userData.baseRough;
+      mat.color.setHex(m[2]);
+      mat.opacity = m[0] === "white" ? 0.95 : 0.88;
+      mat.roughness = k === "matte-black" ? 0.9 : 0.34;
+      mat.metalness = 0;
       mat.needsUpdate = true;
     }
     this.dirty();
@@ -488,7 +541,7 @@ export class Viewer3D {
       const f = this.partInfo(part.name);
       this.info.style.display = "flex";
       this.info.append(icon("microchip", 14), h("span.sl", `${part.name}${f ? "  " + f.val : ""}`),
-        f ? h("span", { style: { color: "var(--hud-muted)", fontSize: "11.5px" } }, f.lib.split(":").pop()) : null,
+        f ? h("span", { style: { color: "var(--hud-muted)", fontSize: "var(--fs-xs)" } }, f.lib.split(":").pop()) : null,
         h("button.tbtn", { onclick: () => this.ws.locate({ ref: part.name }), "data-tip": "Show on board" }, icon("circuit-board", 14)),
         h("button.tbtn", { onclick: () => { this.ws.show("bom"); this.ws.view("bom").probe([part.name], "3d"); }, "data-tip": "Show it in the BOM" }, icon("list", 14)),
         h("button.tbtn", { "data-tip": "Flag it", onclick: () => {

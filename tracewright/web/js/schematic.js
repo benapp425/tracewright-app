@@ -45,15 +45,15 @@ export class SchematicView {
     this.notes = []; this.showNotes = localStorage.getItem("tw.sch.notes") !== "0";
     this.notesBtn = h("button.tbtn" + (this.showNotes ? ".on" : ""), { onclick: () => this.toggleNotes(), "data-tip": "Design notes: the reasoning beside each part" },
       icon("message-square", 15), this.notesCount = h("span.tcount", ""));
-    this.undoBtn = h("button.tbtn", { onclick: () => schStep(this.ws, true), "data-tip": "Undo", "data-kbd": "mod+z", disabled: true }, icon("undo-2", 15));
-    this.redoBtn = h("button.tbtn", { onclick: () => schStep(this.ws, false), "data-tip": "Redo", "data-kbd": "mod+shift+z", disabled: true }, icon("redo-2", 15));
-    this.el.appendChild(h("div.viewer.paper", this.svg,
-      h("div.hud.tl", this.tabs),
-      h("div.hud.tr", h("div.hudbox", this.styleBtn, this.styleSep, h("div.findbox", icon("search", 13), this.findIn, this.findRes), h("div.tsep"),
+    this.undoBtn = h("button.tbtn.opt2", { onclick: () => schStep(this.ws, true), "data-tip": "Undo", "data-kbd": "mod+z", disabled: true }, icon("undo-2", 15));
+    this.redoBtn = h("button.tbtn.opt2", { onclick: () => schStep(this.ws, false), "data-tip": "Redo", "data-kbd": "mod+shift+z", disabled: true }, icon("redo-2", 15));
+    this.bar = [h("div.vt-l", this.tabs),               // shown in the workspace's toolbar
+      h("div.hudbox", this.styleBtn, this.styleSep, h("div.findbox", icon("search", 13), this.findIn, this.findRes), h("div.tsep"),
         this.undoBtn, this.redoBtn, h("div.tsep"), this.notesBtn, this.flagBtn, h("div.tsep"),
-        h("button.tbtn", { "data-tip": "Zoom out", onclick: () => this.zoom(1.4) }, icon("zoom-out", 15)),
-        h("button.tbtn", { "data-tip": "Zoom in", onclick: () => this.zoom(1 / 1.4) }, icon("zoom-in", 15)),
-        h("button.tbtn", { "data-tip": "Fit the sheet", "data-kbd": "f", onclick: () => this.fit() }, icon("scan", 15)))),
+        h("button.tbtn.opt2", { "data-tip": "Zoom out", onclick: () => this.zoom(1.4) }, icon("zoom-out", 15)),
+        h("button.tbtn.opt2", { "data-tip": "Zoom in", onclick: () => this.zoom(1 / 1.4) }, icon("zoom-in", 15)),
+        h("button.tbtn", { "data-tip": "Fit the sheet", "data-kbd": "f", onclick: () => this.fit() }, icon("scan", 15)))];
+    this.el.appendChild(h("div.viewer.paper", this.svg,
       this.hudTc, h("div.hud.bl", h("div.hudbox", this.info)), h("div.hud.br", this.selBar), this.tip, this.loading));
     this.viewer = this.el.firstChild;
     this.wireFind();
@@ -192,7 +192,7 @@ export class SchematicView {
     clear(this.tabs);
     const flagsOn = (s) => this.ws.review.forView("schematic", s.name_path).filter((f) => f.status === "open" || f.status === "sent").length;
     const name = (s) => s.name_path === "/" ? "Root" : s.name;
-    const count = (n) => n ? h("span.count", { style: { height: "15px", minWidth: "15px", fontSize: "10px" } }, String(n)) : null;
+    const count = (n) => n ? h("span.count", { style: { height: "15px", minWidth: "15px", fontSize: "var(--fs-2xs)" } }, String(n)) : null;
     this.tabs.classList.toggle("compact", !!this.compactTabs);
     if (this.compactTabs) {
       const i = Math.max(0, this.sheets.findIndex((s) => s.name_path === this.cur));
@@ -203,7 +203,7 @@ export class SchematicView {
         h("button.tbtn", { onclick: () => go(i - 1), "data-tip": "Previous sheet" }, icon("chevron-left", 14)),
         h("button.tbtn.sheet-pick", { onclick: (e) => menu(e.currentTarget, this.sheets.map((x) => ({ label: name(x), hint: flagsOn(x) ? `${flagsOn(x)} flags` : x.file,
           checked: x.name_path === this.cur, run: () => this.showSheet(x.name_path) }))), "data-tip": `${s ? s.file : ""} (sheet ${i + 1} of ${this.sheets.length})` },
-          h("span.ellipsis", s ? name(s) : ""), count(s ? flagsOn(s) : 0), h("span.n", `${i + 1}/${this.sheets.length}`), icon("chevron-down", 12)),
+          h("span.ellipsis.keep", s ? name(s) : ""), count(s ? flagsOn(s) : 0), h("span.n.keep", `${i + 1}/${this.sheets.length}`), icon("chevron-down", 12)),
         h("button.tbtn", { onclick: () => go(i + 1), "data-tip": "Next sheet" }, icon("chevron-right", 14)),
         others ? h("span.count.muted", { "data-tip": "Flags on the other sheets" }, String(others)) : null);
       return;
@@ -217,9 +217,9 @@ export class SchematicView {
 
   fitTabs() {
     if (this.compactTabs || !this.tabs.isConnected) return;
-    const r = this.tabs.getBoundingClientRect(), v = this.viewer.getBoundingClientRect();
-    if (!r.width || !v.width) return;
-    if (r.height > 44 || r.width > v.width - 380) { this.compactTabs = true; this.renderTabs(); }
+    const box = this.tabs.parentNode, v = this.viewer.getBoundingClientRect();
+    if (!box.clientWidth || !v.width) return;
+    if (this.tabs.offsetWidth > box.clientWidth + 1) { this.compactTabs = true; this.renderTabs(); }
     if (!this.tabsRO) {
       let lastW = v.width;
       this.tabsRO = new ResizeObserver(() => {
