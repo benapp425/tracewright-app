@@ -91,8 +91,7 @@ export class Workspace {
     this.runEl = h("div.runpill", { role: "button", tabindex: 0, "aria-label": "What Claude is doing", "data-tip": "Open the run monitor", onclick: () => this.mission(),
       onkeydown: (e) => { if (e.key === "Enter" && e.target === this.runEl) this.mission(); } });
     const guided = !!this.p.start_phase;
-    this.startBtn = guided ? btn("play", "Start design", { onclick: () => this.startDesign() }, "sm primary startbtn") : null;
-    this.peekBtn = guided ? btn("layout-grid", "Workspace", { onclick: () => this.peek(), "data-tip": "Look at the full workspace" }, "sm ghost peekbtn") : null;
+    this.peekBtn = guided ? btn("layout-grid", "Workspace", { onclick: () => this.peek(), "data-tip": "Look around the full workspace" }, "sm ghost peekbtn") : null;
     const bar = topbar([
       this.chatBtn,
       h("div.crumbs-top",
@@ -100,7 +99,7 @@ export class Workspace {
       this.placesEl,
     ], [
       this.runEl,
-      this.startBtn, this.peekBtn,
+      this.peekBtn,
       this.stageEl, this.checkEl, this.reviewBtn,
       state.info.server_mode ? btn("download", "Download", { onclick: () => this.download() }, "sm")
         : this.kicadBtn = h("div.kicadsplit",
@@ -213,25 +212,14 @@ export class Workspace {
     this.guidedPane = h("div.gdpane", this.guided.el);
     this.main.appendChild(this.guidedPane);
     this.root.classList.add("guided");
-    if (this.startBtn) this.startBtn.style.display = "none";
   }
 
-  guidedChanged(has, phase) {
-    this.root.classList.toggle("canvas-on", !!has);
-    if (this.startBtn) this.startBtn.style.display = phase === "ready" ? "" : "none";
-  }
-
-  async startDesign() {
-    const b = this.startBtn;
-    if (b) { b.disabled = true; b.classList.add("busy"); }
-    try { await api(`/api/projects/${enc(this.pid)}/start`, { body: {} }); }
-    catch (e) { toast(e.message, "error"); if (b) { b.disabled = false; b.classList.remove("busy"); } }
-  }
+  guidedChanged(has) { this.root.classList.toggle("canvas-on", !!has); }
 
   // a look at the full workspace during the intake (the canvas comes back with the same button)
   peek() {
     const on = this.root.classList.toggle("guided-peek");
-    if (this.peekBtn) clear(this.peekBtn).append(icon(on ? "sparkles" : "layout-grid", 14), h("span", on ? "Canvas" : "Workspace"));
+    if (this.peekBtn) clear(this.peekBtn).append(icon(on ? "sparkles" : "layout-grid", 14), h("span", on ? "Back to the plan" : "Workspace"));
     if (on) this.show(this.tab);
   }
 
@@ -242,8 +230,8 @@ export class Workspace {
       this.root.classList.remove("guided", "canvas-on", "guided-peek", "guided-out");
       this.guidedPane && this.guidedPane.remove();
       this.guided = null;
-      for (const b of [this.startBtn, this.peekBtn]) b && b.remove();
-      this.startBtn = this.peekBtn = null;
+      this.peekBtn && this.peekBtn.remove();
+      this.peekBtn = null;
       this.p.start_phase = null;
       this.show("overview");
       toast("Design started", "ok", 2200);

@@ -478,6 +478,7 @@ export class Chat {
   // The empty conversation: a line, and the next likely actions (each fills in the message to send).
   suggestions() {
     const p = this.ws.p;
+    if (p.start_phase) return;                       // planning: Claude asks, the plan beside the chat has the rest
     const acts = [];
     if (p.kind === "imported" || p.kind === "in_place") {
       acts.push(["search", "Review design", "Review this design (skill import-review): summarise it, run every check, and tell me what is verified, what looks wrong, and what needs the built board. Don't change anything yet."]);

@@ -80,8 +80,8 @@ def next_steps(p, board, bom, checks, sourcing, stock=None):
     tw = p.tw
     out = []
     ask = lambda text: {"kind": "chat", "text": text}
-    if not tw.has_sch():
-        out.append({"icon": "sparkles", "title": "Describe the board", "detail": "Claude writes the requirements and starts the schematic.",
+    if not tw.has_sch() or (not tw.has_pcb() and bom is not None and not bom.get("parts")):    # (a new project's sheet is empty)
+        out.append({"icon": "sparkles", "title": "Start the design", "detail": "Claude asks what it needs to know, then writes the requirements.",
                     "action": ask("Start the design from the brief: ask me only what changes the design, then write docs/requirements.md.")})
         return out
     if not tw.has_pcb():

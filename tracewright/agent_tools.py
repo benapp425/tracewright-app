@@ -1676,7 +1676,9 @@ def tool_list(rt, app):
          "for a connector, or x, y (its centre) for a block}], keepouts: [{label, "
          "x, y, w, h}], note} -- the board to scale before the schematic exists: mm from the top-left corner, y down, "
          "sizes the real footprints' (a block: the area its parts will need). The user can drag anything on it; what "
-         "they moved keeps their place (moved) -- ask before changing it. parts: {items: [{role, mpn, lcsc, package, "
+         "they moved, sized, added or removed stays so (moved, sized, added, gone) -- ask before changing it. Use the same "
+         "id for a thing in the diagram and on the floorplan: the app draws the diagram's links between them on the "
+         "board. parts: {items: [{role, mpn, lcsc, package, "
          "qty, why}]} -- the key parts (with LCSC codes; the app shows their stock and price). proposal: when the user "
          "asks you to suggest a layout -- {moves: [{id, x, y (a block, hole or keep-out) | edge, at (a connector), rot?, "
          "why: a few words}], replies: [{note: its number, text, outcome: followed | declined}], summary} -- drawn as "
@@ -1707,7 +1709,8 @@ def tool_list(rt, app):
         said = ("\nChecked against the user's picks -- tell the user now, plainly, with the fix (or change your plan):\n- " +
                 "\n- ".join(feasible.lines(new)) if new else "")
         return _text(f"canvas {args['section']} updated ({n} item{'s' if n != 1 else ''})" + said +
-                     (f"; kept where the user put them: {', '.join(kept)}" if kept else "") +
+                     (f"; kept as the user has them: {', '.join(kept)}" if kept else "") +
+                     (f"; left off, because the user removed them: {', '.join(sec['gone'])}" if sec.get("gone") else "") +
                      ("\nThe floorplan solver (not the user) checked it -- blocks inside the board and apart, connectors on "
                       "their edges:\n- " + "\n- ".join(solved) +
                       "\nTell the user about anything that does not fit, and what would." if solved else ""))

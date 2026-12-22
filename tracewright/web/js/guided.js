@@ -23,57 +23,96 @@ function measure(s, font) {
   return mctx.measureText(String(s)).width;
 }
 
+// The plan, step by step: what the board must do, what it is made of, how it is laid out, and its parts. Each step has
+// the whole panel; the one Claude has just written comes to the front unless you are looking at another on purpose.
+const STEPS = [["requirements", "Requirements"], ["diagram", "Blocks"], ["floorplan", "Floorplan"], ["parts", "Parts"]];
+
 export class GuidedCanvas {
   constructor(ws) {
     this.ws = ws; this.pid = ws.pid;
     this.el = h("div.gd");
     this.cv = {};
-    this.seen = new Set();
-    new ResizeObserver(() => { this.drawDiagram(); if (this.fpView && this.el.clientWidth) this.fpView.resize(this.el.clientWidth - 58); }).observe(this.el);
+    this.step = localStorage.getItem("tw.plan.step." + this.pid) || null; this.news = new Set();
+    new ResizeObserver(() => this.fit()).observe(this.el);
     this.load();
   }
 
   async load() {
-    try { this.set(await api(`/api/projects/${enc(this.pid)}/canvas`)); } catch (e) { /* drawn when the first update arrives */ }
+    try { this.set(await api(`/api/projects/${enc(this.pid)}/canvas`), true); } catch (e) { /* drawn when the first update arrives */ }
   }
 
-  set(cv) {
+  set(cv, first) {
+    const was = this.cv;
     this.cv = { ...this.cv, ...cv };
+    if (!first) {
+      const changed = STEPS.map(([k]) => k).filter((k) => this.filled(k) && JSON.stringify(this.cv[k]) !== JSON.stringify(was[k]));
+      const busy = this.el.contains(document.activeElement) || (this.fpView && this.fpView.drag) || Date.now() - (this.pickedAt || 0) < 45000;
+      for (const k of changed) if (k !== this.step) this.news.add(k);
+      if (changed.length && !changed.includes(this.step) && !busy) this.step = changed[changed.length - 1];
+      this.news.delete(this.step);
+    }
     this.render();
   }
 
-  get hasContent() {
+  filled(k) {
     const c = this.cv;
-    return !!((c.requirements && c.requirements.items && c.requirements.items.length) || (c.diagram && c.diagram.blocks && c.diagram.blocks.length) ||
-      (c.connectors && c.connectors.items && c.connectors.items.length) || (c.parts && c.parts.items && c.parts.items.length) ||
-      (c.floorplan && c.floorplan.board) || c.phase === "ready");
+    return k === "requirements" ? !!(c.requirements && c.requirements.items && c.requirements.items.length)
+      : k === "diagram" ? !!(c.diagram && c.diagram.blocks && c.diagram.blocks.length)
+      : k === "floorplan" ? !!(c.floorplan && c.floorplan.board)
+      : !!((c.parts && c.parts.items && c.parts.items.length) || (c.connectors && c.connectors.items && c.connectors.items.length));
+  }
+
+  get hasContent() { return STEPS.some(([k]) => this.filled(k)) || this.cv.phase === "ready"; }
+
+  go(k) {
+    this.step = k; this.pickedAt = Date.now(); this.news.delete(k);
+    localStorage.setItem("tw.plan.step." + this.pid, k);
+    this.render();
+  }
+
+  // one line under each step's name: what it holds now
+  brief(k) {
+    const c = this.cv;
+    if (!this.filled(k)) return "Not yet";
+    if (k === "requirements") return `${c.requirements.items.length} agreed`;
+    if (k === "diagram") return `${c.diagram.blocks.length} blocks`;
+    if (k === "floorplan") return `${c.floorplan.board.w} × ${c.floorplan.board.h} mm`;
+    const ps = (c.parts && c.parts.items) || [], cost = ps.reduce((t, p) => t + (p.price || 0) * (p.qty || 1), 0);
+    return ps.length ? `${ps.length} key parts${cost ? `, $${cost.toFixed(2)}` : ""}` : `${c.connectors.items.length} connectors`;
   }
 
   render() {
-    // the cards are drawn again on every change (a drop on the floorplan too): the page keeps its place
-    const sc = this.el.closest(".gdpane") || this.el.parentElement, top = sc ? sc.scrollTop : 0;
-    const fpFocus = !!(this.fpView && this.fpView.el.contains(document.activeElement));     // and the floorplan its keys
-    const c = this.cv, el = clear(this.el);
-    const cards = [];
-    if (c.feasibility && c.feasibility.length) cards.push(["feasibility", this.feasCard(c.feasibility)]);
-    if (c.phase === "ready" && c.plan) cards.push(["plan", this.startCard(c.plan)]);
-    if (c.requirements && c.requirements.items && c.requirements.items.length) cards.push(["requirements", this.reqCard(c.requirements)]);
-    if (c.diagram && c.diagram.blocks && c.diagram.blocks.length) cards.push(["diagram", this.diagramCard(c.diagram)]);
-    if (c.floorplan && c.floorplan.board) cards.push(["floorplan", this.floorplanCard(c.floorplan)]);
-    else this.fpView = null;
-    if (c.connectors && c.connectors.items && c.connectors.items.length) cards.push(["connectors", this.connCard(c.connectors, !!(c.floorplan && c.floorplan.board))]);
-    if (c.parts && c.parts.items && c.parts.items.length) cards.push(["parts", this.partsCard(c.parts)]);
-    for (const [k, card] of cards) {
-      if (!this.seen.has(k)) { card.classList.add("new"); this.seen.add(k); }
-      el.appendChild(card);
-    }
-    if (sc) sc.scrollTop = top;
+    const c = this.cv, fpFocus = !!(this.fpView && this.fpView.el.contains(document.activeElement));     // the floorplan keeps its keys
+    if (!this.step || !this.filled(this.step)) this.step = (STEPS.find(([k]) => this.filled(k)) || STEPS[0])[0];
+    const bad = this.fpView && this.fpView.bad ? this.fpView.bad.size : 0;
+    const steps = h("nav.gd-steps", { role: "tablist" }, STEPS.map(([k, t], i) => h("button.gd-step" + (k === this.step ? ".on" : "") + (this.filled(k) ? ".full" : ""),
+      { role: "tab", "data-step": k, "aria-selected": String(k === this.step), disabled: !this.filled(k) || undefined, onclick: () => this.go(k) },
+      h("span.gd-num", this.filled(k) ? icon("check", 11) : String(i + 1)), h("span.gd-st", h("b", t), h("em", this.brief(k))),
+      this.news.has(k) ? h("i.gd-new", { "data-tip": "Changed by Claude" }) : k === "floorplan" && bad ? h("i.gd-new.bad", { "data-tip": `${bad} overlapping` }) : null)));
+    const body = h("div.gd-body." + this.step);
+    const keep = this.body && this.body.dataset.step === this.step ? this.body.scrollTop : 0;
+    body.dataset.step = this.step;
+    if (this.step === "requirements") body.append(...[this.reqCard(c.requirements || { items: [] }), this.planCard(c.plan)].filter(Boolean));
+    else if (this.step === "diagram") body.append(this.diagramCard(c.diagram));
+    else if (this.step === "floorplan") body.append(this.floorplanCard(c.floorplan));
+    else body.append(...[c.parts && c.parts.items && c.parts.items.length ? this.partsCard(c.parts) : null, c.connectors && c.connectors.items && c.connectors.items.length ? this.connCard(c.connectors) : null].filter(Boolean));
+    this.body = body;
+    clear(this.el).append(...[steps, c.feasibility && c.feasibility.length ? this.feasCard(c.feasibility) : null, body, this.startBar(c)].filter(Boolean));
+    body.scrollTop = keep;
+    this.fit();
     if (fpFocus && this.fpView && this.fpView.el.isConnected) this.fpView.el.focus({ preventScroll: true });
     this.ws.guidedChanged && this.ws.guidedChanged(this.hasContent, c.phase);
   }
 
-  card(ic, title, sub, ...body) {
-    return h("section.gd-card", h("div.gd-h", h("span.gd-hi", icon(ic, 15)), h("b", title), sub ? h("span.gd-sub", sub) : null), ...body);
+  // the drawings sized for the panel as it is now
+  fit() {
+    if (this.step === "diagram") this.drawDiagram();
+    const st = this.stage;
+    if (this.step === "floorplan" && this.fpView && st && st.isConnected && st.clientWidth) this.fpView.resize(st.clientWidth - 24, Math.max(220, st.clientHeight - 92));
+  }
+
+  card(title, sub, ...body) {
+    return h("section.gd-card", title ? h("div.gd-h", h("h3", title), sub ? h("span.gd-sub", sub) : null) : null, ...body);
   }
 
   // ------------------------------------------------------------------ what cannot work, or is tight, as set
@@ -90,21 +129,29 @@ export class GuidedCanvas {
   }
 
   // ------------------------------------------------------------------ start
-  startCard(plan) {
-    const go = btn("play", "Start design", { onclick: async () => {
-      const bad = (this.cv.feasibility || []).filter((i) => i.level === "impossible");
+  // what Claude will do, once the plan is agreed
+  planCard(plan) {
+    if (!plan || !(plan.steps && plan.steps.length || plan.summary)) return null;
+    return this.card("What happens next", null, plan.summary ? h("p.gd-sum", plan.summary) : null,
+      plan.steps && plan.steps.length ? h("ol.gd-plan", plan.steps.map((s) => h("li", s))) : null);
+  }
+
+  // always in view: whether the plan is ready, and Start
+  startBar(c) {
+    const ready = c.phase === "ready", auto = c.run_mode !== "check_in";
+    const bad = (c.feasibility || []).filter((i) => i.level === "impossible");
+    const go = btn("play", "Start design", { disabled: !ready || undefined, onclick: async () => {
       if (bad.length && !await confirmDialog({ title: "Start with this unresolved?", ok: "Start anyway",
         text: bad.map((i) => `${i.what}: ${i.fix}`).join("\n") })) return;
       go.disabled = true; go.classList.add("busy");
       try { await api(`/api/projects/${enc(this.pid)}/start`, { body: {} }); }
       catch (e) { toast(e.message, "error"); go.disabled = false; go.classList.remove("busy"); }
     } }, "primary");
-    const auto = this.cv.run_mode !== "check_in";
-    return h("section.gd-card.gd-start", h("div.gd-h", h("span.gd-hi.ok", icon("circle-check", 15)), h("b", "Ready to design")),
-      plan.summary ? h("p.gd-sum", plan.summary) : null,
-      plan.steps && plan.steps.length ? h("ol.gd-plan", plan.steps.map((s) => h("li", s))) : null,
-      h("div.gd-go", go, h("span.gd-note", auto ? "Claude works through it on its own. Keep chatting to change the plan first."
-        : "Claude checks in after each stage. Keep chatting to change the plan first.")));
+    return h("div.gd-start" + (ready ? ".ready" : ""),
+      ready ? h("span.gd-ready", icon(bad.length ? "triangle-alert" : "circle-check", 15), bad.length ? "Something still needs fixing" : "The plan is ready") : h("span.gd-ready", h("span.spinner"), "Claude is working on the plan"),
+      h("span.gd-note", ready ? (auto ? "Change anything first. After Start, Claude works on its own." : "Change anything first. After Start, Claude checks in after each stage.")
+        : "Answer its questions in the chat. The plan fills in as you go."),
+      go);
   }
 
   // ------------------------------------------------------------------ requirements
@@ -120,7 +167,7 @@ export class GuidedCanvas {
     } }, h("summary", h("span", "Advanced"), sum), h("div.gd-advb"));
     const body = adv.lastChild;
     if (this.advOpen) adv.dispatchEvent(new Event("toggle"));
-    return this.card("list", "Requirements", null, h("div.gd-req", r.items.map((i) => h("div.gd-rq", h("span", i.label), h("b", i.value)))),
+    return this.card("Requirements", null, h("dl.gd-req", r.items.map((i) => h("div.gd-rq", h("dt", i.label), h("dd", i.value)))),
       this.styleRow(), adv);
   }
 
@@ -148,17 +195,27 @@ export class GuidedCanvas {
     const kinds = new Set((d.links || []).map((l) => l.kind || "signal"));
     const legend = kinds.size > 1 ? h("div.gd-legend", ["power", "bus", "signal"].filter((k) => kinds.has(k))
       .map((k) => h("span", h("i." + k), k === "power" ? "Power" : k === "bus" ? "Bus" : "Signal"))) : null;
-    return this.card("layout-grid", "Block diagram", `${d.blocks.length} blocks`, this.diagramBox, legend);
+    return h("section.gd-full", this.diagramBox, legend);
   }
 
-  // Laid out for the column's width, again when the width changes enough to change the rows.
+  // Laid out for the panel: of a few widths, the one that lets the drawing be largest; again when the panel changes.
   drawDiagram() {
     const box = this.diagramBox;
     if (!box || !this.diagram) return;
-    const cw = this.el.clientWidth, w = cw ? cw - 78 : 560;
-    if (box.dataset.w && Math.abs(w - Number(box.dataset.w)) < 20) return;
-    box.dataset.w = w;
-    box.innerHTML = diagramSVG(this.diagram, { width: w, measure });
+    const cw = this.el.clientWidth, w = cw ? Math.min(cw - 64, 1200) : 560, hh = Math.max(240, (this.body ? this.body.clientHeight : 0) - 110);
+    const was = (box.dataset.w || "0 0").split(" ").map(Number);
+    if (Math.abs(w - was[0]) < 20 && Math.abs(hh - was[1]) < 20) return;
+    box.dataset.w = `${w} ${hh}`;
+    let best = null;
+    for (const k of [1, 1.15, 1.3, 1.45]) {
+      const t = h("div", { html: diagramSVG(this.diagram, { width: w / k, measure }) }), g = t.querySelector("svg");
+      if (!g) continue;
+      const vb = (g.getAttribute("viewBox") || "").split(/\s+/).map(Number), z = Math.min(1.45, w / vb[2], hh / vb[3]);
+      if (!best || z > best.z + 0.04) best = { z, g, vb };
+    }
+    if (!best) return;
+    best.g.setAttribute("width", best.vb[2] * best.z); best.g.setAttribute("height", best.vb[3] * best.z);
+    clear(box).append(best.g);
   }
 
   // ------------------------------------------------------------------ floorplan
@@ -166,21 +223,26 @@ export class GuidedCanvas {
   floorplanCard(fp) {
     // movable during the setup, and after it until there is a board (then the board is where parts move)
     const editable = this.cv.phase !== "done" || !(this.ws.p && this.ws.p.has_pcb);
-    const opts = { pid: this.pid, editable, width: Math.max(320, (this.el.clientWidth || 600) - 58),
-      maxSize: (this.cv.constraints || {}).max_size_mm || null };
-    if (this.fpView) { Object.assign(this.fpView.opts, opts); this.fpView.set(fp); }
-    else this.fpView = new FloorplanView(fp, opts);
-    const n = (fp.items || []).length, moved = [...(fp.items || []), ...(fp.holes || [])].filter((o) => o.moved).length;
-    const bad = this.fpView.bad ? this.fpView.bad.size : 0;
-    const pr = this.cv.proposal;
-    let list = null;
-    this.fpView.setProposal(pr && pr.moves && pr.moves.length ? pr : null, () => this.render());
-    if (editable) list = this.suggestBox(fp, pr);
-    return this.card("layout-grid", "Floorplan", `${fp.board.w} × ${fp.board.h} mm`, this.fpView.el,
-      h("div.gd-fpnote", bad ? h("span.bad", `${bad} overlap${bad === 1 ? "s" : ""} or run${bad === 1 ? "s" : ""} off the board`) : null,
-        h("span", opts.editable ? `Drag to move, click to select: R turns, F puts it on the other side, L locks, arrows nudge${moved ? ` · ${moved} placed by you` : ""}. Claude follows what you place.`
-          : `${n} items. The board holds the layout now.`)),
-      fp.note ? h("div.gd-fpnote", fp.note) : null, list);
+    const opts = { pid: this.pid, editable, maxSize: (this.cv.constraints || {}).max_size_mm || null };
+    // what the block diagram joins, between things that are on the plan (matched by id, name or reference)
+    const items = fp.items || [], key = (t) => String(t || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+    const d = this.cv.diagram || {}, name = Object.fromEntries((d.blocks || []).map((b) => [b.id, b.label]));
+    const on = (id) => { const ks = [key(id), key(name[id])].filter(Boolean); const it = items.find((i) => [i.id, i.label, i.ref].some((v) => v && ks.includes(key(v)))); return it && it.id; };
+    const links = (d.links || []).map((l) => [on(l.from), on(l.to), l.kind]).filter(([a, b]) => a && b && a !== b);
+    const conns = (this.cv.connectors || {}).items || [];
+    opts.pinsOf = (it) => (conns.find((k) => (k.ref && k.ref === it.ref) || key(k.name) === key(it.label)) || {}).pins;
+    if (this.fpView) { Object.assign(this.fpView.opts, opts); this.fpView.links = links; this.fpView.set(fp); }
+    else this.fpView = new FloorplanView(fp, { ...opts, links, panel: true, width: 640, maxHeight: 420 });
+    const v = this.fpView, pr = this.cv.proposal;
+    v.setProposal(pr && pr.moves && pr.moves.length ? pr : null, () => this.render());
+    const all = [...items, ...(fp.holes || [])], moved = all.filter((o) => o.moved).length, bad = v.bad ? v.bad.size : 0;
+    const tool = (ic, tip, on_, fn, dis) => h("button.tbtn" + (on_ ? ".on" : ""), { "data-tip": tip, disabled: dis || undefined, onclick: fn }, icon(ic, 14));
+    this.stage = h("div.gd-stage", v.el,
+      h("div.gd-fpnote", bad ? h("span.bad", icon("triangle-alert", 12), `${bad} overlapping or off the board`) : null,
+        h("span", editable ? `Drag things into place${moved ? `. ${moved} placed by you` : ""}` : `${items.length} items. The board holds the layout now.`), fp.note ? h("span", fp.note) : null,
+        h("div.grow"), links.length ? tool("cable", "Show what is connected", v.showLinks, () => { v.showLinks = !v.showLinks; localStorage.setItem("tw.fp.links", v.showLinks ? "1" : "0"); this.render(); }) : null,
+        editable ? tool("undo-2", "Undo (⌘Z)", false, () => v.undo(), !v.undone.length) : null, editable ? tool("redo-2", "Redo (⇧⌘Z)", false, () => v.again(), !v.redo.length) : null));
+    return h("section.gd-fp", this.stage, h("aside.gd-side", editable ? this.suggestBox(fp, pr) : null, v.panel));
   }
 
   // Let Claude suggest a layout, with notes; its suggestion as ghosts on the floorplan, each move with why, a reply to
@@ -230,7 +292,7 @@ export class GuidedCanvas {
   }
 
   // ------------------------------------------------------------------ connectors
-  connCard(c, planned) {
+  connCard(c) {
     const list = h("div.gd-conns", c.items.map((k) => {
       const pins = k.pins || [];
       const open = h("details.gd-conn", h("summary", h("b", k.ref ? `${k.ref} · ${k.name}` : k.name), h("span", k.type || ""),
@@ -238,7 +300,7 @@ export class GuidedCanvas {
         pins.length ? h("div.gd-pins", pins.map((p) => h("div.gd-pin", h("span", p.n), h("b", p.signal || "—")))) : null);
       return open;
     }));
-    return this.card("plug", "Connectors", `${c.items.length}`, planned ? null : h("div.gd-sketch", { html: boardSketch(c) }), list);
+    return this.card("Connectors", `${c.items.length}`, this.filled("floorplan") ? null : h("div.gd-sketch", { html: boardSketch(c) }), list);
   }
 
   // ------------------------------------------------------------------ live BOM
@@ -258,7 +320,7 @@ export class GuidedCanvas {
         h("span.gd-price", it.price != null ? `$${Number(it.price).toFixed(it.price < 1 ? 3 : 2)}` : ""));
     });
     const foot = priced ? h("div.gd-total", h("span", `Parts for one board (${priced} of ${p.items.length} priced)`), h("b", `$${total.toFixed(2)}`)) : null;
-    return this.card("list", "Parts", `${p.items.length} key parts · live from JLC`, h("div.gd-parts", rows), foot);
+    return this.card("Key parts", "Stock and price from JLC", h("div.gd-parts", rows), foot);
   }
 }
 

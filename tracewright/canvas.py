@@ -118,6 +118,13 @@ def _num(v, lo=None, hi=None, default=None):
     return round(x, 2)
 
 
+MINE = ("added", "sized", "named")                    # the user added it, sized it, named it
+
+
+def _mine(o):
+    return {k: True for k in MINE if o.get(k)}
+
+
 def clean_floorplan(data):
     b = data.get("board") if isinstance(data.get("board"), dict) else {}
     W = _num(b.get("w"), 5, 500, 50.0)
@@ -130,7 +137,7 @@ def clean_floorplan(data):
         d = _num(o.get("d"), 1, 10, 3.2)
         holes.append({"id": _s(o.get("id") or o.get("ref") or f"H{i + 1}", 16), "ref": _s(o.get("ref"), 12),
                       "x": _num(o.get("x"), d / 2, W - d / 2, d), "y": _num(o.get("y"), d / 2, H - d / 2, d), "d": d,
-                      "moved": bool(o.get("moved")), "locked": bool(o.get("locked"))})
+                      "moved": bool(o.get("moved")), "locked": bool(o.get("locked")), **_mine(o)})
     items, ids = [], set()
     for o in data.get("items") or []:
         if not isinstance(o, dict):
@@ -142,7 +149,7 @@ def clean_floorplan(data):
         w, h = _num(o.get("w"), 1, W * 2, 8.0), _num(o.get("h"), 1, H * 2, 6.0)
         it = {"id": iid, "label": _s(o.get("label") or iid, 40), "ref": _s(o.get("ref"), 12),
               "kind": o.get("kind") if o.get("kind") in KINDS else ("connector" if o.get("edge") in EDGES[:4] else "other"),
-              "w": w, "h": h, "note": _s(o.get("note"), 80), "moved": bool(o.get("moved")), "locked": bool(o.get("locked"))}
+              "w": w, "h": h, "note": _s(o.get("note"), 80), "moved": bool(o.get("moved")), "locked": bool(o.get("locked")), **_mine(o)}
         if o.get("side") in ("top", "bottom"):
             it["side"] = o["side"]
         if o.get("edge") in EDGES[:4]:
@@ -162,8 +169,10 @@ def clean_floorplan(data):
             keepouts.append({"id": _s(o.get("id") or f"K{i + 1}", 16), "label": _s(o.get("label"), 40),
                              "x": _num(o.get("x"), 0, W, W / 2), "y": _num(o.get("y"), 0, H, H / 2),
                              "w": _num(o.get("w"), 0.5, W, 5.0), "h": _num(o.get("h"), 0.5, H, 5.0), "rot": _rot(o.get("rot")),
-                             "moved": bool(o.get("moved")), "locked": bool(o.get("locked"))})
+                             "moved": bool(o.get("moved")), "locked": bool(o.get("locked")), **_mine(o)})
     out = {"board": board, "holes": holes[:12], "items": items[:24], "keepouts": keepouts[:8], "note": _s(data.get("note"), 200)}
+    if data.get("gone"):
+        out["gone"] = [_s(x, 32) for x in data["gone"] if x][-24:]              # what the user took off it
     if isinstance(data.get("solved"), dict):
         out["solved"] = {"lines": [_s(x, 200) for x in data["solved"].get("lines") or []][:12], "at": data["solved"].get("at")}
     return out
@@ -178,9 +187,17 @@ def _rot(v):
 
 
 def _keep_moves(old, new):
-    """What the user moved, turned or locked keeps the user's place when Claude sends the floorplan again."""
+    """What the user moved, turned, locked, sized or named stays so when Claude sends the floorplan again; what they
+    added stays on it, and what they took off it stays off."""
     if not old:
         return new
+    gone = set(old.get("gone") or [])
+    if gone:
+        new["gone"] = sorted(gone)
+    for ls in ("items", "holes", "keepouts"):
+        new[ls] = [o for o in new.get(ls) or [] if o.get("id") not in gone]
+        have = {o.get("id") for o in new[ls]}
+        new[ls] += [dict(o) for o in old.get(ls) or [] if o.get("added") and o["id"] not in have]
     every = lambda fp: (fp.get("items") or []) + (fp.get("holes") or []) + (fp.get("keepouts") or [])
     before = {o["id"]: o for o in every(old) if o.get("moved") or o.get("locked")}
     for o in every(new):
@@ -193,9 +210,69 @@ def _keep_moves(old, new):
                 o[k] = was[k]
         o["moved"] = bool(was.get("moved"))
         o["locked"] = bool(was.get("locked"))
+        o |= _mine(was)
+        for k in (("w", "h", "d") if was.get("sized") else ()) + (("label",) if was.get("named") else ()):
+            if k in was:
+                o[k] = was[k]
     if (old.get("board") or {}).get("moved"):
         new["board"] = {**new["board"], "w": old["board"]["w"], "h": old["board"]["h"], "moved": True}
     return new
+
+
+def _edit(fp, what):
+    """What the side panel changes: {add: {kind: connector | block | hole | keepout}}, {remove: id}, or a thing's own size
+    or name ({id, w, h}, {id, d}, {id, label}). Returns the line for Claude, or None when it is none of these."""
+    b = fp["board"]
+    if isinstance(what.get("add"), dict):
+        k = what["add"].get("kind")
+        lists = {"hole": "holes", "keepout": "keepouts", "connector": "items", "block": "items"}
+        if k not in lists:
+            raise ValueError("add: connector, block, hole or keepout")
+        used = {o.get("id") for ls in ("items", "holes", "keepouts") for o in fp.get(ls) or []}
+        stem = {"hole": "H", "keepout": "K", "connector": "conn", "block": "block"}[k]
+        n = next(i for i in range(1, 99) if f"{stem}{i}" not in used)
+        o = {"id": f"{stem}{n}", "moved": True, "added": True}
+        if k == "hole":
+            o |= {"x": b["w"] / 2, "y": b["h"] / 2, "d": 3.2}
+        elif k == "keepout":
+            o |= {"x": b["w"] / 2, "y": b["h"] / 2, "w": min(12, b["w"] / 2), "h": min(8, b["h"] / 2), "label": "Keep-out"}
+        elif k == "connector":
+            o |= {"kind": "connector", "label": f"Connector {n}", "edge": "bottom", "at": b["w"] / 2, "w": 8, "h": 6}
+        else:
+            o |= {"kind": "other", "label": f"Block {n}", "x": b["w"] / 2, "y": b["h"] / 2, "w": 10, "h": 8}
+        fp.setdefault(lists[k], []).append(o)
+        return f"floorplan: the user added {'an' if k[0] in 'aeiou' else 'a'} {k} ({o['id']})"
+    every = [(ls, o) for ls in ("items", "holes", "keepouts") for o in fp.get(ls) or []]
+    if what.get("remove"):
+        hit = next(((ls, o) for ls, o in every if o.get("id") == str(what["remove"])), None)
+        if not hit:
+            raise ValueError(f"no {what['remove']} on the floorplan")
+        fp[hit[0]].remove(hit[1])
+        if not hit[1].get("added"):
+            fp["gone"] = [*(fp.get("gone") or []), hit[1]["id"]]
+        return f"floorplan: the user removed {hit[1].get('ref') or hit[1].get('label') or hit[1]['id']}"
+    keys = set(what) - {"id"}
+    if what.get("id") and keys and keys <= {"w", "h", "d", "label"}:
+        o = next((o for _, o in every if o.get("id") == str(what["id"])), None)
+        if o is None:
+            raise ValueError(f"no {what['id']} on the floorplan")
+        name = o.get("ref") or o.get("label") or o["id"]
+        said = []
+        if "label" in what:
+            o["label"] = _s(what["label"], 40) or o.get("label") or o["id"]
+            o["named"] = True
+            said.append(f"named {name} \u201c{o['label']}\u201d")
+        if "d" in what and "d" in o:
+            o["d"] = _num(what["d"], 1, 10, o["d"])
+            said.append(f"made {name} {o['d']:g} mm across")
+        if ("w" in what or "h" in what) and "w" in o:
+            o["w"], o["h"] = _num(what.get("w"), 0.5, 500, o["w"]), _num(what.get("h"), 0.5, 500, o["h"])
+            said.append(f"made {name} {o['w']:g} x {o['h']:g} mm")
+        o["moved"] = True
+        if {"w", "h", "d"} & keys:
+            o["sized"] = True
+        return "floorplan: the user " + " and ".join(said) if said else None
+    return None
 
 
 def move(root, what):
@@ -207,8 +284,17 @@ def move(root, what):
         fp = d.get("floorplan")
         if not fp:
             raise ValueError("there is no floorplan yet")
+        line = _edit(fp, what)
+        if line:
+            fp.pop("solved", None)
+            d["floorplan"] = clean_floorplan(fp) | ({"board": fp["board"]} if fp["board"].get("moved") else {})
+            d["updated"] = time.time()
+            _save(root, {k: v for k, v in d.items() if v is not None})
+            return d, line
         if isinstance(what.get("board"), dict):
             b = fp["board"]
+            if "radius" in what["board"]:
+                b["radius"] = _num(what["board"]["radius"], 0, min(b["w"], b["h"]) / 2, b.get("radius") or 0)
             b["w"] = _num(what["board"].get("w"), 5, 500, b["w"])
             b["h"] = _num(what["board"].get("h"), 5, 500, b["h"])
             b["moved"] = True

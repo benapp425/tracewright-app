@@ -58,6 +58,45 @@ def suggested_placement_on_the_board():
     asyncio.run(go())
 
 
+@test
+def floorplan_edits_from_the_side_panel_hold():
+    """The side panel's edits (add, remove, size, name) are saved, said to Claude in words, and still there when Claude
+    sends its plan again: what was added stays on it, what was removed stays off, sizes and names stay the user's."""
+    from tracewright import canvas
+    p = fixture_copy("floorplan-panel")
+    plan = {"board": {"w": 50, "h": 35, "radius": 1}, "holes": [{"id": "H1", "x": 4, "y": 4, "d": 3.2}, {"id": "H2", "x": 46, "y": 4, "d": 3.2}],
+            "items": [{"id": "usb", "ref": "J1", "label": "USB-C", "edge": "left", "at": 17.5, "w": 9.6, "h": 6.3},
+                      {"id": "mcu", "label": "MCU", "kind": "mcu", "x": 30, "y": 20, "w": 12, "h": 10},
+                      {"id": "power", "label": "Power", "kind": "power", "x": 14, "y": 27, "w": 10, "h": 8}], "keepouts": []}
+    canvas.update(p.root, "floorplan", plan)
+    find = lambda cv, i: next((o for k in ("items", "holes", "keepouts") for o in cv["floorplan"][k] if o["id"] == i), None)
+    said = []
+    for kind, iid in (("connector", "conn1"), ("block", "block1"), ("hole", "H3"), ("keepout", "K1")):
+        cv, line = canvas.move(p.root, {"add": {"kind": kind}})
+        assert find(cv, iid)["added"] and iid in line, (kind, line)
+        said.append(line)
+    cv, line = canvas.move(p.root, {"id": "mcu", "w": 14, "h": 11})
+    assert (find(cv, "mcu")["w"], find(cv, "mcu")["h"]) == (14, 11) and "14 x 11 mm" in line, line
+    cv, line = canvas.move(p.root, {"id": "conn1", "label": "Battery"})
+    assert find(cv, "conn1")["label"] == "Battery" and "Battery" in line, line
+    cv, line = canvas.move(p.root, {"id": "H1", "d": 2.2})
+    assert find(cv, "H1")["d"] == 2.2 and "2.2 mm across" in line, line
+    cv, line = canvas.move(p.root, {"remove": "power"})
+    assert find(cv, "power") is None and "removed Power" in line, line
+    canvas.move(p.root, {"remove": "K1"})                                            # added, then removed: nothing to remember
+    cv = canvas.update(p.root, "floorplan", plan)                                     # Claude's plan, unchanged
+    fp = cv["floorplan"]
+    assert {i["id"] for i in fp["items"]} == {"usb", "mcu", "conn1", "block1"} and not fp["keepouts"], fp
+    assert fp["gone"] == ["power"] and find(cv, "conn1")["label"] == "Battery", fp
+    assert (find(cv, "mcu")["w"], find(cv, "mcu")["h"], find(cv, "H1")["d"]) == (14, 11, 2.2) and find(cv, "H3"), fp
+    for bad in ({"add": {"kind": "banana"}}, {"remove": "nothing"}, {"id": "nothing", "w": 3}):
+        try:
+            canvas.move(p.root, bad)
+            raise AssertionError(f"accepted {bad}")
+        except ValueError:
+            pass
+
+
 @test(needs=("kicad",))
 def floorplan_from_the_start_to_the_board():
     """The guided start's floorplan: validated and kept on the board; what the user drags keeps its place when

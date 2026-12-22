@@ -86,9 +86,13 @@ export class FloorplanView {
     this.tip = h("div.fp-tip", { style: { display: "none" } });
     this.bar = h("div.fp-bar", { style: { display: "none" } });
     this.el.append(this.tip, this.bar);
+    this.links = opts.links || [];                   // [[id, id]]: what is joined to what, drawn as thin lines
+    this.showLinks = localStorage.getItem("tw.fp.links") !== "0";
+    this.undone = []; this.redo = [];
+    this.panel = opts.panel ? h("div.fp-panel") : null;
     if (this.opts.editable && this.opts.pid) {
       this.solveBtn = h("button.btn.sm.fp-solve", { onclick: () => this.solve(), "data-tip": "Fit everything on the board without overlaps. What you placed or locked stays" },
-        icon("layout-grid", 13), "Solve");
+        icon("layout-grid", 13), "Fit everything");
       this.el.appendChild(this.solveBtn);
     }
     this.view = "both";                               // which side is shown: top | bottom | both
@@ -135,7 +139,11 @@ export class FloorplanView {
     finally { this.solveBtn.disabled = false; }
   }
 
-  resize(width) { if (Math.abs(width - this.opts.width) > 12) { this.opts.width = width; this.draw(); } }
+  resize(width, height) {
+    if (Math.abs(width - this.opts.width) <= 12 && (!height || Math.abs(height - this.opts.maxHeight) <= 12)) return;
+    this.opts.width = width; if (height) this.opts.maxHeight = height;
+    this.draw();
+  }
 
   // everything that can be picked, by id
   find(id) {
@@ -151,17 +159,20 @@ export class FloorplanView {
     const W = fp.board.w, H = fp.board.h;
     const edgeConns = (fp.items || []).filter((it) => it.edge);
     const sideW = (e) => Math.max(0, ...edgeConns.filter((c) => c.edge === e).map((c) => nameW(connName(c))));
-    const ML = Math.max(78, sideW("left") + 16), MR = Math.max(78, sideW("right") + 16);
+    // while something is dragged the drawing keeps its place, whichever edge the names move to
+    const held = this.drag && this.drag.what.kind !== "board" ? this.frame : null;
+    const ML = held ? held.ML : Math.max(34, sideW("left") + 16), MR = held ? held.MR : Math.max(44, sideW("right") + 40);
     const S0 = Math.max(1, (width - ML - MR) / W);
-    const MT = 30 + ROW * (labelRows(edgeConns, "top", W, H, S0) - 1), MB = 34 + ROW * (labelRows(edgeConns, "bottom", W, H, S0) - 1);
-    const S = this.S = this.fixedS || Math.max(1, Math.min((width - ML - MR) / W, (maxHeight - MT - MB) / H));
+    const MT = held ? held.MT : 30 + ROW * (labelRows(edgeConns, "top", W, H, S0) - 1), MB = held ? held.MB : 34 + (edgeConns.some((c) => c.edge === "bottom") ? ROW * labelRows(edgeConns, "bottom", W, H, S0) : 0);
+    const S = this.S = held ? held.S : this.fixedS || Math.max(1, Math.min((width - ML - MR) / W, (maxHeight - MT - MB) / H));
     this.ox = ML; this.oy = MT;
+    this.frame = { ML, MR, MT, MB, S };
     const vw = W * S + ML + MR, vh = H * S + MT + MB;
     const X = (x) => this.ox + x * S, Y = (y) => this.oy + y * S;
     const svg = this.svg = el("svg", { viewBox: `0 0 ${vw} ${vh}`, width: vw, height: vh, class: "fp-svg" });
     if (this.fixedS && this.renderK) {                // sizing the board: the drawing keeps its scale and its place
-      svg.style.width = vw * this.renderK + "px"; svg.style.maxWidth = "none"; svg.style.height = vh * this.renderK + "px";
-      svg.style.margin = "0"; svg.style.marginLeft = this.renderLeft + "px";
+      Object.assign(svg.style, { width: vw * this.renderK + "px", maxWidth: "none", height: vh * this.renderK + "px", margin: "0",
+        position: "absolute", left: this.renderAt[0] + (this.renderAt[2] - ML) * this.renderK + "px", top: this.renderAt[1] + (this.renderAt[3] - MT) * this.renderK + "px" });
     }
     // the grid, every 5 mm
     const grid = el("g", { class: "fp-grid" });
@@ -180,11 +191,13 @@ export class FloorplanView {
     svg.appendChild(boardRect);
     svg.appendChild(grid);
     // dimensions
-    svg.appendChild(el("text", { x: X(W / 2), y: Y(H) + 24, class: "fp-dim" }, `${fmt(W)} mm`));
-    // the height beside the board, out past any connector's name on that side
-    const rightNames = (fp.items || []).some((it) => it.edge === "right");
-    const hx = rightNames ? X(W) + MR - 10 : X(W) + 22;
-    svg.appendChild(el("text", { x: hx, y: Y(H / 2), class: "fp-dim v", transform: `rotate(90 ${hx} ${Y(H / 2)})` }, `${fmt(H)} mm`));
+    const dy = Y(H) + MB - 12, hx = X(W) + MR - 12;      // past any connector's name on that side
+    const wt = nameW(`${fmt(W)} mm`) / 2 + 6, ht = nameW(`${fmt(H)} mm`) / 2 + 6;
+    const dim = (d) => svg.appendChild(el("path", { d, class: "fp-dl" }));
+    if (W * S > wt * 2 + 16) dim(`M${X(0)} ${dy - 5}v10M${X(0)} ${dy}H${X(W / 2) - wt}M${X(W / 2) + wt} ${dy}H${X(W)}M${X(W)} ${dy - 5}v10`);
+    if (H * S > ht * 2 + 16) dim(`M${hx - 5} ${Y(0)}h10M${hx} ${Y(0)}V${Y(H / 2) - ht}M${hx} ${Y(H / 2) + ht}V${Y(H)}M${hx - 5} ${Y(H)}h10`);
+    svg.appendChild(el("text", { x: X(W / 2), y: dy + 4, class: "fp-dim" }, `${fmt(W)} mm`));
+    svg.appendChild(el("text", { x: hx, y: Y(H / 2) + 4, class: "fp-dim v", transform: `rotate(90 ${hx} ${Y(H / 2)})` }, `${fmt(H)} mm`));
     // keep-outs first (areas), then blocks largest first so a small one is never buried, connectors, holes on top
     for (const k of fp.keepouts || []) svg.appendChild(this.keepout(k));
     const rects = [];
@@ -203,8 +216,12 @@ export class FloorplanView {
       }
     }
     this.bad = bad;
+    if (this.showLinks && this.links.length) svg.appendChild(this.linkLines(W, H));
     for (const [it, rc] of rects) svg.appendChild(this.item(it, rc, bad.has(it.id)));
+    if (this.guides) for (const [v, x] of this.guides) svg.appendChild(v ? el("line", { x1: X(x), y1: Y(0) - 8, x2: X(x), y2: Y(H) + 8, class: "fp-guide" })
+      : el("line", { x1: X(0) - 8, y1: Y(x), x2: X(W) + 8, y2: Y(x), class: "fp-guide" }));
     svg.appendChild(this.connLabels(conns, W, H));
+    svg.appendChild(this.smallNames(rects));
     for (const ho of fp.holes || []) svg.appendChild(this.hole(ho));
     if (this.proposal) svg.appendChild(this.ghosts(W, H));
     // the corner handle: drag to size the board
@@ -222,6 +239,123 @@ export class FloorplanView {
     this.caption.style.display = said.length ? "" : "none";
     this.renderBar();
     this.renderSides();
+    if (this.panel && !this.drag) this.renderPanel();
+  }
+
+  // ------------------------------------------------------------------ the side panel: the board, or what is picked
+  renderPanel() {
+    const act = document.activeElement;
+    if (this.panel.contains(act) && act.tagName === "INPUT") { this.panelLater = true; return; }      // not under someone's typing
+    const box = this.panel, f = this.selId ? this.find(this.selId) : null, fp = this.fp, ed = this.opts.editable;
+    box.replaceChildren();
+    const num = (label, value, on, attrs = {}) => {
+      const i = h("input", { type: "number", step: "0.5", value: fmt(value), disabled: !ed || undefined, "aria-label": label, ...attrs,
+        onkeydown: (e) => { e.stopPropagation(); if (e.key === "Enter") i.blur(); } });
+      i.addEventListener("change", () => { const v = parseFloat(i.value); if (isFinite(v)) on(v); });
+      i.addEventListener("blur", () => { if (this.panelLater) { this.panelLater = false; setTimeout(() => this.renderPanel(), 0); } });
+      return h("label.fp-n", h("span", label), i, h("em", "mm"));
+    };
+    const sect = (title, ...kids) => h("section.fp-s", title ? h("h4", title) : null, ...kids);
+    if (!f) {
+      const b = fp.board;
+      const size = (k, v) => { const w = k === "w" ? v : b.w, hh = k === "h" ? v : b.h; this.sizeBoard(clamp(w, 5, 500), clamp(hh, 5, 500)); };
+      box.append(sect("Board", h("div.fp-row", num("Width", b.w, (v) => size("w", v)), num("Height", b.h, (v) => size("h", v))),
+        h("div.fp-row", num("Corners", b.radius || 0, (v) => this.patch({ board: { w: b.w, h: b.h, radius: Math.max(0, v) } }), { min: 0 }), h("span.fp-n.none"))));
+      if (ed) box.append(sect("Add", h("div.fp-add", [["connector", "Connector", "plug"], ["block", "Block", "microchip"], ["hole", "Hole", "circle"], ["keepout", "Keep-out", "circle-minus"]]
+        .map(([k, t, ic]) => h("button.fp-addb", { onclick: () => this.add(k) }, icon(ic, 14), h("span", t))))));
+      const row = (kind, it, name, note) => h("button.fp-li" + (this.bad.has(it.id) ? ".bad" : ""), { onclick: () => { this.select(it.id); this.el.focus({ preventScroll: true }); } },
+        h("i." + kind), h("span.ellipsis", name), it.locked ? icon("lock", 11) : null, h("em", note));
+      const conns = (fp.items || []).filter((i) => i.edge), blks = (fp.items || []).filter((i) => !i.edge);
+      if (conns.length) box.append(sect("Connectors", conns.map((i) => row("conn", i, connName(i), i.edge))));
+      if (blks.length) box.append(sect("Blocks", blks.map((i) => row(i.kind || "other", i, i.label || i.id, `${fmt(i.w)} × ${fmt(i.h)}`))));
+      const rest = [...(fp.holes || []).map((i) => ["hole", i, i.ref || i.id, `${fmt(i.d)} mm`]), ...(fp.keepouts || []).map((i) => ["ko", i, i.label || "Keep-out", `${fmt(i.w)} × ${fmt(i.h)}`])];
+      if (rest.length) box.append(sect("Holes and keep-outs", rest.map((a) => row(...a))));
+      return;
+    }
+    const it = f.it, W = fp.board.w, H = fp.board.h;
+    const name = h("input.fp-name", { value: it.label || it.ref || it.id, disabled: !ed || f.kind === "hole" || undefined, "aria-label": "Name",
+      onkeydown: (e) => { e.stopPropagation(); if (e.key === "Enter") name.blur(); }, onchange: () => this.patch({ id: it.id, label: name.value.trim() }) });
+    box.append(h("div.fp-ph", h("button.tbtn", { "data-tip": "Back to the board (Esc)", onclick: () => this.select(null) }, icon("arrow-left", 14)),
+      f.kind === "hole" ? h("b", it.ref || "Hole") : name, it.ref && f.kind !== "hole" ? h("span.fp-ref", it.ref) : null));
+    if (this.bad.has(it.id)) box.append(h("div.fp-warn", icon("triangle-alert", 13), "Overlaps something, or runs off the board"));
+    if (f.kind === "hole") box.append(sect("Size", h("div.fp-row", num("Diameter", it.d, (v) => this.patch({ id: it.id, d: v }), { min: 1, max: 10 }), h("span.fp-n.none"))));
+    else box.append(sect("Size", h("div.fp-row", num("Width", it.w, (v) => this.patch({ id: it.id, w: v, h: it.h }), { min: 0.5 }), num(f.kind === "conn" ? "Depth" : "Height", it.h, (v) => this.patch({ id: it.id, w: it.w, h: v }), { min: 0.5 }))));
+    if (f.kind === "conn") {
+      const span = it.edge === "left" || it.edge === "right" ? H : W;
+      box.append(sect("Position", h("div.seg.fp-seg", ["left", "top", "right", "bottom"].map((e) => h("button" + (it.edge === e ? ".on" : ""), { disabled: !ed || undefined, onclick: () => {
+        const sp = e === "left" || e === "right" ? H : W; this.patch({ id: it.id, edge: e, at: clamp(it.at / span * sp, 0, sp) }); } }, e[0].toUpperCase() + e.slice(1)))),
+        h("div.fp-row", num("Along", it.at ?? span / 2, (v) => this.patch({ id: it.id, edge: it.edge, at: clamp(v, 0, span) })), h("span.fp-n.none"))));
+    } else box.append(sect("Position", h("div.fp-row", num("X", it.x, (v) => this.patch({ id: it.id, x: clamp(v, 0, W), y: it.y })), num("Y", it.y, (v) => this.patch({ id: it.id, x: it.x, y: clamp(v, 0, H) })))));
+    if (f.kind === "conn" || f.kind === "blk") box.append(sect("Side", h("div.seg.fp-seg", ["top", "bottom"].map((v) => h("button" + (sideOf(it) === v ? ".on" : ""), { disabled: !ed || undefined, onclick: () => { if (sideOf(it) !== v) this.flip(); } }, v === "top" ? "Top" : "Bottom")))));
+    const pins = this.opts.pinsOf && f.kind === "conn" ? this.opts.pinsOf(it) : null;
+    if (pins && pins.length) box.append(sect("Pins", h("div.fp-pins", pins.map((p, i) => h("div", h("em", String(p.n ?? i + 1)), h("span", p.signal || String(p)))))));
+    if (it.note) box.append(h("p.fp-notes", it.note));
+    if (ed) box.append(h("div.fp-acts",
+      f.kind !== "hole" ? h("button.btn.sm", { onclick: () => this.rotate(), "data-tip": "Turn (R)" }, icon("rotate-cw", 13), "Turn") : null,
+      h("button.btn.sm" + (it.locked ? ".on" : ""), { onclick: () => this.toggleLock(), "data-tip": it.locked ? "Claude may move it again (L)" : "Claude keeps it here (L)" }, icon(it.locked ? "lock" : "lock-open", 13), it.locked ? "Locked" : "Lock"),
+      h("div.grow"), h("button.btn.sm.ghost.danger", { onclick: () => this.remove(), "data-tip": "Remove it (Delete)" }, icon("trash-2", 13))));
+  }
+
+  sizeBoard(w, hh) {
+    const b = this.fp.board;
+    const holes = (this.fp.holes || []).map((o) => ({ id: o.id, x: clamp(o.x > b.w / 2 ? w - (b.w - o.x) : o.x, o.d / 2, w - o.d / 2), y: clamp(o.y > b.h / 2 ? hh - (b.h - o.y) : o.y, o.d / 2, hh - o.d / 2) }));
+    return this.patch({ board: { w, h: hh }, holes });
+  }
+
+  // one change, saved; the plan as it was before is kept for Undo
+  async patch(body) {
+    if (!this.opts.pid) return;
+    const was = JSON.stringify(this.fp);
+    try {
+      const r = await api(`/api/projects/${enc(this.opts.pid)}/canvas/floorplan`, { method: "PATCH", body });
+      this.kept(was);
+      if (r.floorplan) this.set(r.floorplan);
+      return r.floorplan;
+    } catch (e) { toast(e.message, "error"); this.draw(); }
+  }
+
+  kept(was) { this.undone.push(was); if (this.undone.length > 40) this.undone.shift(); this.redo = []; }
+
+  async step(from, to) {
+    const was = from.pop();
+    if (!was) return;
+    to.push(JSON.stringify(this.fp));
+    try { const r = await api(`/api/projects/${enc(this.opts.pid)}/canvas/floorplan/solve`, { body: { restore: JSON.parse(was) } }); this.set(r.floorplan); }
+    catch (e) { toast(e.message, "error"); }
+  }
+  undo() { return this.step(this.undone, this.redo); }
+  again() { return this.step(this.redo, this.undone); }
+
+  async add(kind) {
+    const ids = new Set([...(this.fp.items || []), ...(this.fp.holes || []), ...(this.fp.keepouts || [])].map((o) => o.id));
+    const fp = await this.patch({ add: { kind } });
+    const made = fp && [...(fp.items || []), ...(fp.holes || []), ...(fp.keepouts || [])].find((o) => !ids.has(o.id));
+    if (made) { this.select(made.id); this.el.focus({ preventScroll: true }); }
+  }
+
+  async remove() {
+    const id = this.selId;
+    if (!id) return;
+    this.selId = null;
+    await this.patch({ remove: id });
+    toast("Removed", "ok", 5000, { label: "Undo", run: () => this.undo() });
+  }
+
+  // lines between things that are joined, by the block diagram: short lines mean short tracks
+  linkLines(W, H) {
+    const g = el("g", { class: "fp-links" }), S = this.S;
+    const mid = (id) => {
+      const f = this.find(id);
+      if (!f || f.kind === "hole" || f.kind === "ko") return null;
+      const r = f.kind === "conn" ? connectorRect(f.it, W, H) : blockRect(f.it);
+      return [r[0] + r[2] / 2, r[1] + r[3] / 2];
+    };
+    for (const [a, b, kind] of this.links) {
+      const p = mid(a), q = mid(b);
+      if (p && q) g.appendChild(el("line", { x1: this.ox + p[0] * S, y1: this.oy + p[1] * S, x2: this.ox + q[0] * S, y2: this.oy + q[1] * S,
+        class: (kind || "") + (this.selId && (a === this.selId || b === this.selId) ? " on" : "") }));
+    }
+    return g;
   }
 
   // Top / Bottom / Both: which side of the board is shown (what is on the other side drawn faint)
@@ -289,8 +423,9 @@ export class FloorplanView {
       const W = this.fp.board.w, H = this.fp.board.h;
       const seg = it.edge === "left" ? [0, y, 0, y + hh] : it.edge === "right" ? [W, y, W, y + hh] : it.edge === "top" ? [x, 0, x + w, 0] : [x, H, x + w, H];
       g.appendChild(el("line", { x1: X(seg[0]), y1: Y(seg[1]), x2: X(seg[2]), y2: Y(seg[3]), class: "fp-mouth" }));
+      g.appendChild(this.pins(it, [x, y, w, hh]));
     } else {
-      const fits = w * S > 34 && hh * S > 16;
+      const fits = this.named(it, w, hh);
       if (fits) {                                     // the name wrapped onto as many lines as the block has room for
         const lines = wrap(name, Math.max(3, Math.floor((w * S - 6) / 6.6)), Math.max(1, Math.floor((hh * S - 6) / 13)));
         const noteRoom = it.note && hh * S > 34 + 13 * (lines.length - 1);
@@ -305,6 +440,47 @@ export class FloorplanView {
       `${sideOf(it) === "bottom" ? "\nOn the bottom side" : ""}` +
       `${it.locked ? "\nLocked: Claude keeps it here" : it.moved ? "\nPlaced by you" : ""}${bad ? "\nOverlaps something or runs off the board" : ""}`));
     if (this.opts.editable && !off) this.dragBy(g, { kind: it.edge ? "conn" : "blk", it });
+    return g;
+  }
+
+  // whether a block has the room for its name inside, whole
+  named(it, w, hh) {
+    const longest = Math.max(...String(it.label || it.id).split(/\s+/).map((t) => t.length));
+    return w * this.S > 34 && hh * this.S > 16 && longest * 6.6 <= w * this.S + 4;
+  }
+
+  // a connector's pads along its inner side: as many as it has pins, where the pinout is known
+  pins(it, [x, y, w, hh]) {
+    const S = this.S, side = it.edge === "left" || it.edge === "right", len = side ? hh : w, dep = side ? w : hh;
+    const known = this.opts.pinsOf && this.opts.pinsOf(it), g = el("g", { class: "fp-pins-m" });
+    let n = known && known.length ? known.length : Math.round(len / 2.54);
+    const rows = n > 8 && n % 2 === 0 && dep > 3.5 ? 2 : 1;
+    n = Math.max(1, Math.min(Math.ceil(n / rows), Math.floor(len * S / 5)));
+    const p = Math.min(len * 0.86 / n, 2.54), sz = Math.max(1.6, Math.min(p * 0.5, 1) * S);
+    for (let r = 0; r < rows; r++) for (let i = 0; i < n; i++) {
+      const a = len / 2 + (i - (n - 1) / 2) * p, d = dep - Math.min(1.1, dep * 0.25) - r * Math.min(2.54, dep * 0.35);
+      const [cx, cy] = it.edge === "left" ? [x + d, y + a] : it.edge === "right" ? [x + w - d, y + a] : it.edge === "top" ? [x + a, y + d] : [x + a, y + hh - d];
+      g.appendChild(el("rect", { x: this.ox + cx * S - sz / 2, y: this.oy + cy * S - sz / 2, width: sz, height: sz, rx: sz * 0.2 }));
+    }
+    return g;
+  }
+
+  // a block too small to hold its name: the name beside it, on the first side that is clear
+  smallNames(rects) {
+    const S = this.S, g = el("g", { class: "fp-small" }), taken = rects.map(([, r]) => r);
+    for (const ho of this.fp.holes || []) taken.push([ho.x - ho.d / 2 - 1, ho.y - ho.d / 2 - 1, ho.d + 2, ho.d + 2]);
+    for (const [it, [x, y, w, hh]] of rects) {
+      if (it.edge || this.named(it, w, hh)) continue;
+      const t = it.label || it.id, tw = nameW(t) / S, th = 13 / S, cx = x + w / 2, cy = y + hh / 2;
+      const spots = [[cx - tw / 2, y + hh + 2 / S], [cx - tw / 2, y - th - 2 / S], [x + w + 3 / S, cy - th / 2], [x - tw - 3 / S, cy - th / 2]];
+      const at = spots.find(([a, b]) => a >= 0 && b >= 0 && a + tw <= this.fp.board.w && b + th <= this.fp.board.h && !taken.some((r) => overlaps([a, b, tw, th], r)));
+      if (!at) {
+        if (w * S > 34 && hh * S > 16) g.appendChild(el("text", { x: this.ox + cx * S, y: this.oy + cy * S + 4, class: "fp-bl" }, wrap(t, Math.max(3, Math.floor((w * S - 6) / 6.6)), 1)[0]));
+        continue;
+      }
+      taken.push([at[0], at[1], tw, th]);
+      g.appendChild(el("text", { x: this.ox + (at[0] + tw / 2) * S, y: this.oy + at[1] * S + 10.5, class: "fp-bl" }, t));
+    }
     return g;
   }
 
@@ -378,7 +554,7 @@ export class FloorplanView {
 
   // the bar over the selected item: turn it, lock it
   renderBar() {
-    const bar = this.bar, f = this.selId && this.opts.editable ? this.find(this.selId) : null;
+    const bar = this.bar, f = this.selId && this.opts.editable && !this.panel ? this.find(this.selId) : null;      // the side panel has the same
     bar.replaceChildren();
     if (!f) { bar.style.display = "none"; return; }
     const it = f.it;
@@ -400,7 +576,9 @@ export class FloorplanView {
   }
 
   key(e) {
-    if (!this.opts.editable || !this.selId || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (!this.opts.editable) return;
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") { e.preventDefault(); e.stopPropagation(); e.shiftKey ? this.again() : this.undo(); return; }
+    if (!this.selId || e.metaKey || e.ctrlKey || e.altKey) return;
     const f = this.find(this.selId);
     if (!f) return;
     const k = e.key;
@@ -408,6 +586,7 @@ export class FloorplanView {
     else if (k === "f" || k === "F") this.flip();
     else if (k === "l" || k === "L") this.toggleLock();
     else if (k === "Escape") this.select(null);
+    else if (k === "Delete" || k === "Backspace") this.remove();
     else if (k.startsWith("Arrow")) {
       const step = e.shiftKey ? 5 : 0.5;
       const dx = k === "ArrowLeft" ? -step : k === "ArrowRight" ? step : 0, dy = k === "ArrowUp" ? -step : k === "ArrowDown" ? step : 0;
@@ -478,6 +657,7 @@ export class FloorplanView {
 
   async save(body, it, start) {
     if (!this.opts.pid) return;
+    if (it && start) this.kept(this.before(it, start));
     try {
       const r = await api(`/api/projects/${enc(this.opts.pid)}/canvas/floorplan`, { method: "PATCH", body });
       if (r.floorplan) this.set(r.floorplan);
@@ -500,13 +680,16 @@ export class FloorplanView {
         this.fixedS = this.S;
         const r = this.svg.getBoundingClientRect();
         this.renderK = r.width / this.svg.viewBox.baseVal.width;
-        this.renderLeft = r.left - this.el.getBoundingClientRect().left;
+        const er = this.el.getBoundingClientRect();
+        this.renderAt = [r.left - er.left, r.top - er.top, this.ox, this.oy];      // the board's own corner stays put
+        this.el.style.minHeight = er.height + "px";
       }
       this.el.classList.add("dragging");
       const move = (ev) => {
         const p = this.toMM(ev), dx = p[0] - d.p0[0], dy = p[1] - d.p0[1];
         if (!d.moved && Math.hypot(dx * this.S, dy * this.S) < 3) return;
         d.moved = true;
+        d.free = ev.altKey;
         if (what.it) this.selId = what.it.id;
         this.preview(d, p, dx, dy);
       };
@@ -514,7 +697,7 @@ export class FloorplanView {
         document.removeEventListener("pointermove", move);
         document.removeEventListener("pointerup", up);
         document.removeEventListener("pointercancel", up);
-        this.drag = null; this.fixedS = null; this.renderK = null;
+        this.drag = null; this.fixedS = null; this.renderK = null; this.el.style.minHeight = "";
         this.el.classList.remove("dragging");
         this.tip.style.display = "none";
         if (d.moved) this.drop(d);
@@ -531,6 +714,27 @@ export class FloorplanView {
     const r = this.svg.getBoundingClientRect(), vb = this.svg.viewBox.baseVal;
     const sx = vb.width / (r.width || 1), sy = vb.height / (r.height || 1);
     return [((e.clientX - r.left) * sx - this.ox) / this.S, ((e.clientY - r.top) * sy - this.oy) / this.S];
+  }
+
+  // its middle or an edge in line with another thing's, or with the board's middle: it settles there, and a line shows
+  // with what (hold Option to place it freely)
+  align(it, kind, W, H, free) {
+    this.guides = null;
+    if (free) return;
+    const near = 5 / this.S, out = [];
+    const box = (o, k) => k === "hole" ? [o.x - o.d / 2, o.y - o.d / 2, o.d, o.d] : k === "conn" ? connectorRect(o, W, H) : blockRect(o);
+    const others = [];
+    for (const o of this.fp.items || []) if (o.id !== it.id) others.push(box(o, o.edge ? "conn" : "blk"));
+    for (const o of this.fp.holes || []) if (o.id !== it.id) others.push(box(o, "hole"));
+    for (const ax of [0, 1]) {
+      const me = box(it, kind), at = [me[ax] + me[ax + 2] / 2, me[ax], me[ax] + me[ax + 2]];
+      const lines = [[(ax ? H : W) / 2, 0]];
+      for (const b of others) { const m = b[ax] + b[ax + 2] / 2; lines.push([m, 0], [b[ax], 1], [b[ax], 2], [b[ax] + b[ax + 2], 1], [b[ax] + b[ax + 2], 2]); }
+      let best = null;
+      for (const [v, i] of lines) { const d = v - at[i]; if (Math.abs(d) <= near && (!best || Math.abs(d) < Math.abs(best[0]) - 1e-6)) best = [d, v]; }
+      if (best) { it[ax ? "y" : "x"] = Math.round((it[ax ? "y" : "x"] + best[0]) * 100) / 100; out.push([ax === 0, best[1]]); }
+    }
+    this.guides = out.length ? out : null;
   }
 
   // where the dragged thing would land, drawn as it goes
@@ -555,6 +759,7 @@ export class FloorplanView {
     } else {
       const m = d.what.kind === "hole" ? it.d / 2 : 0;
       it.x = clamp(snap(d.start.x + dx), m, W - m); it.y = clamp(snap(d.start.y + dy), m, H - m);
+      this.align(it, d.what.kind, W, H, d.free);
       label = `x ${fmt(it.x)}  y ${fmt(it.y)} mm`;
     }
     this.draw();
@@ -565,8 +770,17 @@ export class FloorplanView {
     this.tip.style.top = (r.top - er.top + (this.oy + p[1] * this.S) * r.height / vb.height - 28) + "px";
   }
 
+  // the plan as it was before one thing changed
+  before(it, start) {
+    const was = JSON.parse(JSON.stringify(this.fp));
+    for (const ls of ["items", "holes", "keepouts"]) for (const [i, o] of (was[ls] || []).entries()) if (o.id === it.id) was[ls][i] = { ...start };
+    return JSON.stringify(was);
+  }
+
   async drop(d) {
+    this.guides = null;
     const it = d.what.it;
+    if (this.opts.pid) this.kept(it ? this.before(it, d.start) : JSON.stringify({ ...this.fp, board: { ...this.fp.board, ...d.start }, holes: d.holes || this.fp.holes }));
     const body = d.what.kind === "board" ? { board: { w: this.fp.board.w, h: this.fp.board.h }, holes: (this.fp.holes || []).map((o) => ({ id: o.id, x: o.x, y: o.y })) }
       : d.what.kind === "conn" ? { id: it.id, edge: it.edge, at: it.at }
       : { id: it.id, x: it.x, y: it.y, ...(d.what.kind !== "hole" && it.rot != null ? { rot: it.rot } : {}) };

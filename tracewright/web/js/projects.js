@@ -223,74 +223,67 @@ export class ProjectsPage {
 
   // ------------------------------------------------------------------ a new project
   // pre: {name, brief, layers, assembly} from a design idea
+  // What to build, in words; everything else has an answer already and is one click away
   newDialog(pre = {}) {
-    const name = h("input", { placeholder: "Untitled board", autofocus: true, value: pre.name || "" });
-    const brief = h("textarea", { placeholder: "What it does, power, interfaces, key parts, size and quantity", style: { minHeight: "170px" }, value: pre.brief || "" });
+    const brief = h("textarea.np-brief", { placeholder: "A USB-C powered sensor node with an ESP32-C3, a temperature and humidity sensor and a small OLED. About 40 × 30 mm, five assembled boards.",
+      autofocus: true, value: pre.brief || "", "aria-label": "What the board does" });
+    const name = h("input.np-name", { placeholder: "Name it, or leave this to the description", value: pre.name || "", "aria-label": "Project name" });
     const prefs = (state.auth && state.auth.user && state.auth.user.prefs) || {};
     let layers = pre.layers || 2, fab = (state.info.settings && state.info.settings.fab_house) || "jlcpcb", mode = prefs.run_mode || "autonomous";
-    let flow = prefs.workflow || localStorage.getItem("tw.workflow") || "guided";
+    const flow = prefs.workflow || localStorage.getItem("tw.workflow") || "guided";
     const seg = (vals, get, set) => {
       const el = h("div.seg");
-      const draw = () => { clear(el); for (const [v, label] of vals) el.appendChild(h("button" + (get() === v ? ".on" : ""), { type: "button", onclick: () => { set(v); draw(); } }, label)); };
+      const draw = () => { clear(el); for (const [v, label] of vals) el.appendChild(h("button" + (get() === v ? ".on" : ""), { type: "button", "aria-pressed": String(get() === v), onclick: () => { set(v); draw(); } }, label)); };
       draw();
       return el;
     };
-    const sw = (checked) => { const i = h("input", { type: "checkbox", checked }); return [i, h("label.switch", i, h("span.track"))]; };
-    const [assembly, asw] = sw(pre.assembly !== false), [start, ssw] = sw(true);
-    const modes = h("div.col", { style: { gap: "6px" } });
-    const drawModes = () => {
-      clear(modes);
-      for (const [v, t, d, ic] of [["autonomous", "Autonomous", "Questions first, then Claude completes the design.", "zap"],
-                                   ["check_in", "Step by step", "Claude waits for your approval after each stage.", "messages-square"]])
-        modes.appendChild(h("div.choice" + (mode === v ? ".on" : ""), { onclick: () => { mode = v; drawModes(); } },
-          h("input", { type: "radio", checked: mode === v, name: "mode" }), h("div.grow", h("div.ct.row", icon(ic, 14), t), h("div.cd", d))));
-    };
-    drawModes();
-    const flowHint = h("span");
-    const flowSeg = seg([["guided", "Guided"], ["classic", "Classic"]], () => flow, (v) => { flow = v; paintFlow(); });
-    const paintFlow = () => { flowHint.textContent = flow === "guided" ? "Chat first, with a live canvas and a Start button" : "Opens the full workspace";
-      flowSeg.style.opacity = start.checked ? "" : ".45"; flowSeg.style.pointerEvents = start.checked ? "" : "none"; };
-    start.addEventListener("change", paintFlow);
-    paintFlow();
-    const create = async () => {
-      if (!brief.value.trim() && !name.value.trim()) { toast("Add a name or a description", "warn"); return; }
-      okb.disabled = true; okb.lastChild.textContent = "Creating…";
+    const assembly = h("input", { type: "checkbox", checked: pre.assembly !== false, onchange: () => sum() });
+    const modeHint = h("span.np-hint");
+    const modeSeg = seg([["autonomous", "On its own"], ["check_in", "Step by step"]], () => mode, (v) => { mode = v; hint(); });
+    const hint = () => { modeHint.textContent = mode === "autonomous" ? "Claude asks its questions first, then designs the whole board." : "Claude waits for your approval after each stage."; };
+    hint();
+    const create = async (start) => {
+      if (!brief.value.trim() && !name.value.trim()) { toast(start ? "Say what the board should do" : "Give the project a name", "warn"); (start ? brief : name).focus(); return; }
+      const b = start ? okb : emptyb;
+      okb.disabled = emptyb.disabled = true; b.classList.add("busy");
       try {
         const lim = Object.fromEntries(Object.entries(limits).filter(([, v]) => v != null));
         const s = await api("/api/projects", { body: { name: name.value || firstLine(brief.value), brief: brief.value, layers, fab_house: fab,
           ...(Object.keys(lim).length ? { constraints: lim } : {}),
-          assembly: assembly.checked, start: start.checked, run_mode: mode, workflow: flow } });
+          assembly: assembly.checked, start, run_mode: mode, workflow: flow } });
         m.close();
         go("p/" + enc(s.id));
-      } catch (e) { toast(e.message, "error"); okb.disabled = false; okb.lastChild.textContent = "Create project"; }
+      } catch (e) { toast(e.message, "error"); okb.disabled = emptyb.disabled = false; b.classList.remove("busy"); }
     };
-    const okb = btn("plus", "Create project", { onclick: create }, "primary");
-    // Advanced: preset limits, each Claude's to decide until you give it a value
+    const okb = btn("sparkles", "Plan the board", { onclick: () => create(true), "data-kbd": "mod+enter" }, "primary");
+    const emptyb = h("button.btn.ghost", { onclick: () => create(false), "data-tip": "A project to work in yourself, or to start later" }, "Create empty");
+    // what is known already: layers, the fab, limits; each Claude's to decide or as usual until set
     const limits = {};
-    const limSum = h("span.small.muted", limitsSummary(limits));
+    const said = h("span.np-said");
+    const FABS = { jlcpcb: "JLCPCB", pcbway: "PCBWay", oshpark: "OSH Park" };
+    const sum = () => { const l = limitsSummary(limits); said.textContent = `${layers} layers, ${FABS[fab] || fab}${assembly.checked ? ", assembled" : ", boards only"}${Object.values(limits).some((v) => v != null) ? `, ${l}` : ""}`; };
+    sum();
     const adv = h("details.np-adv", { ontoggle: async (e) => {
       if (!e.target.open || advBody.firstChild) return;
       try {
         advBody.appendChild(limitsForm((await limitOptions()).filter((o) => o.key !== "layers"), limits, (k, v) => {   // layers: above
           if (v == null) delete limits[k]; else limits[k] = v;
-          limSum.textContent = limitsSummary(limits);
+          sum();
         }));
       } catch (er) { advBody.appendChild(h("div.small.muted", er.message)); }
-    } }, h("summary", h("span", "Advanced"), limSum), h("div.np-advb"));
+    } }, h("summary", h("b", "Board and limits"), said),
+      h("div.np-basics",
+        h("label.np-f", h("span", "Layers"), seg([2, 4, 6, 8, 10, 12].map((n) => [n, String(n)]), () => layers, (v) => { layers = v; sum(); })),
+        h("label.np-f", h("span", "Made at"), seg(Object.entries(FABS), () => fab, (v) => { fab = v; sum(); })),
+        h("label.np-f", h("span", "Assembled"), h("label.switch", assembly, h("span.track")))),
+      h("div.np-advb"));
     const advBody = adv.lastChild;
-    const m = modal({ title: "New project", icon: "circuit-board", cls: "wide",
-      body: [
-        h("div.field", h("label", "Name"), name),
-        h("div.field", h("label", "Description"), brief, h("div.hint", "Claude asks about anything that's missing."), adv),
-        h("div.opts", { style: { marginBottom: "16px" } },
-          h("span.small.muted", "Layers"), seg([2, 4, 6, 8, 10, 12].map((n) => [n, String(n)]), () => layers, (v) => layers = v),
-          h("span.small.muted", { style: { marginLeft: "6px" } }, "Fab"), seg([["jlcpcb", "JLCPCB"], ["pcbway", "PCBWay"], ["oshpark", "OSH Park"]], () => fab, (v) => fab = v),
-          h("label.row.small", { style: { marginLeft: "6px", cursor: "pointer" } }, asw, "Assembly")),
-        h("div.field", h("label", "Workflow"), modes),
-        h("div.row", { style: { margin: "4px 0 6px", gap: "12px" } }, h("label.row", { style: { cursor: "pointer" } }, ssw, h("span", "Start designing now")),
-          flowSeg, h("span.small.muted", { style: { minWidth: 0 } }, flowHint))],
-      actions: [h("span.small.faint.grow.row", kbd("mod+enter"), "to create"), h("button.btn", { onclick: () => m.close() }, "Cancel"), okb] });
-    m.box.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); create(); } });
+    const m = modal({ title: "What are you building?", cls: "wide np",
+      body: [brief, h("p.np-note", "What it does, what powers it, what plugs in, any parts, size or quantity you have in mind. Claude asks about the rest."), name, adv,
+        h("div.np-mode", h("b", "How Claude works"), modeSeg, modeHint)],
+      actions: [emptyb, h("div.grow"), h("button.btn", { onclick: () => m.close() }, "Cancel"), okb] });
+    m.box.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); create(true); } });
+    setTimeout(() => brief.focus(), 30);
   }
 
   // ------------------------------------------------------------------ an import

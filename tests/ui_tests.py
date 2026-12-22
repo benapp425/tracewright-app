@@ -54,6 +54,11 @@ class Server:
                                      headers={"Content-Type": "application/json", "Origin": self.url.rstrip("/")})
         return json.loads(urllib.request.urlopen(req, timeout=120).read())
 
+    def patch(self, path, body):
+        req = urllib.request.Request(self.url + path, data=json.dumps(body).encode(), method="PATCH",
+                                     headers={"Content-Type": "application/json", "Origin": self.url.rstrip("/")})
+        return json.loads(urllib.request.urlopen(req, timeout=60).read())
+
     def get(self, path):
         return json.loads(urllib.request.urlopen(self.url + path, timeout=60).read())
 
@@ -169,6 +174,7 @@ async def new_project_offers_every_layer_count(t):
 @test
 async def home_draws_at_once_while_the_list_loads(t):
     # no saved list: placeholder cards while the server's list is on its way, then the projects
+    await t.page.wait("localStorage.getItem('tw.projects')", 15)                  # the page before has finished loading
     await t.page.js("localStorage.removeItem('tw.projects'); 1")
     await t.page.intercept("*/api/projects")
     await t.page.call("Page.navigate", url=t.s.url)
@@ -314,6 +320,13 @@ DEMO_FLOORPLAN = {
     "keepouts": [{"label": "logo", "x": 40, "y": 29, "w": 8, "h": 5}], "note": ""}
 
 
+async def plan_step(page, name, ready="1"):
+    """Open one of the plan's steps (requirements, diagram, floorplan, parts) and wait for what it should show."""
+    await page.wait(f"document.querySelector('.gd-step[data-step={name}]:not([disabled])')", 20)
+    await page.js(f"document.querySelector('.gd-step[data-step={name}]').click(); 1")
+    await page.wait(f"document.querySelector('.gd-step.on[data-step={name}]') && ({ready})", 10)
+
+
 async def fp_drag(page, target, to_mm):
     """Drag a floorplan item (data-id, or the board's corner) to a spot given in board millimetres, once the
     drawing has stopped moving (it redraws when its column settles)."""
@@ -353,7 +366,7 @@ async def floorplan_drag_to_place(t):
                    "plan": {"summary": "The demo board.", "steps": ["Schematic", "Board"]}}, f)
     try:
         await t.page.goto(t.s.url + f"#/p/{t.pid}")
-        await t.page.wait("document.querySelector('.fp-svg .fp-board')", 20)
+        await plan_step(t.page, "floorplan", "document.querySelector('.fp-svg .fp-board')")
         n = await t.page.js("({conn: document.querySelectorAll('.fp-item.conn').length, blk: document.querySelectorAll('.fp-item.blk').length, "
                             "holes: document.querySelectorAll('.fp-hole').length, dims: [...document.querySelectorAll('.fp-dim')].map((e) => e.textContent)})")
         check(n["conn"] == 2 and n["blk"] == 2 and n["holes"] == 4 and n["dims"] == ["50 mm", "35 mm"], n)
@@ -409,16 +422,19 @@ async def floorplan_turn_lock_nudge_and_keepouts(t):
     item = lambda iid: next(i for i in cv()["items"] + cv()["holes"] + cv()["keepouts"] if i.get("id") == iid)
     try:
         await t.page.goto(t.s.url + f"#/p/{t.pid}")
-        await t.page.wait("document.querySelector('.fp-svg .fp-board')", 20)
-        # the page settled, then scrolled down to the floorplan at the bottom
-        await asyncio.sleep(1.0)
-        top = await t.page.js("(() => { const sc = document.querySelector('.gdpane'); sc.scrollTop = sc.scrollHeight; return sc.scrollTop; })()")
-        check(top > 200, f"the setup page did not scroll ({top})")
-        await asyncio.sleep(0.3)
-        top = await t.page.js("document.querySelector('.gdpane').scrollTop")
+        # reading the requirements, scrolled down: a change to the plan from elsewhere marks its step and leaves the page be
+        await plan_step(t.page, "requirements", "document.querySelectorAll('.gd-rq').length === 30")
+        top = await t.page.js("(() => { const sc = document.querySelector('.gd-body'); sc.scrollTop = 300; return sc.scrollTop; })()")
+        check(top > 200, f"the requirements did not scroll ({top})")
+        t.s.patch(f"api/projects/{t.pid}/canvas/floorplan", {"id": "power", "x": 13, "y": 26})
+        await t.page.wait("document.querySelector('.gd-step[data-step=floorplan] .gd-new')", 10)
+        now = await t.page.js("document.querySelector('.gd-body.requirements').scrollTop")
+        check(abs(now - top) < 2, f"the page jumped from {top} to {now}")
+        await plan_step(t.page, "floorplan", "document.querySelector('.fp-svg .fp-board')")
+        await asyncio.sleep(0.4)
         await fp_click(t.page, "mcu")
-        check(await t.page.js("!!document.querySelector('.fp-item.sel[data-id=mcu]') && document.querySelector('.fp-bar').style.display !== 'none'"),
-              "a click does not select the block or show its bar")
+        check(await t.page.js("!!document.querySelector('.fp-item.sel[data-id=mcu]') && !!document.querySelector('.fp-panel .fp-ph')"),
+              "a click does not select the block or show it in the side panel")
         await t.page.key("r")
         await asyncio.sleep(0.6)
         m = item("mcu")
@@ -434,9 +450,6 @@ async def floorplan_turn_lock_nudge_and_keepouts(t):
             await t.page.key("ArrowRight")
         await asyncio.sleep(0.9)
         check(abs(item("mcu")["x"] - (x0 + 2)) <= 0.01, (x0, item("mcu")))
-        # the scroll held through every redraw
-        now = await t.page.js("document.querySelector('.gdpane').scrollTop")
-        check(abs(now - top) < 2, f"the page jumped from {top} to {now}")
         # a connector turns in place: across its edge, and back (dragging takes it to another edge)
         await fp_click(t.page, "usb")
         await t.page.key("r")
@@ -449,8 +462,6 @@ async def floorplan_turn_lock_nudge_and_keepouts(t):
         await fp_drag(t.page, "K1", (36, 27))
         k = item("K1")
         check(abs(k["x"] - 36) <= 0.5 and abs(k["y"] - 27) <= 0.5 and k["moved"], k)
-        now = await t.page.js("document.querySelector('.gdpane').scrollTop")
-        check(abs(now - top) < 2, f"the page jumped after a drop from {top} to {now}")
         await t.shot("floorplan-turned")
     finally:
         with open(cfgp, "w") as f:
@@ -560,7 +571,7 @@ async def floorplan_two_sided(t):
     item = lambda iid: next(i for i in cv()["items"] if i.get("id") == iid)
     try:
         await t.page.goto(t.s.url + f"#/p/{t.pid}")
-        await t.page.wait("document.querySelector('.fp-svg .fp-board') && document.querySelector('.fp-sides')", 20)
+        await plan_step(t.page, "floorplan", "document.querySelector('.fp-svg .fp-board') && document.querySelector('.fp-sides')")
         await asyncio.sleep(1.0)                             # the page settles (the floorplan redraws as its column sizes)
         check(await t.page.js("document.querySelector('.fp-item[data-id=caps]').classList.contains('bad')"),
               "two blocks on one side, one over the other, are not flagged")
@@ -1025,7 +1036,7 @@ async def suggested_layout_as_ghosts(t):
                    "replies": [{"note": 1, "text": "Moved it up 6 mm.", "outcome": "followed"}]}}, f)
     try:
         await t.page.goto(t.s.url + f"#/p/{t.pid}")
-        await t.page.wait("document.querySelectorAll('.fp-svg .fp-ghost').length === 2", 20)
+        await plan_step(t.page, "floorplan", "document.querySelectorAll('.fp-svg .fp-ghost').length === 2")
         txt = await t.page.js("document.querySelector('.gd-suggest').innerText")
         check("near the top, as asked" in txt and "Followed: Moved it up 6 mm." in txt and "Take all of it" in txt, txt)
         await t.shot("suggested-layout")
@@ -1410,7 +1421,7 @@ async def floorplan_solve_and_names(t):
         json.dump({"floorplan": bad}, f)                   # as Claude might once have written it: not solved
     try:
         await t.page.goto(t.s.url + f"#/p/{t.pid}")
-        await t.page.wait("document.querySelector('.fp-svg .fp-board') && document.querySelector('.fp-solve')", 20)
+        await plan_step(t.page, "floorplan", "document.querySelector('.fp-svg .fp-board') && document.querySelector('.fp-solve')")
         await asyncio.sleep(0.8)
         check(await t.page.js("document.querySelectorAll('.fp-item.bad').length") >= 2, "the bad plan should show red")
         await t.page.js("document.querySelector('.fp-solve').click(); 1")

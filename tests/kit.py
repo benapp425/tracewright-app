@@ -20,6 +20,10 @@ TESTS = []
 
 
 def test(needs=()):
+    if callable(needs):                              # plain @test, without the brackets
+        TESTS.append((needs, ()))
+        return needs
+
     def deco(fn):
         TESTS.append((fn, needs))
         return fn
