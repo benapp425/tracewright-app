@@ -4,7 +4,7 @@ no coordinates. Compare demo_board.py, the same sheets placed by hand.
     python3 -c "from tw.examples.auto_demo import schematic; schematic('hardware/demo')"
     then tw.sch.finish(project): "connections" is "as asked" when KiCad's netlist matches.
 """
-from ..sch import Design
+from ..sch import Design, stock
 from ..sch.auto import Page
 from .demo_board import catalog
 
@@ -18,11 +18,15 @@ def schematic(hw_dir, name="demo", libname="Demo_USB-C_ATtiny"):
                  description="USB-C input (5 V sink), 3.3 V regulator, power LED")
     mc = d.sheet("MCU", "mcu.kicad_sch", "ATtiny85 and I2C", paper="A4",
                  description="ATtiny85, USB data lines, Qwiic I2C port")
-    root.subsheet(pw, (38.1, 40.64), (50.8, 25.4), [])
+    root.subsheet(pw, (38.1, 40.64), (50.8, 25.4), [])      # finish() composes the cover: these places are a start
     root.subsheet(mc, (132.08, 40.64), (50.8, 25.4), [])
     d.contents((25.4, 86.36))
     d.builder(root, 0, cat).notes((132.08, 86.36), ["Resistors 0402 1 %, capacitors 0402 X7R / X5R, unless noted.",
                                                      "Parts marked DNP are not fitted."])
+
+    for i in range(4):                                       # M3 holes: on the board, not in the parts list
+        root.add(stock("Mechanical", "MountingHole"), f"H{i + 1}", "M3", (25.4 + 25.4 * i, 119.38),
+                   footprint="MountingHole:MountingHole_3.2mm_M3", in_bom=False)
 
     p = Page(d, pw, base=0, catalog=cat)
     usb = p.group("USB-C INPUT (5 V SINK)")
@@ -33,7 +37,8 @@ def schematic(hw_dir, name="demo", libname="Demo_USB-C_ATtiny"):
     usb.net(j1, ["A7", "B7"], "USB_D_N")                        # both rows joined at the receptacle
     usb.net(j1, ["A6", "B6"], "USB_D_P")
     usb.nc(j1, ["A8", "B8"])
-    usb.power(j1, ["A1", "SH"], "GND")
+    usb.power(j1, "A1", "GND", flag=True)
+    usb.power(j1, "SH", "GND")
     usb.note("Rd 5k1 on CC1/CC2: 5 V sink", near="R1",
              why="A USB-C source only turns VBUS on when it sees Rd (5.1 kΩ to ground) on a CC pin; one on each pin "
                  "works whichever way the plug goes in (USB Type-C spec, 4.5.1.2).")
@@ -60,6 +65,12 @@ def schematic(hw_dir, name="demo", libname="Demo_USB-C_ATtiny"):
     g.series(u2, "2", "R68", "USB_D_N", ref="R7", before="PB3_USB_N")
     g.series(u2, "3", "R68", "USB_D_P", ref="R6", before="PB4_USB_P")
     g.pull(u2, "1", "R10k", "+3V3", net="RESET", ref="R4")
+    r5 = g.part("R1k5", "R", ref="R5")
+    g.power(r5, "1", "+3V3")
+    g.net(r5, "2", "USB_D_N")
+    g.note("R5 1k5: a low-speed USB device", near="R5",
+           why="A pull-up of 1.5 kΩ on D- is how a host sees that a low-speed device is plugged in (USB 2.0, 7.1.5.1). It sits on the "
+               "connector's side of R7.")
     q = m.group("QWIIC I2C PORT")
     j2 = q.part("JST4", "J", ref="J2")
     q.power(j2, "1", "GND")

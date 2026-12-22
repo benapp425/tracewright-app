@@ -85,8 +85,10 @@ def plant_style(p):
 
 def plant_text_in_sheet(p):
     # the kind of text an agent writes inside a sheet symbol on the root
+    import re
+    x, y = (float(v) for v in re.search(r"\n\t\(sheet\n\t\t\(at ([\d.]+) ([\d.]+)\)", open(p.sch, encoding="utf-8").read()).groups())
     note = ('\t(text "Sheet 2 / 14 components\\nOpen to inspect named pin-to-net connections."\n\t\t(exclude_from_sim no)\n'
-            '\t\t(at 45.72 50.8 0)\n\t\t(effects\n\t\t\t(font\n\t\t\t\t(size 1.27 1.27)\n\t\t\t)\n\t\t\t(justify left)\n\t\t)\n'
+            f'\t\t(at {x + 10.16:g} {y + 7.62:g} 0)\n\t\t(effects\n\t\t\t(font\n\t\t\t\t(size 1.27 1.27)\n\t\t\t)\n\t\t\t(justify left)\n\t\t)\n'
             '\t\t(uuid "0badc0de-0000-4000-a000-000000000002")\n\t)\n')
     _edit(p.sch, lambda t: t.replace("\n\t(sheet\n", "\n" + note + "\t(sheet\n", 1))
 
@@ -327,6 +329,10 @@ def mem_bom_fields(ctx):
     nl.parts["R1"]["fields"]["LCSC"] = "25905"               # missing the C
 
 
+def mem_bom_code(ctx):
+    ctx.netlist.parts["R3"]["value"] = "10k"                 # C11702 is a 1k
+
+
 def mem_bom_board(ctx):
     ctx.board.footprints["R3"].value = "22k"
 
@@ -488,7 +494,7 @@ def plant_plan(p):
 
 
 def mem_ldo_heat(ctx):
-    ctx.p.cfg.setdefault("checks", {})["currents"] = {"+3V3": 1.2}               # 5 V -> 3.3 V at 1.2 A in a SOT-223
+    ctx.p.cfg.setdefault("nets", {})["+3V3"] = {"voltage": 3.3, "current": 1.2}   # 5 V -> 3.3 V at 1.2 A in a SOT-223
 
 
 def mem_drop(ctx):
@@ -594,6 +600,7 @@ CASES = [
     ("nets.model", "a net declared under a name no net has", ("mem", mem_nets_model), "VCC_OLD"),
     ("req.limits", "a 20 x 20 mm size limit on a larger board", ("mem", mem_limits), "the limit is"),
     ("bom.fields", "R1's LCSC code without its C", ("mem", mem_bom_fields), "LCSC"),
+    ("bom.code", "R3 drawn as 10k with the order code of a 1k", ("mem", mem_bom_code), "R3: 10k on the sheet"),
     ("bom.board", "R3 is 22k on the board", ("mem", mem_bom_board), "R3"),
     ("pcb.placement", "U1 moved off the board", ("mem", mem_placement), "U1"),
     ("pcb.polarity", "D1's silk made symmetric", ("mem", mem_polarity), "D1"),

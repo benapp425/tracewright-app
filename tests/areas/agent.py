@@ -166,7 +166,7 @@ def agent_status_tool():
             handlers = {t.name: t.handler for t in agent_tools.tool_list(rt, app)}
             out = json.loads((await handlers["status"]({}))["content"][0]["text"])
             assert out["kicad"]["version"] == env.kicad()["version"], out["kicad"]
-            assert out["toolkit"]["matches_app"] is True and out["board"]["footprints"] == 21, out["board"]
+            assert out["toolkit"]["matches_app"] is True and out["board"]["footprints"] == 22, out["board"]
         finally:
             rt.stop()
     asyncio.run(go())
@@ -1126,9 +1126,9 @@ def the_design_in_one_compact_read():
     p = fixture_copy("design-model")
     t = design.text(p)
     lines = t.splitlines()
-    assert lines[0].startswith("PARTS 21") and len(t) < 4000, (lines[0], len(t))
+    assert lines[0].startswith("PARTS 22") and len(t) < 4000, (lines[0], len(t))
     assert any(l.startswith("U1 AMS1117-3.3  AMS1117-3.3 C6186  SOT-223-3_TabPin2  /Power/  (119.50, 117.50) F") for l in lines), t
-    assert any(l.startswith("+3V3  power 3.3 V: ") for l in lines) and any(l.startswith("USB_D_P  pair USB with USB_D_N") for l in lines), t
+    assert any(l.startswith("+3V3  power 3.3 V 0.3 A: ") for l in lines) and any(l.startswith("USB_D_P  pair USB with USB_D_N") for l in lines), t
     u2 = design.text(p, ref="U2")
     assert "VCC" in u2 and "+3V3  power 3.3 V" in u2 and "not connected" in u2, u2
     n = design.text(p, net="I2C_SDA")

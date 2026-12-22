@@ -13,7 +13,7 @@ The routing layers are F.Cu and B.Cu (inner layers taken to be planes), or the s
 stack-up plan (tracewright.json "stackup", see tw/stackup.py), each in its direction. `on_progress` is called after
 every net so the caller can show routing as it happens.
 """
-import json, math, time, collections
+import json, math, random, re, time, collections
 import numpy as np
 from .. import env, geom
 from ..board import Board
@@ -45,6 +45,11 @@ LIMIT_MIN_S = 300.0        # a route's time limit (unless tracewright.json route
 LIMIT_PER_NET_S = 5.0      # 30 min at most; it ends by then with what it has and what is left open named
 LIMIT_MAX_S = 1800.0
 ROUTING_SHARE = 0.85       # ... routing stops at this share of it: the rest is the second look and the tidy pass
+FULL = 0.06                # a board is short of room when its nets' shortest trees cover this share of the routing layers
+COUPLED = 0.8              # a pair is laid again when less of it than this runs side by side (recouple)
+CLEAR_SHARE = 0.35         # ... the nets still open then get this share of it at most, a try at a time (clear_ways)
+CLEAR_TRIES = 8            # tries a net, each over a wider area
+CLEAR_TRY_S = 12.0         # ... and a try's time (counted as work)
 SOFT_SHARE = 0.4           # ... and past this share, no more rip-up (the rest routed where it fits)
 WORK_RATE = 5e6            # search cells a second on a 2021 laptop: the time budgets above, counted as work done instead, so
                            # a board routes the same way each time and on any computer (the time limit still ends it)
@@ -364,6 +369,30 @@ def local_pours(b, planes, routing):
     return out
 
 
+def filled_pieces(b, planes, routing):
+    """The small pours as they are filled now, a piece each (tracks of other nets can have cut one into several)."""
+    return [{"net": z.net, "layer": l, "outline": [tuple(q) for q in pl], "holes": [], "piece": True}
+            for z in b.zones if not z.is_rule_area and z.net and z.net not in planes
+            for l, pls in z.fills.items() if l in routing for pl in pls if len(pl) >= 3]
+
+
+def _pad_in(p, pour):
+    """Whether a pour reaches a pad: its centre inside the outline; for a filled piece, any contact (thermal spokes)."""
+    if not pour.get("piece"):
+        return in_pour(tuple(p["pos"]), pour)
+    if geom.inside(tuple(p["pos"]), pour["outline"]):
+        return True
+    x0, y0, x1, y1 = geom.bbox([q for pl in p["shape"].get(pour["layer"], []) for q in pl["outline"]] or [tuple(p["pos"])])
+    for pl in p["shape"].get(pour["layer"], []):
+        o = pl["outline"]
+        if any(geom.inside(q, pour["outline"]) for q in o) or \
+                any(x0 <= q[0] <= x1 and y0 <= q[1] <= y1 and geom.inside(q, o) for q in pour["outline"]):
+            return True
+        if any(geom.inside(((a[0] + c[0]) / 2, (a[1] + c[1]) / 2), pour["outline"]) for a, c in zip(o, o[1:] + o[:1])):
+            return True
+    return False
+
+
 def in_pour(pt, pour):
     return geom.inside(pt, pour["outline"]) and not any(geom.inside(pt, q) for q in pour["holes"])
 
@@ -382,9 +411,13 @@ def pour_cells(B, pour, inset=0.35):
         pts = pour["outline"]
         for k in range(len(pts)):
             d = np.minimum(d, R._seg_dist(PX, PY, *pts[k], *pts[(k + 1) % len(pts)]))
-        m = (R._poly_dist(PX, PY, pts) == 0) & (d >= inset)
-        for q in pour["holes"]:
-            m &= R._poly_dist(PX, PY, q) >= inset
+        inside = R._poly_dist(PX, PY, pts) == 0
+        for ins in (inset, 0.15, 0.05):                 # a narrow piece: as far in as it goes
+            m = inside & (d >= ins)
+            for q in pour["holes"]:
+                m &= R._poly_dist(PX, PY, q) >= ins
+            if m.any():
+                break
         core = m.copy()
         core[1:, :] &= m[:-1, :]
         core[:-1, :] &= m[1:, :]
@@ -481,12 +514,12 @@ def connected(net, pads, existing):
             ka, x, kb, y = kb, y, ka, x
         if ka == "pour":
             if kb == "pad":
-                return x["layer"] in y["layers"] and in_pour(tuple(y["pos"]), x)
+                return x["layer"] in y["layers"] and _pad_in(y, x)
             if kb == "seg":
                 return y["layer"] == x["layer"] and (in_pour(y["a"], x) or in_pour(y["b"], x))
             if kb == "via":
                 return (y.get("layers") is None or x["layer"] in y["layers"]) and in_pour(tuple(y["pos"]), x)
-            return x["layer"] == y["layer"] and (any(in_pour(q, y) for q in x["outline"]) or any(in_pour(q, x) for q in y["outline"]))
+            return x["layer"] == y["layer"] and not x.get("piece") and (any(in_pour(q, y) for q in x["outline"]) or any(in_pour(q, x) for q in y["outline"]))
         if ka == "pad" and kb == "seg":
             return y["layer"] in x["layers"] and any(geom.inside(e, pl["outline"]) for pl in x["shape"].get(y["layer"], [])
                                                      for e in (y["a"], y["b"]))
@@ -638,7 +671,7 @@ class GridRoute:
         except Exception:
             neck_via = None
         self.neck_via = neck_via
-        dump["pours"] = local_pours(b, plane_nets(b), self.routing)
+        dump["pours"] = (filled_pieces if getattr(self, "as_filled", False) else local_pours)(b, plane_nets(b), self.routing)
         taps = tap_widths(self.pro, self.net_class, [p for p in dump["pads"] if self._net_ok(p["net"])])
         profs, clear = profiles_for(self.pro, self.net_class, nets, necks=bool(self.necks or fine), neck_w=self.neck_w,
                                     neck_cl=self.neck_cl, neck_via=neck_via, taps=taps)
@@ -705,12 +738,35 @@ class GridRoute:
         self.max_expand0 = Rt.max_expand
         self.B, self.Rt = B, Rt
         self.planes = plane_nets(b)
+        full = self.fullness(b)
+        if Rt.avoid is not None and full > FULL:
+            Rt.avoid_k = R.AVOID_FULL
+            self.log(f"  a full board ({100 * full:.0f}% of its routing layers): tracks may cut small pours, joined up again after")
         from .. import breakout                         # the dense parts' escapes: nets are taken up at their ports
         self.ports = breakout.ports(self.p) if not self.clear else {}
         self.fields = [box for _, box in breakout.fields(self.p)] if self.ports else []
         return self
 
     # ------------------------------------------------------------------ jobs
+    def fullness(self, b):
+        """The share of the routing layers the nets' shortest trees would cover, each at its class's width and clearance."""
+        by = collections.defaultdict(list)
+        for p in self.dump["pads"]:
+            if p["net"] and p["net"] not in self.planes:
+                by[p["net"]].append(p["pos"])
+        need = 0.0
+        for n, pts in by.items():
+            pr = self.B.profiles[self.net_class.get(n, "Default")]
+            d = [geom.dist(q, pts[0]) for q in pts[1:]]
+            rest = list(pts[1:])
+            while rest:
+                k = min(range(len(rest)), key=d.__getitem__)
+                need += d.pop(k) * (min(pr.w, 0.5) + pr.cl)
+                q = rest.pop(k)
+                d = [min(x, geom.dist(q, r)) for x, r in zip(d, rest)]
+        x0, y0, x1, y1 = b.bbox() if callable(getattr(b, "bbox", None)) else (0, 0, self.B.nx * R.RES, self.B.ny * R.RES)
+        return need / max((x1 - x0) * (y1 - y0) * len(self.B.layers), 1.0)
+
     def jobs(self):
         self.left_for_hand = []                            # as of this pass
         pads_by = collections.defaultdict(list)
@@ -949,6 +1005,7 @@ class GridRoute:
         by_net = {j.net: j for j in jobs}
         self.by_pads = {j.net: j.pads for j in jobs}
         pairs = self.pairs(jobs) if self.couple else {}
+        self.pair_jobs = (by_net, pairs)
         queue = [j.net for j in jobs]
         if pairs:                                       # a pair routes together, as soon as its first half is due
             q2, seen = [], set()
@@ -989,6 +1046,8 @@ class GridRoute:
                 self.work0, self.work_budget = getattr(self.Rt, "work", 0), (getattr(self, "work_budget", 0) or 0) / 2
                 self.Rt.hurry, self.Rt.max_expand = False, getattr(self, "max_expand0", self.Rt.max_expand)
             done = self.second_chance(by_net, pairs, failed, done, total, max_rips)
+            if failed and not self.sketch:
+                done = self.clear_ways(by_net, pairs, failed, done, total)
         self._finish_run(t0, failed, total)
         self.audit(failed)
         return self._result(t0, failed, total)
@@ -1223,6 +1282,8 @@ class GridRoute:
                 self._emit("failed", net, merged, where=failed[net], done=done, total=total)
                 continue
             rips[net] = rips.get(net, 0) + 1
+            if Rt.avoid is not None and Rt.avoid_k and sum(rips.values()) > max(12, 0.6 * total):
+                Rt.avoid_k = R.AVOID_FULL                   # this many turns taken: room is what is missing
             if not who:
                 Rt.rebuild()
                 queue.insert(0, net)
@@ -1451,6 +1512,9 @@ class GridRoute:
                 self.tidied = n_tidy
                 if n_tidy:
                     self.log(f"  {n_tidy} nets drawn with fewer corners")
+        n_pairs = self.recouple(failed, budget=0.5 * left()) if self.v2 and not self.sketch and left() > 3 else 0
+        if n_pairs:
+            self.log(f"  {n_pairs} pair{'s' if n_pairs != 1 else ''} brought back side by side")
         self.widened = self.widen() if self.v2 else 0
         self.n_ground = self.plane_vias() if self.planes and self.v2 else 0
         if self.n_ground:
@@ -1933,6 +1997,103 @@ class GridRoute:
                                      "vias": [v for r in recs for v in r["vias"]]}, where=failed[n], done=saved[5], total=total)
         return saved[5]
 
+    def clear_ways(self, by_net, pairs, failed, done, total):
+        """Nets still open: the copper round the pad where one of them is stuck is taken up (its neighbours' tracks, the
+        plane pads' stubs) and laid again with that net first and the others in another order each time, a wider area
+        with each try. Kept when fewer nets are left open, or as many with less copper; else put back as it was."""
+        Rt = self.Rt
+        rnd, avoid_k = random.Random(1), Rt.avoid_k
+        t_end = min(Rt.deadline or float("inf"), time.time() + CLEAR_SHARE * getattr(self, "limit_s", 600.0))
+        at = lambda n: tuple(float(v) for v in re.findall(r"-?[\d.]+", str(failed[n]))[:2])
+        tries, first = {}, len(failed)
+        said, self.log, self.on_progress, show = self.log, (lambda *a, **k: None), (lambda ev: None), self.on_progress
+        try:
+            while failed and time.time() < t_end:
+                open_ = [n for n in failed if tries.get(n, 0) < CLEAR_TRIES and n in by_net and len(at(n)) == 2]
+                if not open_:
+                    break
+                net = min(open_, key=lambda n: (tries.get(n, 0), n))
+                k = tries[net] = tries.get(net, 0) + 1
+                c, r = at(net), 2.5 + 1.0 * k
+                near, stubs = {}, []
+                for rec in Rt.routes:
+                    if rec.get("fixed"):
+                        continue
+                    d = min([geom.seg_point_dist(c, a, b) - w / 2 for _, a, b, w in rec["segments"]]
+                            + [geom.dist(v[0], c) for v in rec["vias"]] or [1e9])
+                    if d > r:
+                        continue
+                    if rec["net"] in by_net:
+                        near[rec["net"]] = min(d, near.get(rec["net"], 1e9))
+                    elif rec["net"] in self.planes:
+                        stubs.append(rec)
+                area = sorted(near, key=near.get)[:4 + 3 * k]
+                area += [pairs[n] for n in area if pairs.get(n) in by_net and pairs[n] not in area]
+                area += [n for n in failed if n not in area and n in by_net and len(at(n)) == 2 and geom.dist(at(n), c) <= 2 * r]
+                area = [n for n in area if n != net]
+                hist, use = Rt.hist.copy(), Rt.use_hist
+                saved = (list(Rt.routes), dict(failed), dict(self.coupled), done, {n: getattr(j, "narrow", False) for n, j in by_net.items()})
+                cost0 = self._cost([x for x in Rt.routes if not x.get("fixed")])
+                Rt.rip([net] + area)
+                gone = {id(x) for x in stubs}
+                Rt.routes = [x for x in Rt.routes if id(x) not in gone]
+                Rt.rebuild()
+                done -= sum(n not in failed for n in area)
+                for n in [net] + area:
+                    failed.pop(n, None)
+                    by_net[n].narrow = False
+                if k % 2:                                    # the short ones first, then any order
+                    area.sort(key=lambda n: (n not in saved[1], len(by_net[n].pads), near.get(n, 0.0)))
+                else:
+                    rnd.shuffle(area)
+                self.t_start, self.budget_s, self.said_budget = time.time(), CLEAR_TRY_S, False
+                self.work0, self.work_budget = getattr(Rt, "work", 0), CLEAR_TRY_S * WORK_RATE
+                Rt.hurry, Rt.max_expand = False, getattr(self, "max_expand0", Rt.max_expand)
+                self.B.loose, Rt.avoid_k = k > 2, R.AVOID_FULL if k > 1 else Rt.avoid_k
+                done = self._negotiate([net], by_net, pairs, {}, failed, done, total, 1)      # first: it takes the way it wants
+                lost = self._stubs_again(stubs)
+                done = self._negotiate(area, by_net, pairs, {}, failed, done, total, 2)
+                cost = self._cost([x for x in Rt.routes if not x.get("fixed")])
+                if len(failed) + lost < len(saved[1]) or (len(failed) + lost == len(saved[1]) and cost < cost0 - 1):
+                    was = {id(x) for x in saved[0]}
+                    new = [x for x in Rt.routes if id(x) not in was]
+                    self.on_progress = show
+                    for n in sorted({x["net"] for x in saved[0] if not x.get("fixed")} & ({x["net"] for x in new} | set(failed))):
+                        self._emit("ripped", n, by=net)
+                    for n in sorted({x["net"] for x in new}):
+                        recs = [x for x in Rt.routes if x["net"] == n and not x.get("fixed")]
+                        self._emit("failed" if n in failed else "routed", n, {"segments": [sg for x in recs for sg in x["segments"]],
+                                   "vias": [v for x in recs for v in x["vias"]]}, done=done, total=total, **({"where": failed[n]} if n in failed else {}))
+                    self.on_progress = lambda ev: None
+                    continue
+                Rt.routes, Rt.hist, Rt.use_hist = saved[0], hist, use
+                Rt.rebuild()
+                failed.clear()
+                failed.update(saved[1])
+                self.coupled, done = saved[2], saved[3]
+                for n, v in saved[4].items():
+                    by_net[n].narrow = v
+        finally:
+            self.log, self.on_progress = said, show
+            self.B.loose, Rt.avoid_k = False, avoid_k
+        if len(failed) < first:
+            self.log(f"  {first - len(failed)} of {first} open nets routed by laying the tracks round them again")
+        return done
+
+    def _stubs_again(self, recs):
+        """Plane pads whose stub was taken up: another one, now that the net it was in the way of is laid. How many got none."""
+        lost = 0
+        for rec in recs:
+            ends = [q for _, a, b, _ in rec["segments"] for q in (a, b)]
+            p = next((p for p in self.dump["pads"] if p["net"] == rec["net"] and p["drill"] == 0
+                      and any(geom.dist(p["pos"], q) <= max(p.get("size") or (0.5, 0.5)) for q in ends)), None)
+            if p is None:
+                continue
+            layer = next((l for l in p["layers"] if l in self.B.layers), None)
+            if layer and not self._escape(p, layer, 1.6):
+                lost += 1
+        return lost
+
     # ------------------------------------------------------------------ v2: a second look
     def _cost(self, recs):
         length = sum(geom.dist(a, b) for r in recs for (_, a, b, _) in r["segments"])
@@ -2133,6 +2294,45 @@ class GridRoute:
                 if abs(dmin - pitch) <= tol:
                     near += L / n
         return near / total if total else 0.0
+
+    def recouple(self, failed, budget=30.0):
+        """Pairs whose halves ended up apart (one was moved for another net, or found no room beside its partner at the
+        time): each half laid again beside the other, then both from scratch, with everything else in place. Kept when
+        more of the pair runs side by side and it takes no more vias than before (one more for a pair that was far apart)."""
+        by_net, pairs = getattr(self, "pair_jobs", ({}, {}))
+        Rt, t_end, seen, n = self.Rt, time.time() + budget, set(), 0
+        nv = lambda a, b: sum(len(r["vias"]) for r in Rt.routes if r["net"] in (a, b) and not r.get("fixed"))
+        for a, b in sorted(pairs.items()):
+            k = frozenset((a, b))
+            if k in seen or a not in by_net or b not in by_net or a in failed or b in failed or time.time() > t_end:
+                continue
+            seen.add(k)
+            c0 = min(self.coupling(a, b), self.coupling(b, a))
+            if c0 >= COUPLED:
+                continue
+            start, v0, best = list(Rt.routes), nv(a, b), None
+            for first, second, both in ((a, b, False), (b, a, False), (a, b, True), (b, a, True)):
+                Rt.routes = list(start)
+                Rt.rip([first, second] if both else [second])
+                Rt.rebuild()
+                if both and self.route_job(by_net[first]) is not None:
+                    continue
+                cc = self.corridor(second, first, by_net[second].prof)
+                if cc is None or self.route_job(by_net[second], cell_cost=cc, layers=self.layers_of(first)) is not None:
+                    continue
+                c = min(self.coupling(a, b), self.coupling(b, a))
+                if c > (best[0] if best else c0 + 0.05) and nv(a, b) <= v0 + (1 if c0 < 0.4 else 0):
+                    best = (c, list(Rt.routes), first, second)
+            Rt.routes = best[1] if best else start
+            Rt.rebuild()
+            if best:
+                n += 1
+                self.coupled.pop(best[2], None)
+                self.coupled[best[3]] = best[2]
+                for net in (a, b):
+                    recs = [r for r in Rt.routes if r["net"] == net and not r.get("fixed")]
+                    self._emit("straightened", net, {"segments": [s for r in recs for s in r["segments"]], "vias": [v for r in recs for v in r["vias"]]})
+        return n
 
     def refine(self, budget=None, work=None):
         """A second look at the nets a reviewer would query, each rerouted with everything else in place
@@ -2453,7 +2653,40 @@ def route(project=None, nets=None, engine="grid", clear=False, apply=True, on_pr
             left = islands_left(project, [n for n in g.planes if g._net_ok(n)])
             if left:
                 out["summary"]["islands"] = left
+        if out["apply"].get("ok") and g.dump.get("pours") and not summary.get("halted") == "stopped":
+            _join_pieces(project, g, out["summary"], live, log, stop)
     return out
+
+
+def _join_pieces(project, g, summary, live, log, stop=None):
+    """The small pours looked at as they are filled: a pour other nets' tracks have cut in pieces is joined up again by
+    tracks between the pieces (and the pads left outside them)."""
+    from ..pcb import client
+    b = Board.load(project.pcb)
+    planes = plane_nets(b)
+    dump = dump_for_router(b, g.routing)
+    dump["pours"] = filled_pieces(b, planes, g.routing)
+    loose = []
+    for net in sorted({z["net"] for z in g.dump["pours"] if g._net_ok(z["net"])}):
+        pads = [p for p in dump["pads"] if p["net"] == net]
+        if sum(any(k == "pad" for k, _ in grp) for grp in connected(net, pads, dump)) > 1:
+            loose.append(net)
+    if not loose:
+        return
+    h = GridRoute(project, nets=loose, log=lambda *a: None, v2=False)
+    h.as_filled = True
+    h.setup()
+    h.minutes, h.stop = 3, stop
+    s2, segs, vias = h.run()
+    if segs or vias:
+        client.apply(project, h.ops(segs, vias), live=live)
+    short = lambda n: n.rsplit("/", 1)[-1]
+    done = [n for n in loose if n not in s2["failed"]]
+    if done:
+        log(f"  {', '.join(map(short, done))}: pours cut by other tracks joined up again")
+    summary["pours_joined"] = done
+    for n, where in s2["failed"].items():
+        summary.setdefault("failed", {}).setdefault(n, f"{where} (its pour is in pieces)")
 
 
 def advice(project, g, summary):

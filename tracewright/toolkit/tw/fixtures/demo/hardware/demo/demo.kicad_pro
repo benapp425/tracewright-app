@@ -95,7 +95,16 @@
     "meta": {
       "version": 0
     },
-    "netclass_patterns": [],
+    "netclass_patterns": [
+      {
+        "netclass": "Power",
+        "pattern": "+3V3"
+      },
+      {
+        "netclass": "Power",
+        "pattern": "+5V"
+      }
+    ],
     "netclass_assignments": null
   },
   "pcbnew": {

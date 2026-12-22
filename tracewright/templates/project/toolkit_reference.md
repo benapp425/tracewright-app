@@ -66,7 +66,9 @@ again over the same place it replaces the old one, and `"remove": true` takes it
   description=)`, `contents`), `Builder` (`two`, `ic`, `pin_lab`, `pin_rail`, `pin_gnd`, `pin_cap`, `pull`, `inline`,
   `tee`, `block`, `zone`, `note`, `notes`), `Part`, `stock("Device", "R")`, `make_ic(...)` for new ICs,
   `finish(project)`. Drawn to the lesson `schematic-conventions` (theme colours, unfilled titled blocks).
-  See `tools/tw/examples/demo_board.py` for a complete worked example.
+  `tw.sch.auto.Page` lays a sheet out from what connects, without coordinates (skill: schematic-capture); a complete
+  example is `tools/tw/examples/auto_demo.py`, and `build_demo.py` beside it takes it to a routed board.
+  `demo_board.py` draws the same sheets by hand.
 - The net model: `Design.net("VPYRO", kind="power", voltage=8.4, current=5)`, `g.power(u, "3", "+3V3", voltage=3.3,
   current=0.2)`, `g.net(q, "3", "PYRO_MAIN", current=5)` in a schematic script; `tw.netmodel.for_project(p)` reads it
   (kinds: power, ground, pair, clock, fast, rf, analog, signal; fields: voltage, current, pair, iface, impedance,
@@ -78,7 +80,9 @@ again over the same place it replaces the old one, and `"remove": true` takes it
 - `tw.font.width(text, size)` / `tw.font.ink(text, size)` -- KiCad's stroke font measured: the box and the ink of
   text as KiCad draws it, for anything you place beside text.
 - `tw.pcb.client.apply(project, ops)` -- the board operations above (live into KiCad when it has the board open).
-- `tw.route.driver.route(project, nets=[...], on_progress=print)` -- the grid router.
+- `tw.route.driver.route(project, nets=[...], on_progress=print)` -- the grid router. Its report
+  (`build/route-report.json`) names what is left open and where, the crowded spots, and small pours it joined up again.
+- `tw.datasheets.find_text(pdf, ["dropout", "input voltage"])` -- the lines of a data sheet with those words, by page.
 - `tw.checks` -- write project checks in `design/checks/*.py`:
 
 ```python

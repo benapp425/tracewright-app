@@ -1222,6 +1222,17 @@ async def board_pair_says_its_skew_budget_and_tunes_within_it(t):
     check(len(nets) == 2 and all(len(x) == 7 for x in b0["tracks"] if x[6] in nets), nets)
     length = lambda b, n: sum(math.hypot(x[2] - x[0], x[3] - x[1]) for x in b["tracks"] if x[6] == n)
     la = {n: length(b0, n) for n in nets}
+    if abs(la[nets[0]] - la[nets[1]]) < 0.5:               # matched as routed: a jog in the outer half's long run parts them
+        out = min(nets, key=lambda n: min(min(x[1], x[3]) for x in b0["tracks"] if x[6] == n))
+        x0, y0, x1, y1, w, layer, _ = max((x for x in b0["tracks"] if x[6] == out and abs(x[1] - x[3]) < 1e-3), key=lambda x: abs(x[2] - x[0]))
+        x0, x1 = sorted((x0, x1))
+        m, up = (x0 + x1) / 2, 0.8
+        pts = [(x0, y0), (m - 2, y0), (m - 2 + up, y0 - up), (m + 2 - up, y0 - up), (m + 2, y0), (x1, y0)]
+        pts[2:4] = [(m - 2, y0 - up), (m + 2, y0 - up)]
+        t.s.post(base + "/edit", {"label": "A jog", "ops": [{"op": "delete", "nets": [out], "kinds": ["track"], "region": [x0 - 0.05, y0 - 0.1, x1 + 0.05, y0 + 0.1]},
+            {"op": "tracks", "items": [{"net": out, "layer": layer if isinstance(layer, str) else b0["copper"][layer], "a": list(a), "b": list(b), "w": w} for a, b in zip(pts, pts[1:])]}]})
+        b0 = t.s.get(base)
+        la = {n: length(b0, n) for n in nets}
     short_net, long_net = sorted(nets, key=la.get)
     skew0 = abs(la[nets[0]] - la[nets[1]])
     check(skew0 > 0.3, f"the demo's pair is already matched ({skew0:.3f} mm): nothing to tune")
@@ -1891,7 +1902,7 @@ async def make_view_gets_the_board_built(t):
     cfg0 = open(cfg_path).read()
     try:
         await t.open_project()
-        await t.place("parts", "make")
+        await t.place("bench", "make")
         await t.page.wait("document.querySelector('.mk-score b') && document.querySelector('[data-sec=tp] table')", 60)
         check(await t.page.js("/\\d/.test(document.querySelector('.mk-score b').textContent)"), "a BOM score")
         tp = await t.page.js("document.querySelector('[data-sec=tp] table').innerText")
@@ -1949,7 +1960,7 @@ async def new_views_read_in_the_light_theme(t):
         n = len(await t.page.js(f"({CONTRAST_JS})('.sm-lines div, .sm-tabs button')"))
         check(n >= 5 and not low, f"Simulate, low contrast: {low[:5]} (of {n})")
         await t.shot("light-simulate")
-        await t.place("parts", "make")
+        await t.place("bench", "make")
         await t.page.wait("document.querySelector('.mk-score b')", 60)
         low = [x for x in await t.page.js(f"({CONTRAST_JS})('.mk-h h3, .mk-sub, .mk-lines div, .sm-table td, .pl-empty')") if x[1] < 4.5]
         check(not low, f"Make, low contrast: {low[:5]}")

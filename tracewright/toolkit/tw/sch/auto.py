@@ -1045,7 +1045,8 @@ class Group:
         self._connect(name, inst.ref, pin)
         for reach in [k * P for k in range(2, 17)]:
           for stub in (0.0, P):                            # the supply right on the part's pin, or a short wire away
-            for tail in ((P, 2 * P) if not cap else (3 * P, 4 * P)):
+            for tail, roomy in [(k * P, True) for k in ((1, 2, 3, 4, 5) if not cap else (3, 4, 5, 6))] + \
+                    [(k * P, False) for k in ((1, 2) if not cap else (3, 4))]:
                 t = _add(p, d, reach)
                 end = _add(t, d, tail)
                 sides = [None] if d[1] == 0 else [RIGHT, LEFT]
@@ -1074,8 +1075,13 @@ class Group:
                         ops += [("part", c), ("power", gnd, c.pin("2"), 0)] + ([("junction", ct)] if ct != t else [])
                         items += self._part_items(c) + self._power_items(gnd, c.pin("2"))
                     if net:
+                        lb = _label_box(name, end, d)
+                        if roomy and any(_hit(lb, b, 0.7) for k, b, _ in items if k == "text"):
+                            continue                       # the name clear of the part's value, not just off its ink
                         ops.append(("label", name, end, d))
-                        items.append(("label", _label_box(name, end, d), None))
+                        items.append(("label", lb, None))
+                    elif roomy and tail > 2 * P:
+                        continue
                     if self._clear(items, anchor=inst.ref):
                         self._commit(ops, items)
                         self._connect(name, ref, joint)
@@ -1118,8 +1124,10 @@ class Group:
                         c1 = _add(p, d, a)
                         c2 = _add(c1, vdir, b * P)
                         t = _add(c2, d, reach * P)
-                        end = _add(t, d, P)
                         r = self._two(key, ref, t, "down") if down else self._two(key, ref, (t[0], snap(t[1] - 7.62)), "down")
+                        texts = [bx for k, bx, _ in self._part_items(r) if k == "text"]
+                        end = next((e for e in (_add(t, d, k * P) for k in range(1, 6)) if not net or
+                                    not any(_hit(_label_box(name, e, d), bx, 0.7) for bx in texts)), _add(t, d, P))
                         joint, railp = ("1", "2") if down else ("2", "1")
                         rp = r.pin(railp)
                         path = [p, c1, c2, end]

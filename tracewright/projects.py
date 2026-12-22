@@ -67,6 +67,16 @@ def now():
     return datetime.datetime.now().isoformat(timespec="seconds")
 
 
+# What makes a project this one, not what its design is: a copy gets its own.
+OWN = ("schema", "id", "name", "created", "kind", "source", "kicad_project", "start", "stage_log", "toolkit", "toolkit_local", "archived", "github")
+
+
+def design_settings(cfg):
+    """The settings of a project that go with its design into a copy: the fab, the nets' currents, the stack-up, the
+    routing and schematic choices, regions, limits, waivers -- all but what is its own (OWN)."""
+    return {k: v for k, v in (cfg or {}).items() if k not in OWN}
+
+
 class Project:
     """A project folder as the app sees it."""
 
@@ -494,9 +504,7 @@ class ProjectStore:
             try:                                     # give the copy its own identity
                 with open(existing) as f:
                     old = json.load(f)
-                for k in ("fab", "checks", "stages", "description", "hardware_checks", "routing", "highspeed", "revision"):
-                    if k in old:
-                        cfg[k] = old[k]
+                cfg.update(design_settings(old))
             except (OSError, ValueError):
                 pass
             os.remove(existing)
@@ -528,10 +536,7 @@ class ProjectStore:
             try:
                 with open(existing) as f:
                     old = json.load(f)
-                for k in ("fab", "checks", "stages", "description", "hardware_checks", "routing", "highspeed",
-                          "revision", "run_mode"):
-                    if k in old:
-                        cfg[k] = old[k]
+                cfg.update(design_settings(old))
             except (OSError, ValueError):
                 pass
             os.remove(existing)

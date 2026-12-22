@@ -853,8 +853,8 @@ def rails(project, net=None, limit=12):
             if through and not (con and rail_is_input(rail)):
                 src = ", ".join(f"{r} from {o}" for r, o in sorted(set(through))[:2])
                 up = through[0][1]
-            elif con and rail_is_input(rail):
-                src = say(con[0])
+            elif con and (rail_is_input(rail) or any(rail_is_input(nl.pin_name(r, p)) for r, p in ps if r in con)):
+                src = say(con[0])                         # by its name, or the connector's pin says so (USB's VBUS)
         if src:
             if not [r for r, _ in ps if letters(r) not in ("C", "TP") and not src.startswith(r + " ")]:
                 continue                                  # a chip's own regulator with its capacitor: nothing hangs on it

@@ -630,7 +630,7 @@ def tool_list(rt, app):
 
     @reg("copper", "Board operations, in mm: ops, a list of {op: tracks, items: [{net, layer, a: [x, y], b: [x, y], w}]} | "
          "{op: vias, items: [{net, x, y, d, drill}]} | {op: delete, nets?: [...], kinds?: [track, via], region?: [x0, y0, x1, y1], "
-         "uuids?: [...]} (what matches all that is given) | {op: track_set, uuid, a?, b?, w?, layer?} | {op: via_set, uuid, x?, y?, d?, "
+         "uuids?: [...]} (nets and region together: those nets' tracks with both ends in the region) | {op: track_set, uuid, a?, b?, w?, layer?} | {op: via_set, uuid, x?, y?, d?, "
          "drill?} | {op: zone, net, layers, polygon: [[x, y], ...], name?, priority?, clearance?} | {op: zone_set, uuid, polygon?, ...} | "
          "{op: rule_area, name, layers, polygon, no_tracks?, no_vias?, no_pour?} | {op: outline, rect: [x0, y0, x1, y1], radius?} or "
          "{polygon} | {op: cutout, polygon} or {op: cutout, slot: {a, b, w}} (an internal cut-out or milled slot; remove: true takes "

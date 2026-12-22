@@ -365,6 +365,7 @@ export class MissionControl {
     if (!this.el) return;
     const s = (this.busy || !this.endedAt ? Date.now() / 1000 : this.endedAt) - this.startedAt;
     this.elapsedEl.textContent = fmtDuration(s);
+    this.elapsedEl.parentNode.style.display = this.busy || this.endedAt ? "" : "none";      // nothing has run yet
     this.costEl.textContent = spent(this.cost) || "—";
   }
 

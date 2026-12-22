@@ -21,7 +21,7 @@ def order_code_is_the_part_drawn():
             "C103": ("AMS1117-3.3", {}), "C104": ("LM1117MPX-3.3", {})}
 
     class DB:
-        def detail(self, code):
+        def detail(self, code, **kw):
             if code not in says:
                 raise LookupFailed("no answer")
             return {"mpn": says[code][0], "params": says[code][1]}

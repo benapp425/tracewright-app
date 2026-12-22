@@ -197,16 +197,14 @@ def do_delete(b, op, changes):
         if ("via" if is_via else "track") not in kinds:
             continue
         name = t.GetNetname()
-        hit = everything
-        if nets and (name in nets or name.rsplit("/", 1)[-1] in nets):
-            hit = True
-        if uuids and t.m_Uuid.AsString() in uuids:
-            hit = True
-        if region:
+        hit = everything or bool(nets) and (name in nets or name.rsplit("/", 1)[-1] in nets)
+        if region:                                       # a net and an area: that net's copper in the area, no more
             x0, y0, x1, y1 = region
             pts = [_xy(t.GetPosition())] if is_via else [_xy(t.GetStart()), _xy(t.GetEnd())]
-            if all(x0 <= x <= x1 and y0 <= y <= y1 for x, y in pts):
-                hit = hit or not nets
+            inside = all(x0 <= x <= x1 and y0 <= y <= y1 for x, y in pts)
+            hit = (hit or not nets) and inside
+        if uuids and t.m_Uuid.AsString() in uuids:
+            hit = True
         if hit:
             victims.append(t)
     names = set(op.get("names") or [])

@@ -130,14 +130,18 @@ export class SimulateView {
     this.box = h("div.panel.simview");
     el.appendChild(this.box);
     this.res = {}; this.form = {}; this.tried = {}; this.failed = {};
-    ws.ev.on("board.changed", () => { this.stale = true; this.board = null; });
+    ws.ev.on("board.changed", () => {                        // on screen: read again once the changes have stopped coming
+      this.stale = true;
+      clearTimeout(this.again);
+      if (el.classList.contains("on")) this.again = setTimeout(() => this.shown(), 1200);
+    });
     ws.ev.on("schematic.changed", () => { this.stale = true; });
     ws.ev.on("sims.changed", () => { if (this.tab === "circuit") this.render(); });
     this.load();
   }
 
   shown() { if (this.stale) { this.stale = false; this.load(); } }
-  destroy() {}
+  destroy() { clearTimeout(this.again); }
 
   async load() {
     this.res = {}; this.tried = {}; this.failed = {};
@@ -145,6 +149,10 @@ export class SimulateView {
     try {
       const [info, board] = await Promise.all([api(`/api/projects/${enc(this.pid)}/simulate`), api(`/api/projects/${enc(this.pid)}/board`).catch(() => null)]);
       this.info = info; this.board = board && !board.empty ? board : null;
+      if (!board && info.board) {                          // the file was being written as it was read: once more
+        await new Promise((r) => setTimeout(r, 400));
+        this.board = await api(`/api/projects/${enc(this.pid)}/board`).then((b) => (b.empty ? null : b)).catch(() => null);
+      }
     } catch (e) { this.info = { error: e.message }; }
     this.render();
   }

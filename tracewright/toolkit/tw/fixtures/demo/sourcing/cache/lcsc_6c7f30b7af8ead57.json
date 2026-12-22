@@ -1,0 +1,42 @@
+{
+ "lcsc": "C160404",
+ "mpn": "SM04B-SRSS-TB(LF)(SN)",
+ "brand": "JST",
+ "name": "CONN HEADER SMD R/A 4POS 1mm",
+ "category": "Headers, Male Pins",
+ "package": "SMD,P=1mm,Surface Mount,Right Angle",
+ "lcsc_stock": 50730,
+ "price_1": 0.2284,
+ "discontinued": null,
+ "datasheet": "https://datasheet.lcsc.com/datasheet/pdf/40c649e22fa9bda892cfec952005fd51.pdf?productCode=C160404",
+ "description": "Connector Header 4 position 1mm Pitch 1A Surface Mount, Right Angle -25\u2103~+85\u2103",
+ "images": [
+  "https://assets.lcsc.com/images/lcsc/900x900/20180914_JST-SM04B-SRSS-TB-LF-SN_C160404_front.jpg",
+  "https://assets.lcsc.com/images/lcsc/900x900/20180914_JST-SM04B-SRSS-TB-LF-SN_C160404_back.jpg",
+  "https://assets.lcsc.com/images/lcsc/900x900/20180914_JST-SM04B-SRSS-TB-LF-SN_C160404_blank.jpg"
+ ],
+ "params": {
+  "Connector Type": "Surface Mount, Right Angle",
+  "Reference Series": "SH",
+  "Voltage Rating (Max)": "50V",
+  "Contact Material": "Copper Alloy",
+  "Number of PINs Per Row": "4",
+  "Number of Rows": "1",
+  "Pitch": "1mm",
+  "Flame Retardant Rating": "UL94V-0",
+  "Current Rating": "1A",
+  "Supplementary Features": "Auxiliary Solder Pin",
+  "Number of PINs": "4P",
+  "Operating Temperature": "-25\u2103~+85\u2103",
+  "Contact Plating": "Tin",
+  "Plastic Material": "PA",
+  "Color": "White",
+  "X-Length of Bottom Edge on Board (Spacing Line)": "6mm",
+  "Row Spacing": "-",
+  "Pin Structure": "1x4P"
+ },
+ "_query": "C160404",
+ "_kind": "lcsc",
+ "_epoch": 1797929573.6602502,
+ "_utc": "2026-12-22T08:52:53Z"
+}

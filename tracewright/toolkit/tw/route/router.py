@@ -559,7 +559,7 @@ class Router:
         self.hist = np.zeros(len(board.layers) * board.N, dtype=np.float32)    # PathFinder history: contested cells
         self.use_hist = False
         self.avoid = None    # [layers * N] net code of a small pour there (else -1): other nets go round it when they can
-        self._avoid_of = {}
+        self._avoid_of, self.avoid_k = {}, AVOID_K
         self.pf = None       # a negotiation's prices: {"hist": [layers * N], "pres": cost of a cell another net holds}
         self._on_occ = {}    # in a light negotiation: the routes counted in occ_t / occ_v, not stamped
         self.deadline = None     # time.time() past which no search starts: the route's time limit
@@ -869,11 +869,11 @@ class Router:
             lt = lt & within
         if cell_cost is None and self.use_hist and self.pf is None:
             cell_cost = self.hist
-        if self.avoid is not None:                       # through another net's small pour only when it is worth it
+        if self.avoid is not None and self.avoid_k:      # through another net's small pour only when it is worth it
             code = self.B.code(net)
-            bc = self._avoid_of.get(code)
+            bc = self._avoid_of.get((code, self.avoid_k))
             if bc is None:
-                bc = self._avoid_of[code] = np.where((self.avoid >= 0) & (self.avoid != code), np.float32(AVOID_K), np.float32(0))
+                bc = self._avoid_of[(code, self.avoid_k)] = np.where((self.avoid >= 0) & (self.avoid != code), np.float32(self.avoid_k), np.float32(0))
             cell_cost = bc if cell_cost is None else cell_cost + bc
         path = self.astar(net, prof, sources, targets, fcu_factor, allow_vias, _legal=(lt, lv), cell_cost=cell_cost,
                           margin=margin, via_cost_at=vca)
@@ -1152,7 +1152,8 @@ class Router:
         return found
 
 
-AVOID_K = 12.0      # price of a cell in another net's small pour (a step is 10): twice the way round before cutting it
+AVOID_K = 30.0      # price of a cell in another net's small pour (a step is 10): two vias and under it, before cutting it
+AVOID_FULL = 0.0    # ... on a board short of room: straight on (the driver joins the pour's pieces again afterwards)
 PAD_CORE = 1.0      # mm: a pad wider than twice this takes a track anywhere this far inside its edge
 
 
@@ -1191,6 +1192,8 @@ def pad_core(board, pad):
 def pad_ports(board, pad, prof, net):
     """Cells a route of `net` starts and ends on at a pad: its core where a track of `prof` fits there, else any of its
     cells (a fine-pitch pad, a wide track)."""
+    if getattr(board, "loose", False):                   # a net short of ways: anywhere on the pad
+        return pad_cells(board, pad, prof)
     core, out, rest = pad_core(board, pad), [], None
     for li, lname in enumerate(board.layers):
         if lname not in pad["shape"]:

@@ -62,6 +62,9 @@ def _lengths(b):
     return L
 
 
+NEARLY = 0.97         # KiCad's own length can differ by a hundredth: a budget all but used up is tuned too
+
+
 def _wants(project, b):
     """[(net to lengthen, by mm, why)] -- pairs over their budget, length-group members short of their longest."""
     from ..checks.context import Context
@@ -75,7 +78,7 @@ def _wants(project, b):
         if not tol or L[p] == 0 or L[n] == 0:
             continue
         skew = abs(L[p] - L[n])
-        if skew > tol["mm"]:
+        if skew > NEARLY * tol["mm"]:
             short = p if L[p] < L[n] else n
             out.append((short, skew, f"pair {p.rsplit('/', 1)[-1]}/{n.rsplit('/', 1)[-1]}: {skew:.2f} mm apart, "
                                      f"{tol['mm']:g} mm allowed ({tol['why']})", tol["mm"]))
@@ -87,7 +90,7 @@ def _wants(project, b):
         tol = float(grp.get("tolerance_mm", 2.5))
         top = max(L[n] for n in mem)
         for n in mem:
-            if top - L[n] > tol:
+            if top - L[n] > NEARLY * tol:
                 out.append((n, top - L[n], f"group {grp.get('name', '?')}: {top - L[n]:.2f} mm short of its longest", tol))
     return out
 

@@ -115,7 +115,7 @@ def bom_code(ctx):
     db, out, unknown = _parts_db(ctx), [], 0
     for (code, value, mpn), refs in sorted(groups.items()):
         try:
-            d = db.detail(code)
+            d = db.detail(code, max_age_h=None)          # what a code is does not change: any answer kept will do
         except LookupFailed:
             unknown += 1
             continue

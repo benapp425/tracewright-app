@@ -1,9 +1,9 @@
 {
  "board": {
-  "footprints": 21,
-  "length_mm": 219.3,
-  "tracks": 80,
-  "vias": 29
+  "footprints": 22,
+  "length_mm": 289.8,
+  "tracks": 123,
+  "vias": 35
  },
  "bom": [
   [
@@ -57,9 +57,14 @@
    "C25744"
   ],
   [
+   "R5",
+   "1.5k",
+   "C25867"
+  ],
+  [
    "R6,R7",
    "68R",
-   "C25108"
+   "C25131"
   ],
   [
    "R8,R9",
@@ -83,6 +88,10 @@
    "status": "skipped"
   },
   "bom.board": {
+   "findings": [],
+   "status": "pass"
+  },
+  "bom.code": {
    "findings": [],
    "status": "pass"
   },
@@ -124,9 +133,7 @@
   },
   "hs.pairs": {
    "findings": [
-    "hs:layers:USB_D_P",
     "hs:loose:USB_D_P",
-    "hs:vias:USB_D_P",
     "hs:z:USB_D_P"
    ],
    "status": "pass"
@@ -188,10 +195,8 @@
    "status": "skipped"
   },
   "pcb.netclasses": {
-   "findings": [
-    "netclass:empty:Power"
-   ],
-   "status": "warn"
+   "findings": [],
+   "status": "pass"
   },
   "pcb.placement": {
    "findings": [],
@@ -231,7 +236,7 @@
   },
   "power.drop": {
    "findings": [],
-   "status": "skipped"
+   "status": "pass"
   },
   "power.flyback": {
    "findings": [],
@@ -254,16 +259,12 @@
    "status": "skipped"
   },
   "power.thermal": {
-   "findings": [
-    "thermal:unverified"
-   ],
+   "findings": [],
    "status": "pass"
   },
   "power.width": {
-   "findings": [
-    "power.width:undeclared"
-   ],
-   "status": "warn"
+   "findings": [],
+   "status": "pass"
   },
   "req.limits": {
    "findings": [],
@@ -308,11 +309,8 @@
    "status": "pass"
   },
   "sch.support": {
-   "findings": [
-    "support:R1:J1:A5",
-    "support:R4:U2:1"
-   ],
-   "status": "warn"
+   "findings": [],
+   "status": "pass"
   },
   "sch.text": {
    "findings": [],
@@ -328,7 +326,8 @@
   },
   "si.layer_change": {
    "findings": [
-    "layer_change:/MCU/USB_D_N"
+    "layer_change:/MCU/USB_D_N",
+    "layer_change:/MCU/USB_D_P"
    ],
    "status": "pass"
   },
@@ -342,7 +341,8 @@
   },
   "si.return_path": {
    "findings": [
-    "si:retvia:USB_D_N"
+    "si:retvia:USB_D_N",
+    "si:retvia:USB_D_P"
    ],
    "status": "pass"
   },
@@ -360,6 +360,7 @@
    "J2.2",
    "R3.1",
    "R4.1",
+   "R5.1",
    "R8.1",
    "R9.1",
    "U1.2",
@@ -398,6 +399,7 @@
   "/MCU/USB_D_N": [
    "J1.A7",
    "J1.B7",
+   "R5.2",
    "R7.2"
   ],
   "/MCU/USB_D_P": [

@@ -246,6 +246,7 @@ input[type=number] { font-variant-numeric: tabular-nums; }
 .palette .pinput { display: flex; align-items: center; gap: 10px; padding: 0 16px; border-bottom: 1px solid var(--line); }
 .palette .pinput svg.ic { color: var(--text-3); }
 .palette .pinput input { border: 0; background: transparent; box-shadow: none; height: 50px; font-size: var(--fs-lg); padding: 0; flex: 1; }
+.palette .pinput input:is(:focus, :focus-visible) { outline: 0; box-shadow: none; }
 .palette .plist { overflow-y: auto; padding: 6px; }
 .palette .pgroup { padding: 8px 10px 4px; font-size: var(--fs-xs); font-weight: 600; color: var(--text-4); }
 .palette .pi { display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 10px; border-radius: 8px; cursor: pointer; }

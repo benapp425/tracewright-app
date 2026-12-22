@@ -959,3 +959,25 @@ def several_ways_to_route_compared_and_one_taken():
     assert len(Board.load(p.pcb).tracks) == n0
     c = candidates.take(p, "planned")
     assert c["id"] == "planned" and len(Board.load(p.pcb).tracks) > n0
+
+
+@test(needs=("kicad", "kpy"))
+def copper_taken_off_in_an_area_only():
+    """delete with a net and a region takes that net's tracks inside the region (both ends in it) and nothing else: not the
+    net's other tracks, not another net's in the same place."""
+    from tw.board import Board
+    from tw.pcb import client
+    p = fixture_copy("delete-region")
+    b = Board.load(p.pcb)
+    net = next(t.net for t in b.tracks if t.net.endswith("USB_D_N"))
+    long_ = max((t for t in b.tracks if t.net == net), key=lambda t: t.length())
+    x0, x1 = sorted((long_.a[0], long_.b[0]))
+    y0, y1 = sorted((long_.a[1], long_.b[1]))
+    key = lambda t: (t.net, t.layer, tuple(round(v, 3) for v in (*t.a, *t.b)))
+    before = {key(t) for t in b.tracks}
+    region = [x0 - 0.05, y0 - 0.05, x1 + 0.05, y1 + 0.9]                          # (its partner runs 0.7 mm below)
+    r = client.apply(p, [{"op": "delete", "nets": ["USB_D_N"], "kinds": ["track"], "region": region}], live="off")
+    assert r["ok"] and r["results"][0]["result"] == 1, r
+    assert before - {key(t) for t in Board.load(p.pcb).tracks} == {key(long_)}
+    r = client.apply(p, [{"op": "delete", "kinds": ["track"], "region": region}], live="off")      # the area alone: whatever is in it
+    assert r["results"][0]["result"] >= 1 and all(t.net != net or key(t) in before for t in Board.load(p.pcb).tracks), r

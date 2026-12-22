@@ -78,7 +78,7 @@ def web_api_smoke():
             pr = await get(f"/api/projects/{pid}")
             assert pr["name"] == "API demo" and len(pr["stages"]) == 9 and isinstance(pr["brief"], str), pr["name"]
             b = await get(f"/api/projects/{pid}/board")
-            assert len(b["footprints"]) == 21 and "GND" in b["nets"] and len(b["tracks"]) > 20 and b["outline"], (len(b["tracks"]), b["nets"][:5])
+            assert len(b["footprints"]) == 22 and "GND" in b["nets"] and len(b["tracks"]) > 20 and b["outline"], (len(b["tracks"]), b["nets"][:5])
             sc = await get(f"/api/projects/{pid}/schematic")
             assert {x["name_path"] for x in sc["sheets"]} >= {"/", "/Power/", "/MCU/"}, [x["name_path"] for x in sc["sheets"]]
             assert sum(len(x.get("symbols", [])) for x in sc["sheets"]) >= 21
@@ -93,7 +93,7 @@ def web_api_smoke():
             lessons = await get("/api/lessons")
             assert len(lessons) >= 5 and all(l["id"] and l["title"] for l in lessons)
             ov = await get(f"/api/projects/{pid}/overview")
-            assert ov["board"]["parts"] == 21 and ov["next"], ov["board"]
+            assert ov["board"]["parts"] == 22 and ov["next"], ov["board"]
             bom = await get(f"/api/projects/{pid}/bom")
             assert bom["rows"] and bom["totals"]["parts"] >= 20 and "stock" in bom, bom["totals"]
             so = await get(f"/api/projects/{pid}/signoff")
@@ -1094,7 +1094,7 @@ def overview_update_changelog_and_board_at_a_checkpoint():
     async def go():
         async with TestClient(TestServer(make_app())) as c:
             d = await (await c.get(f"/api/projects/{prj.id}/overview")).json()
-            assert d["board"]["parts"] == 21 and d["board"]["layers"] == 2 and d["next"], d.get("board")
+            assert d["board"]["parts"] == 22 and d["board"]["layers"] == 2 and d["next"], d.get("board")
             ch = await (await c.get("/api/changelog")).json()
             rel = {r["version"]: r for r in ch["releases"]}
             assert ch["releases"][0]["version"] == tracewright.__version__ and ch["releases"][0]["body"].strip(), ch["releases"][0]
@@ -1105,8 +1105,26 @@ def overview_update_changelog_and_board_at_a_checkpoint():
             rev = log[-1]["hash"]
             r = await c.get(f"/api/projects/{prj.id}/board-at/{rev}")
             d = await r.json()
-            assert r.status == 200 and len(d["picture"]["fp"]) == 21, (r.status, d)
+            assert r.status == 200 and len(d["picture"]["fp"]) == 22, (r.status, d)
             now = await (await c.get(f"/api/projects/{prj.id}/board-at/now")).json()
             assert now["picture"]["stats"]["tracks"] == d["picture"]["stats"]["tracks"]
             assert (await c.get(f"/api/projects/{prj.id}/board-at/..%2Fx")).status in (400, 404)
     asyncio.run(go())
+
+
+@test()
+def a_copy_keeps_the_designs_settings():
+    """A Tracewright project copied in keeps what belongs to its design (the nets' currents, the stack-up, routing and
+    schematic choices, regions) and gets an identity of its own."""
+    from tracewright.projects import ProjectStore, design_settings
+    src = os.path.join(TMP, "settings-src")
+    shutil.copytree(FIXTURE, src)
+    f = os.path.join(src, "tracewright.json")
+    cfg = json.load(open(f))
+    cfg.update(id="the-original", stackup={"layers": 4}, route={"minutes": 7}, regions=[{"name": "a"}], start={"phase": "intake"}, archived=True)
+    json.dump(cfg, open(f, "w"))
+    p = ProjectStore().import_copy(src, "Settings copy")
+    assert p.cfg["nets"]["+5V"]["current"] == 0.5 and p.cfg["stackup"] == {"layers": 4} and p.cfg["route"] == {"minutes": 7}, p.cfg
+    assert p.cfg["regions"] and p.cfg["schematic"]["style"] == "hierarchical", p.cfg
+    assert p.cfg["id"] != "the-original" and not p.cfg.get("start") and not p.cfg.get("archived"), p.cfg
+    assert design_settings(None) == {}

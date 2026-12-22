@@ -20,7 +20,8 @@ def catalog():
         "R1k": Part(R, "Resistor_SMD:R_0402_1005Metric", "1k", "0402WGF1001TCE", "UNI-ROYAL", "C11702"),
         "R4k7": Part(R, "Resistor_SMD:R_0402_1005Metric", "4.7k", "0402WGF4701TCE", "UNI-ROYAL", "C25900"),
         "R10k": Part(R, "Resistor_SMD:R_0402_1005Metric", "10k", "0402WGF1002TCE", "UNI-ROYAL", "C25744"),
-        "R68": Part(R, "Resistor_SMD:R_0402_1005Metric", "68R", "0402WGF680JTCE", "UNI-ROYAL", "C25108"),
+        "R68": Part(R, "Resistor_SMD:R_0402_1005Metric", "68R", "0402WGF680JTCE", "UNI-ROYAL", "C25131"),
+        "R1k5": Part(R, "Resistor_SMD:R_0402_1005Metric", "1.5k", "0402WGF1501TCE", "UNI-ROYAL", "C25867"),
         "C100n": Part(C, "Capacitor_SMD:C_0402_1005Metric", "100n", "CL05B104KO5NNNC", "Samsung", "C1525"),
         "C10u": Part(C, "Capacitor_SMD:C_0805_2012Metric", "10u 25V", "CL21A106KAYNNNE", "Samsung", "C15850"),
         "C22u": Part(C, "Capacitor_SMD:C_1206_3216Metric", "22u 25V", "CL31A226KAHNNNE", "Samsung", "C12891"),
@@ -134,7 +135,9 @@ def schematic(hw_dir, name="demo", libname="Demo_USB-C_ATtiny"):
     a = m.stub(U2, "2", 15.24)                               # PB3 -> 68R -> USB_D_N
     m.lab((78.74, a[1]), "PB3_USB_N")
     r7 = m.two("R68", "R", a, "right", ref="R7")
-    m.hl(m.w(r7.pin("2"), (r7.pin("2")[0] + 2.54, a[1])), "USB_D_N", "r", "bidirectional")
+    dn = m.w(r7.pin("2"), (r7.pin("2")[0] + 15.24, a[1]))
+    m.pull((r7.pin("2")[0] + 7.62, a[1]), "R1k5", "+3V3", ref="R5")          # tells the host a low-speed device is there
+    m.hl(dn, "USB_D_N", "r", "bidirectional")
     p3 = U2.pin("3")                                         # PB4 jogs down, clear of R7 -> 68R -> USB_D_P
     b4 = m.w(p3, (80.01, p3[1]), (80.01, 71.12), (91.44, 71.12))
     m.lab((81.28, 71.12), "PB4_USB_P")
@@ -183,7 +186,7 @@ def placement(x0=100.0, y0=100.0):
         "U2": at(35.5, 17.5),                           # ATtiny85 in the middle
         "C4": at(38.5, 13.0),                           # right above pin 8 (top right of the SOIC)
         "R4": at(31.0, 24.5, 90),
-        "R6": at(30.0, 7.0), "R7": at(30.0, 5.0),
+        "R6": at(30.0, 7.0), "R7": at(30.0, 5.0), "R5": at(32.5, 5.0, 180),
         "R8": at(41.5, 12.0, 90), "R9": at(43.5, 12.0, 90),
         "J2": at(46.5, 17.5, 90),                       # Qwiic: mouth at the right edge, MP pads 0.7 mm in
         "H1": at(3.5, 3.5), "H2": at(46.5, 3.5), "H3": at(3.5, 31.5), "H4": at(46.5, 31.5),

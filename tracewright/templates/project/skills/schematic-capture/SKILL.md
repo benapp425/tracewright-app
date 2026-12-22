@@ -83,7 +83,7 @@ For what the patterns cannot draw, the low-level builder (`tools/tw/examples/dem
 - Run `./tw schematic` (the script ends with `tw.sch.finish(project)`: upgrade + the project's style + ERC + netlist), then
   `run_checks` with `sch.*` (incl. `sch.style`, `sch.text` for the notes, and `sch.pinout`: every symbol's pins
   against the real part's pinout), `bom.*` (incl.
-  `bom.package`), `power.domains` (parts on different rails wired together), `power.regulators`,
+  `bom.package`, and `bom.code`: each order code is the part drawn), `power.domains` (parts on different rails wired together), `power.regulators`,
   `power.thermal` (declare the rails' currents), `power.decoupling`, `lessons.*`. Look at every sheet with `render`.
 
 **Existing schematic** -- change it in place: `tw.sch.edit.set_fields` for fields (values, MPN, LCSC),

@@ -184,7 +184,7 @@ export class SettingsPage {
       toast(v === "guided" ? "New projects start guided" : "New projects open the workspace", "ok", 1800);
     } }, t)));
     this.group("Projects", null, [
-      this.row("New projects start", "Guided: chat first, with a live canvas and a Start button. Classic: the full workspace.", flowSeg),
+      this.row("New projects start", "Guided: plan the board with Claude first. Classic: straight to the full workspace.", flowSeg),
       this.row("Projects folder", null, h("div.row", ws, isNative ? btn("folder", null, { "data-tip": "Choose…", onclick: async () => {
         const p = await native.pick({ kind: "folder", title: "Choose the projects folder" }); if (p) { ws.value = p; this.mark("workspace"); }
       } }, "sm") : null)),

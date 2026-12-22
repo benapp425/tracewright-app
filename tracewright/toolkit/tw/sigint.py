@@ -411,10 +411,11 @@ def _spice(rt, rise_ns, rs, series, vdd, rx_pf=3.0, via_pf=0.3):
     if series:
         lines.append(f"Rser n0 ns {series:g}")
         node = "ns"
-    k = 0
+    k = nv = 0
     for p in _lines(rt["pieces"], rise_ns * 1000):
         if p.get("via"):
-            lines.append(f"Cvia{k} {node} 0 {via_pf:g}p")
+            nv += 1                                  # (its own count: two vias with little between them are two parts)
+            lines.append(f"Cvia{nv} {node} 0 {via_pf:g}p")
             continue
         # each line as an LC ladder, every section short against the edge (ngspice's ideal line steps at its delay)
         n = max(1, min(60, math.ceil(p["td"] * 12 / (rise_ns * 1000))))

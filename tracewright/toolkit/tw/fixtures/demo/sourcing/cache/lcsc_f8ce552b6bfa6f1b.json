@@ -1,0 +1,32 @@
+{
+ "lcsc": "C3020560",
+ "mpn": "USB4105-GF-A",
+ "brand": "Global Connector Technology",
+ "name": "USB Type C Receptacle for USB 2.0, SMT Type, PCB Top Mount",
+ "category": "USB, DVI, HDMI Connector Assemblies",
+ "package": "SMD",
+ "lcsc_stock": 0,
+ "price_1": 1.2948,
+ "discontinued": null,
+ "datasheet": "https://datasheet.lcsc.com/datasheet/pdf/76718c6dacc0a6125953c12b5ebc82df.pdf?productCode=C3020560",
+ "description": "USB 2.0 1 12P -40\u2103~+85\u2103 Surface Mount, Right Angle SMD USB, DVI, HDMI Connector Assemblies RoHS",
+ "images": [
+  "https://assets.lcsc.com/images/lcsc/900x900/20240710_Global-Connector-Technology-USB4105-GF-A_C3020560_front.jpg",
+  "https://assets.lcsc.com/images/lcsc/900x900/20240710_Global-Connector-Technology-USB4105-GF-A_C3020560_back.jpg",
+  "https://assets.lcsc.com/images/lcsc/900x900/20240710_Global-Connector-Technology-USB4105-GF-A_C3020560_blank.jpg"
+ ],
+ "params": {
+  "Protocol Standard": "USB 2.0",
+  "Number of Ports": "1",
+  "Number of Contacts": "12P",
+  "Connector Type": "Type-C",
+  "Voltage Rating": "48V",
+  "Operating Temperature": "-40\u2103~+85\u2103",
+  "Mounting Type": "Surface Mount, Right Angle",
+  "Gender": "Female"
+ },
+ "_query": "C3020560",
+ "_kind": "lcsc",
+ "_epoch": 1797929575.017592,
+ "_utc": "2026-12-22T08:52:55Z"
+}

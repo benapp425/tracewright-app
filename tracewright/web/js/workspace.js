@@ -589,7 +589,7 @@ export class Workspace {
   }
 
   async archive() {
-    if (!await confirmDialog({ title: `Archive ${this.p.name}?`, text: "You can restore it from the projects page.", ok: "Archive", danger: true })) return;
+    if (!await confirmDialog({ title: `Archive ${this.p.name}?`, text: "You can restore it from the projects page.", ok: "Archive", icon: "archive" })) return;
     await api(`/api/projects/${enc(this.pid)}`, { method: "DELETE" });
     go("");
   }

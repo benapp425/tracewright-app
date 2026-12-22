@@ -158,7 +158,7 @@ export async function setupDialog() {
 function shortcutsHelp(intro) {
   const groups = [
     ["General", [["mod+k", "Command palette"], ["mod+,", "Settings"], ["mod+n", "New project"], ["mod+o", "Import project"], ["mod+shift+p", "Projects"], ["mod+/", "Keyboard shortcuts"]]],
-    ["Project", [["mod+1 … 0", "Switch views"], ["mod+shift+k", "Run all checks"], ["mod+s", "Save checkpoint"],
+    ["Project", [["mod+1 … 7", "Switch places"], ["mod+shift+k", "Run all checks"], ["mod+s", "Save checkpoint"],
       ["mod+\\", "Toggle chat"], ["mod+shift+n", "New conversation"], ["mod+.", "Stop Claude"]]],
     ["Review", [["c", "Flag tool"], ["mod+shift+f", "Flag an issue"], ["mod+shift+r", "Review panel"],
       ["mod+shift+enter", "Send flags to Claude"], ["esc", "Exit flag tool"]]],

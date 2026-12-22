@@ -1,0 +1,31 @@
+{
+ "lcsc": "C11702",
+ "mpn": "0402WGF1001TCE",
+ "brand": "UNI-ROYAL",
+ "name": "RES 1k\u03a9 \u00b11% 62.5mW 0402",
+ "category": "Chip Resistor - Surface Mount",
+ "package": "0402",
+ "lcsc_stock": 7900500,
+ "price_1": 0.001,
+ "discontinued": null,
+ "datasheet": "https://datasheet.lcsc.com/datasheet/pdf/0a975aaa49b7c97f38a963127be4a823.pdf?productCode=C11702",
+ "description": "1k\u03a9 \u00b11% 62.5mW 0402 Thick Film Resistor",
+ "images": [
+  "https://assets.lcsc.com/images/lcsc/900x900/20251111_UNI-ROYAL-0402WGF1001TCE_C11702_front.jpg",
+  "https://assets.lcsc.com/images/lcsc/900x900/20251111_UNI-ROYAL-0402WGF1001TCE_C11702_back.jpg",
+  "https://assets.lcsc.com/images/lcsc/900x900/20251111_UNI-ROYAL-0402WGF1001TCE_C11702_blank.jpg"
+ ],
+ "params": {
+  "Resistance": "1k\u03a9",
+  "Power(Watts)": "62.5mW",
+  "Voltage Rating": "50V",
+  "Type": "Thick Film Resistor",
+  "Temperature Coefficient": "\u00b1100ppm/\u2103",
+  "Tolerance": "\u00b11%",
+  "Operating Temperature": "-55\u2103~+155\u2103"
+ },
+ "_query": "C11702",
+ "_kind": "lcsc",
+ "_epoch": 1797929572.805711,
+ "_utc": "2026-12-22T08:52:52Z"
+}

@@ -371,6 +371,7 @@ class BoardLink:
     def _delete(self, op):
         kinds = set(op.get("kinds") or ["track", "via"])
         nets = set(op.get("nets") or [])
+        uuids = set(op.get("uuids") or [])
         region = op.get("region")
         everything = bool(op.get("all"))
         victims = []
@@ -387,6 +388,8 @@ class BoardLink:
                 pts = [it.position] if hasattr(it, "position") and not hasattr(it, "start") else [it.start, it.end]
                 inside = all(x0 <= _mm(p.x) <= x1 and y0 <= _mm(p.y) <= y1 for p in pts)
                 hit = (hit and inside) if nets else inside
+            if uuids and getattr(getattr(it, "id", None), "value", None) in uuids:
+                hit = True
             if hit:
                 victims.append(it)
         if victims:

@@ -210,8 +210,8 @@ export class ProjectsPage {
         if (n && n.trim() && n !== s.name) { await api(`/api/projects/${enc(s.id)}`, { method: "PATCH", body: { name: n.trim() } }); this.render(); }
       } },
       "-",
-      { label: s.kind === "in_place" ? "Remove from Tracewright" : "Archive", icon: "archive", danger: true, run: async () => {
-        const ok = await confirmDialog({ title: s.kind === "in_place" ? `Remove ${s.name}?` : `Archive ${s.name}?`, ok: s.kind === "in_place" ? "Remove" : "Archive", danger: true,
+      { label: s.kind === "in_place" ? "Remove from Tracewright" : "Archive", icon: "archive", run: async () => {
+        const ok = await confirmDialog({ title: s.kind === "in_place" ? `Remove ${s.name}?` : `Archive ${s.name}?`, ok: s.kind === "in_place" ? "Remove" : "Archive", icon: "archive",
           text: s.kind === "in_place" ? "Its folder and files stay where they are." : "You can restore it from Archived at the bottom of this page." });
         if (!ok) return;
         await api(`/api/projects/${enc(s.id)}`, { method: "DELETE" });
@@ -290,7 +290,7 @@ export class ProjectsPage {
   importDialog(prefill, file) {
     const server = !!(state.info && state.info.server_mode);
     let src = file ? "upload" : server ? "github" : prefill && /^(https?:|git@)/.test(prefill) ? "github" : "mac";
-    const path = h("input", { placeholder: "Folder, .kicad_pro, .zip or board file", value: prefill && !/^(https?:|git@)/.test(prefill) ? prefill : "" });
+    const path = h("input", { style: { flex: "1", minWidth: "0" }, placeholder: "Folder, .kicad_pro, .zip or board file", value: prefill && !/^(https?:|git@)/.test(prefill) ? prefill : "" });
     const url = h("input", { placeholder: "https://github.com/owner/repository", value: prefill && /^(https?:|git@)/.test(prefill) ? prefill : "" });
     const fileIn = h("input", { type: "file", accept: ".zip,.kicad_pcb,.brd,.pcbdoc,.PcbDoc,.asc,.cpa,.fpx" });
     let picked = file || null;

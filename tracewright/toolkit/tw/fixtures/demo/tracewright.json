@@ -9,5 +9,20 @@
     "layers": 2,
     "assembly": true
   },
-  "checks": {}
+  "checks": {},
+  "schematic": {
+    "style": "hierarchical"
+  },
+  "nets": {
+    "+5V": {
+      "voltage": 5.0,
+      "current": 0.5,
+      "note": "USB 2.0 port: 500 mA at most"
+    },
+    "+3V3": {
+      "voltage": 3.3,
+      "current": 0.3,
+      "note": "ATtiny85, the LED and up to 250 mA for a Qwiic module"
+    }
+  }
 }

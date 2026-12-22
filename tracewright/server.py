@@ -897,7 +897,7 @@ def make_app():
         p.cfg["description"] = "The example board: USB-C sink, AMS1117 3.3 V, ATtiny85, Qwiic I2C, power LED. Placed, routed and checked."
         p.cfg["stages"] = {s: {"status": "done", "note": "", "updated": ""} for s in
                            ("brief", "architecture", "parts", "schematic", "board_setup", "placement", "routing")}
-        p.cfg["stages"]["verification"] = {"status": "active", "note": "USB pair skew to review", "updated": ""}
+        p.cfg["stages"]["verification"] = {"status": "active", "note": "Left to decide: ESD protection on the USB lines", "updated": ""}
         p.save()
         return jresp(p.summary())
 
