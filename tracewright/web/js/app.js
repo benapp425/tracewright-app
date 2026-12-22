@@ -5,7 +5,7 @@ import { h, clear, api, toast, initTooltips, modal, kbd, isMac, menu, setBilling
 import { icon } from "./icons.js";
 import { native, isNative, events as nativeEvents, initNative } from "./native.js";
 import { ProjectsPage } from "./projects.js";
-import { Workspace } from "./workspace.js";
+import { Workspace, PLACES } from "./workspace.js";
 import { SettingsPage, LessonsPage, LibraryPage } from "./settings.js";
 import { openPalette } from "./palette.js";
 import { Calculators } from "./calc.js";
@@ -98,7 +98,7 @@ function registerGlobal() {
 const KEYMAP = [["mod+k", "palette"], ["mod+,", "settings"], ["mod+/", "shortcuts"], ["mod+shift+k", "run-checks"], ["mod+shift+f", "flag"],
   ["mod+shift+r", "review"], ["mod+shift+enter", "send-flags"], ["mod+.", "stop"], ["mod+\\", "toggle-chat"], ["mod+shift+n", "new-chat"],
   ["mod+shift+p", "home"], ["mod+f", "find"], ["mod+s", "checkpoint"], ["mod+shift+c", "calculators"], ["mod+shift+m", "mission"], ["mod+shift+t", "timelapse"],
-  ...["overview", "board", "schematic", "3d", "bom", "checks", "outputs", "rules", "docs", "files"].map((t, i) => [i < 9 ? `mod+${i + 1}` : "mod+0", "tab:" + t])];
+  ...PLACES.map(([id], i) => [`mod+${i + 1}`, "place:" + id])];
 
 function comboOf(e) {
   const k = e.key === "Enter" ? "enter" : e.key.toLowerCase();
@@ -109,8 +109,8 @@ document.addEventListener("keydown", (e) => {
   if (isNative && (e.metaKey || e.ctrlKey)) return;            // the Mac app's menus handle these
   if (!(isMac ? e.metaKey : e.ctrlKey)) return;
   const c = comboOf(e);
-  const hit = KEYMAP.find(([k]) => k === c);
-  if (hit && commands.has(hit[1])) { e.preventDefault(); runCommand(hit[1]); }
+  const hit = (KEYMAP.find(([k]) => k === c) || [])[1] || (e.altKey ? null : ([...commands].find(([, spec]) => spec.kbd === c) || [])[0]);
+  if (hit && commands.has(hit)) { e.preventDefault(); runCommand(hit); }
 });
 
 export function aboutDialog() {
@@ -411,7 +411,7 @@ nativeEvents.on("open", (m) => {                                // dropped on th
   if (state.current instanceof ProjectsPage) state.current.importDialog(p);
   else { state.pending = { name: "import", arg: p }; go(""); }
 });
-nativeEvents.on("command", (m) => { if (!runCommand(m.name, m.arg) && m.name.startsWith("tab:")) toast("Open a project first", "info"); });
+nativeEvents.on("command", (m) => { if (!runCommand(m.name, m.arg) && /^(tab|place):/.test(m.name)) toast("Open a project first", "info"); });
 nativeEvents.on("downloaded", (m) => toast(`Saved ${m.name}`, "ok", 5000, { label: "Show in Finder", run: () => native.reveal(m.path) }));
 nativeEvents.on("toast", (m) => toast(m.text, m.level || "info"));
 nativeEvents.on("focus", (m) => { if (m.active) native.badge(""); });

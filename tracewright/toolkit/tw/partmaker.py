@@ -468,7 +468,8 @@ def from_jlc(project, code, name=None, symbol=True):
     except Exception:                                               # its data sheet link is a nicety
         pass
     pins = jlc_pins(r)
-    fields = {"MPN": mpn, "Manufacturer": para.get("Manufacturer") or ds.get("brand") or "", "LCSC": code.strip().upper(), "Datasheet": ds.get("datasheet") or "",
+    maker = re.sub(r"\([^)]*[^\x00-\x7f][^)]*\)", "", para.get("Manufacturer") or "").strip()       # TI(德州仪器)
+    fields = {"MPN": mpn, "Manufacturer": ds.get("brand") or maker, "LCSC": code.strip().upper(), "Datasheet": ds.get("datasheet") or "",
               "Description": (ds.get("description") or r.get("description") or "")[:160]}
     fields = {k: v for k, v in fields.items() if v}
     pre = re.sub(r"\W", "", para.get("pre") or "U") or "U"

@@ -284,7 +284,7 @@ export function footprintSVG(b, px) {
   for (const l of b.cy || []) s += `<path class="fp-cy" d="${"M" + l.map((q) => `${q[0].toFixed(3)} ${q[1].toFixed(3)}`).join("L")}" stroke-width="${(sw * 1).toFixed(4)}"/>`;
   for (const g of b.g || []) {
     if (!/SilkS/.test(g.l) || !g.p) continue;
-    s += `<path class="fp-silk" d="${"M" + g.p.map((q) => `${q[0].toFixed(3)} ${q[1].toFixed(3)}`).join("L")}" stroke-width="${Math.max(g.w || 0.12, sw * 1.2).toFixed(4)}"/>`;
+    s += `<path class="fp-silk${g.t === "poly" ? " full" : ""}" d="${"M" + g.p.map((q) => `${q[0].toFixed(3)} ${q[1].toFixed(3)}`).join("L")}${g.t === "poly" ? "Z" : ""}" stroke-width="${Math.max(g.w || 0.12, sw * 1.2).toFixed(4)}"/>`;
   }
   for (const p of b.pads) {
     const one = p.n === "1" || p.n === "A1";

@@ -1128,3 +1128,18 @@ def a_copy_keeps_the_designs_settings():
     assert p.cfg["regions"] and p.cfg["schematic"]["style"] == "hierarchical", p.cfg
     assert p.cfg["id"] != "the-original" and not p.cfg.get("start") and not p.cfg.get("archived"), p.cfg
     assert design_settings(None) == {}
+
+
+@test()
+def the_mac_menus_name_the_places_and_views_the_app_has():
+    js = open(os.path.join(ROOT, "tracewright", "web", "js", "workspace.js"), encoding="utf-8").read()
+    swift = open(os.path.join(ROOT, "macos", "Tracewright.swift"), encoding="utf-8").read()
+    places = re.findall(r'\["(\w+)", "([\w -]+)", "[\w-]+", \[', js[js.index("export const PLACES"):js.index("const SUB")])
+    menu = lambda name: re.findall(r'\("([^"]+)", "(\w+)"\)', re.search(r"let " + name + r": \[\(String, String\)\] = \[(.*?)\]\n", swift, re.S).group(1))
+    assert [(t, i) for i, t in places] == menu("places") and len(places) == 7, (places, menu("places"))
+    tabs = set(re.findall(r'\["(\w+)", "[^"]+", "[\w-]+"\]', js[js.index("TABS"):js.index("export const PLACES")]))
+    assert {i for _, i in menu("views")} <= tabs, {i for _, i in menu("views")} - tabs
+    named = set(re.findall(r'cmd\("[^"]+", "([\w-]+)"', swift))              # every other menu entry has its command
+    alljs = "".join(open(os.path.join(ROOT, "tracewright", "web", "js", f), encoding="utf-8").read() for f in ("app.js", "workspace.js", "projects.js"))
+    have = set(re.findall(r'(?:command|c)\("([\w-]+)"', alljs))
+    assert named <= have, named - have

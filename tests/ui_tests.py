@@ -228,6 +228,37 @@ async def seven_places_and_the_address_follows(t):
             await t.page.wait(f"location.hash.endsWith('/{v}')", 5)
     await t.place("overview")
     await t.page.wait("location.hash.endsWith('/overview')", 5)
+    for n, place in enumerate(places, 1):                              # the shortcut its tooltip names goes there
+        await t.page.key(str(n), f"Digit{n}", modifiers=4 if sys.platform == "darwin" else 2)
+        await t.page.wait(f"document.querySelector('.places .tab.on').dataset.place === '{place}'", 5)
+
+
+@test
+async def add_a_part_from_jlc(t):
+    """Parts > Add a part: a search, the part's pins and footprint, then its symbol and footprint in the project's library."""
+    root = t.s.demo["root"]
+    sys.path.insert(0, os.path.join(ROOT, "tracewright", "toolkit"))
+    from tw.jlc import Cache
+    row = {"lcsc": "C6186", "mpn": "AMS1117-3.3", "brand": "Advanced Monolithic Systems", "package": "SOT-223", "jlc_stock": 98425, "lib": "Basic", "price_1": 0.2,
+           "describe": "1A LDO", "datasheet": ""}
+    Cache(root).put("jlc", "AMS1117|30", {"items": [row, {**row, "lcsc": "C99999999", "mpn": "AMS1117-5.0", "jlc_stock": 0}]})
+    await t.open_project("bom")
+    await t.page.wait("[...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Add a part')", 10)
+    await t.page.js("[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Add a part').click()")
+    await t.page.wait("document.activeElement && document.activeElement.matches('.ap-find input')", 5)
+    await t.page.type("AMS1117")
+    await t.page.wait("document.querySelectorAll('.ap-row').length === 2", 10)
+    check(await t.page.js("document.querySelectorAll('.ap-row')[1].querySelector('b.none') !== null"), "a part without stock does not say so")
+    await t.page.click(".ap-row[data-code=C6186]")
+    await t.page.wait("document.querySelectorAll('.ap-fp .fp-pad').length === 4 && document.querySelectorAll('.ap-pins > div').length === 4", 10)
+    await t.shot("add_part")
+    await t.page.js("[...document.querySelectorAll('.ap-foot button')].find((b) => /Add to the project/.test(b.textContent)).click()")
+    await t.page.wait("document.querySelector('.ap-side .notice.ok') !== null", 10)
+    lib = [os.path.join(d, f) for d, _, fs in os.walk(os.path.join(root, "hardware")) for f in fs if os.path.basename(d) in ("lib", "parts.pretty")]
+    check(any(f.endswith("parts.kicad_sym") for f in lib) and any("parts.pretty" in f for f in lib), f"nothing in the library: {lib}")
+    await t.page.js("[...document.querySelectorAll('.ap-foot button')].find((b) => /Use it in the design/.test(b.textContent)).click()")
+    await t.page.wait("document.querySelector('.composer textarea, .chat textarea, textarea').value.includes('parts:AMS1117-3.3')", 5)
+    check(await t.page.js("document.querySelectorAll('.modal').length") == 0, "the dialog stays open")
 
 
 @test

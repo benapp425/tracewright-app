@@ -6,6 +6,7 @@ import { h, clear, api, toast, btn, menu, fmtTime, debounce, modal } from "./uti
 import { icon } from "./icons.js";
 import { native } from "./native.js";
 import { PAPER } from "./schematic.js";
+import { addPart } from "./addpart.js";
 
 const enc = encodeURIComponent;
 const NS = "http://www.w3.org/2000/svg";
@@ -30,7 +31,7 @@ function lowStock(r) {
 }
 const STOCK_WORD = { out: "short", low: "low", gone: "discontinued" };
 
-function fmtStock(n) {
+export function fmtStock(n) {
   if (n === undefined || n === null) return null;
   if (n >= 1e6) return (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + "M";
   if (n >= 1e4) return Math.round(n / 1e3) + "k";
@@ -38,7 +39,7 @@ function fmtStock(n) {
   return String(n);
 }
 
-function fmtPrice(p) {
+export function fmtPrice(p) {
   if (p === undefined || p === null || p === "") return null;
   const v = +p;
   return v >= 1 ? "$" + v.toFixed(2) : v >= 0.01 ? "$" + v.toFixed(3) : "$" + v.toFixed(4);
@@ -189,7 +190,8 @@ export class BomView {
     this.box.classList.toggle("none", none);
     if (none) {
       clear(this.tools); clear(this.table).appendChild(h("div.empty.plain", h("div.eicon", icon("list", 20)), h("h3", "No parts yet"),
-        h("p", "The parts list is made from the schematic: quantities, stock and price for each part.")));
+        h("p", "The parts list is made from the schematic: quantities, stock and price for each part."),
+        h("div.empty-act", btn("plus", "Add a part", { onclick: () => addPart(this.ws) }))));
       if (this.ws.tab === "bom") { this.bar = []; this.ws.dock(this); }
       return;
     }
@@ -202,6 +204,7 @@ export class BomView {
         : btn("refresh-cw", t.lib_known >= t.codes && t.codes ? "Refresh stock" : "Look up stock", { onclick: () => this.startLookup(),
           "data-tip": "Stock, library and price from LCSC and JLC" }, t.lib_known < t.codes ? "primary sm" : "ghost sm"),
       t.lib_known && t.extended ? btn("piggy-bank", "Save money", { onclick: () => this.savings(), "data-tip": "Find Basic-part equivalents" }, "ghost sm") : null,
+      btn("plus", "Add a part", { onclick: () => addPart(this.ws), "data-tip": "A symbol and footprint for any part at JLC" }, "ghost sm"),
       h("button.btn.sm.ghost", { onclick: (e) => this.exportMenu(e.currentTarget), "data-tip": "Export the BOM" }, icon("download", 14), h("span", "Export"), icon("chevron-down", 12)),
       h("button.tbtn" + (this.side ? ".on" : ""), { onclick: () => this.toggleSide(), "data-tip": this.side ? "Hide the board and schematic" : "Show the board and schematic" }, icon("panel-right", 14)))];
     if (this.ws.tab === "bom") this.ws.dock(this);

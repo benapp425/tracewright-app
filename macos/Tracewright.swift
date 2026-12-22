@@ -1226,10 +1226,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             item("Paste", #selector(NSText.paste(_:)), "v"), item("Select All", #selector(NSText.selectAll(_:)), "a"), sep(),
             cmd("Find…", "find", "f")])
 
-        let tabs: [(String, String)] = [("Overview", "overview"), ("Board", "board"), ("Schematic", "schematic"), ("3D", "3d"),
-                                        ("Bill of Materials", "bom"), ("Checks", "checks"), ("Order", "outputs"), ("Design Rules", "rules"),
-                                        ("Brief & Docs", "docs"), ("Files", "files"), ("History", "history")]
-        var view: [NSMenuItem] = tabs.enumerated().map { i, t in cmd(t.0, "tab:" + t.1, i < 9 ? String(i + 1) : i == 9 ? "0" : "", project: true) }
+        // the seven places of the project window, as the tabs show them (web/js/workspace.js PLACES)
+        let places: [(String, String)] = [("Overview", "overview"), ("Design", "design"), ("Parts", "parts"), ("Checks", "checks"),
+                                          ("Simulate", "simulate"), ("Bench", "bench"), ("Project", "project")]
+        // the views inside them
+        let views: [(String, String)] = [("Board", "board"), ("Schematic", "schematic"), ("3D Model", "3d"), ("Bill of Materials", "bom"),
+                                         ("Order", "outputs"), ("Sign-Off", "signoff"), ("Design Rules", "rules"), ("Assembly", "make"),
+                                         ("Bring-Up", "bringup"), ("Revisions", "revisions"), ("Docs", "docs"), ("Files", "files"), ("History", "history")]
+        let show = NSMenu(title: "Show")
+        views.forEach { show.addItem(cmd($0.0, "tab:" + $0.1, project: true)) }
+        let showItem = NSMenuItem(title: "Show", action: nil, keyEquivalent: "")
+        showItem.submenu = show
+        var view: [NSMenuItem] = places.enumerated().map { i, t in cmd(t.0, "place:" + t.1, String(i + 1), project: true) }
+        view.append(showItem)
         view += [sep(), cmd("Review Flags", "review", "r", [.command, .shift], project: true),
                  cmd("Toggle Chat", "toggle-chat", "\\", project: true),
                  cmd("Run Monitor", "mission", "m", [.command, .shift], project: true),

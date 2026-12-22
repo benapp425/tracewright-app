@@ -3639,6 +3639,47 @@ def make_app():
         rt.hub.emit("agent.undone", sid=sess.sid, turn=last["turn"], head=new)
         return jresp({"undone": last["turn"], "head": new})
 
+    @routes.get("/api/projects/{pid}/jlc")
+    async def jlc_search(request):
+        """JLC's parts for ?q= (words or an LCSC code), for Add a part."""
+        from . import addpart
+        from tw.jlc import LookupFailed
+        try:
+            return jresp({"items": await asyncio.to_thread(addpart.search, app.rt(request.match_info["pid"]).p, request.query.get("q", ""))})
+        except LookupFailed as e:
+            return err(f"JLC's parts could not be searched: {e}", 502)
+
+    @routes.get("/api/projects/{pid}/jlc/{code}")
+    async def jlc_preview(request):
+        """A part's pins and footprint as they would be drawn; nothing is written."""
+        from . import addpart
+        from tw.jlc import LookupFailed
+        code = request.match_info["code"]
+        if not addpart.CODE.match(code):
+            return err("not an LCSC code")
+        try:
+            return jresp(await asyncio.to_thread(addpart.preview, app.rt(request.match_info["pid"]).p, code))
+        except LookupFailed as e:
+            return err(f"The part could not be looked up: {e}", 502)
+        except ValueError as e:
+            return err(str(e), 404)
+
+    @routes.post("/api/projects/{pid}/jlc/{code}")
+    async def jlc_add(request):
+        """The part's symbol and footprint made in the project's library "parts"."""
+        from . import addpart
+        rt = app.rt(request.match_info["pid"])
+        code = request.match_info["code"]
+        if not addpart.CODE.match(code):
+            return err("not an LCSC code")
+        try:
+            r = await asyncio.to_thread(addpart.add, rt.p, code)
+        except ValueError as e:
+            return err(str(e), 404)
+        rt.user_changes.append(f"the user added {r['fields'].get('MPN') or code} ({code.upper()}) to the project: symbol {r.get('symbol')}, footprint {r['footprint']}")
+        rt.hub.emit("files")
+        return jresp({k: v for k, v in r.items() if k != "pins"})
+
     @routes.get("/api/library")
     async def library_list(request):
         """My parts: the parts saved from projects (library.py), matching ?q= when given."""

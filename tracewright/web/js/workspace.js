@@ -25,6 +25,7 @@ import { SimulateView } from "./simulate.js";
 import { MakeView } from "./make.js";
 import { BringUpPanel } from "./bringup.js";
 import { RevisionsView } from "./revisions.js";
+import { addPart } from "./addpart.js";
 
 const enc = encodeURIComponent;
 export const TABS = [
@@ -192,6 +193,7 @@ export class Workspace {
     c("checkpoint", { title: "Save checkpoint", icon: "bookmark", kbd: "mod+s", run: () => this.checkpoint() });
     c("download", { title: "Download project", icon: "download", run: () => this.download() });
     c("reveal", { title: "Show in Finder", icon: "folder", when: () => !state.info.server_mode, run: () => this.reveal() });
+    c("add-part", { title: "Add a part from JLC", icon: "plus", run: () => addPart(this) });
     c("kicad-board", { title: "Open board in KiCad", icon: "circuit-board", kbd: "mod+shift+b", when: () => !state.info.server_mode, run: () => this.openKicad("board") });
     c("kicad-schematic", { title: "Open schematic in KiCad", icon: "waypoints", kbd: "mod+shift+e", when: () => !state.info.server_mode, run: () => this.openKicad("schematic") });
     c("kicad-project", { title: "Open project in KiCad", icon: "folder-open", when: () => !state.info.server_mode, run: () => this.openKicad("project") });

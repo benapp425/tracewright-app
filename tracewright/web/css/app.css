@@ -2300,7 +2300,7 @@ body > .app, #app { animation: appin .4s var(--ease) both; }
 .inspector .ntag.pair, .inx .ntag.pair { background: rgba(160, 120, 235, .16); color: #9d7be0; }
 .inspector .ntag.clock, .inspector .ntag.fast, .inx .ntag.clock, .inx .ntag.fast { background: var(--ok-soft); color: var(--ok); }
 .fp-pad { fill: #c9a548; } .fp-pad.one { fill: #e07b39; } .fp-pad.th { fill: #d4b25a; }
-.fp-silk { fill: none; stroke: #b9bcc6; stroke-linecap: round; } .fp-cy { fill: none; stroke: #b36bd6; stroke-dasharray: .3 .2; }
+.fp-silk { fill: none; stroke: #b9bcc6; stroke-linecap: round; } .fp-silk.full { fill: #b9bcc6; } .fp-cy { fill: none; stroke: #b36bd6; stroke-dasharray: .3 .2; }
 .modal.wide:has(.inx) { width: min(880px, 100%); }
 .inx { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 20px; }
 .inx-left { display: flex; flex-direction: column; gap: 10px; }
@@ -2464,6 +2464,26 @@ body > .app, #app { animation: appin .4s var(--ease) both; }
 .alt .sub { font-size: var(--fs-xs); color: var(--text-3); margin-top: 2px; }
 .alt .lib { margin-left: 8px; }
 .alt-n { text-align: right; min-width: 70px; font-variant-numeric: tabular-nums; }
+
+/* add a part (addpart.js): JLC's parts on the left, the one picked on the right */
+.modal.addpart { width: min(860px, calc(100vw - 32px)); }
+.ap { display: flex; flex-direction: column; gap: 12px; }
+ .ap .ap-find input { width: 100%; height: 34px; font-size: var(--fs-sm); padding-left: 32px; } .ap .ap-find > svg.ic { left: 11px; top: 10px; }
+.ap-cols { display: grid; grid-template-columns: minmax(0, 1fr) 270px; gap: 16px; height: min(56vh, 480px); }
+.ap-list { overflow-y: auto; transition: opacity .15s; } .ap-list.busy { opacity: .5; }
+.ap-row { display: flex; gap: 12px; align-items: center; width: 100%; text-align: left; padding: 9px 10px; border-radius: 9px; font-size: var(--fs-sm); color: var(--text); background: none; border: 0; cursor: pointer; }
+.ap-row:hover { background: var(--surface-3); } .ap-row.on { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent-line); }
+.ap-row .grow { min-width: 0; } .ap-t { display: flex; align-items: baseline; gap: 8px; }
+.ap .sub { font-size: var(--fs-xs); color: var(--text-3); margin-top: 2px; } .ap-row b.none { color: var(--warn); font-weight: 600; }
+.ap-side { overflow-y: auto; border-left: 1px solid var(--line); padding-left: 16px; display: flex; flex-direction: column; gap: 10px; }
+.ap-side > * { flex: none; }
+.ap-h b { font-size: var(--fs-md); } .ap-fp { display: grid; place-items: center; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 8px; min-height: 120px; }
+.ap-fp svg { max-height: 230px; } .ap-pk { word-break: break-all; }
+.ap-pins { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 12px; font-size: var(--fs-xs); }
+.ap-pins > div { display: flex; gap: 8px; min-width: 0; } .ap-pins .n { min-width: 22px; text-align: right; color: var(--text-3); font-family: var(--mono); }
+.ap-none { margin: auto; padding: 24px 12px; text-align: center; color: var(--text-2); font-size: var(--fs-sm); display: flex; flex-direction: column; gap: 6px; align-items: center; }
+.ap-foot { display: flex; gap: 8px; justify-content: flex-end; width: 100%; }
+@media (max-width: 700px) { .ap-cols { grid-template-columns: 1fr; grid-template-rows: 1fr auto; height: 64vh; } .ap-side { border-left: 0; border-top: 1px solid var(--line); padding: 12px 0 0; max-height: 34vh; } }
 
 /* ---------------------------------------------------------------- simulations (Docs > Simulations, sims.js) */
 .fview > .sim-head, .fview > .sim-verdict, .fview > .sim-plot, .fview > .sim-tab, .fview > .sim-sec, .fview > .sim-log { margin-left: 26px; margin-right: 26px; }
