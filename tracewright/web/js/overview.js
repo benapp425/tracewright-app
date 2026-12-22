@@ -69,7 +69,7 @@ export class OverviewPanel {
         c && c.stale ? `Last run ${fmtTime(c.generated)}` : c ? [cc.error && cc.warning ? n(cc.warning, "warning") : null, waived ? `${waived} waived` : null, cc.info ? n(cc.info, "note") : null].filter(Boolean).join(", ") || "Nothing found" : `${d.check_count || ""} checks`,
         c && c.stale ? "" : c ? (cc.error ? "bad" : cc.warning ? "warn" : "ok") : "", () => this.ws.show("checks")),
       fact("Board", b ? `${b.w} × ${b.h} mm` : "None yet", b ? `${b.layers} layers, ${b.placed < b.parts ? `${b.placed} of ${b.parts} parts placed` : pct < 100 ? `${pct}% routed` : "fully routed"}` : "Comes after the schematic", "", () => this.ws.show("board")),
-      fact("Parts", bom && bom.parts ? String(bom.parts) : "None yet", bom && bom.parts ? (bom.no_lcsc ? `${bom.no_lcsc} without an LCSC code` : `${bom.lines} different, ${bom.extended || 0} Extended`) : "Chosen with the schematic", bom && bom.no_lcsc ? "warn" : "", () => this.ws.show("bom")),
+      fact("Parts", bom && bom.parts ? String(bom.parts) : "None yet", bom && bom.parts ? (bom.no_lcsc ? `${bom.no_lcsc} without an LCSC code` : `${bom.lines} different${(bom.lib_known || 0) < (bom.codes || 0) ? "" : `, ${bom.extended} Extended`}`) : "Chosen with the schematic", bom && bom.no_lcsc ? "warn" : "", () => this.ws.show("bom")),
       fact("5 boards", d.estimate ? `$${Math.round(d.estimate)}` : "–", !d.estimate ? "Needs a board" : !d.estimate_parts ? "Without parts, not priced yet" : d.sourcing === "self" ? "Boards, stencil and parts" : "Made and assembled at JLC", "",
         () => this.ws.show(d.estimate_parts ? "outputs" : "bom"))));
     const act = d.activity || [];

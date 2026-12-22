@@ -124,10 +124,11 @@ def estimate(sp, totals, m, qty):
         setup = 25.0 if standard else 8.0
         stencil = 7.86 if standard else 1.5
         ext = 3.0 * (totals.get("extended") or 0)
+        blind = (totals.get("codes") or 0) - (totals.get("lib_known") or 0)
         joints = 0.0017 * (totals.get("assembled") or 0) * 2.5 * n
         per = (parts or 0) * n
         out["lines"] += [[f"Assembly setup ({'standard, both sides' if standard else 'economic'})", setup], ["Stencil", stencil],
-                         [f"Extended parts fee ({totals.get('extended') or 0} × $3)", round(ext, 2)],
+                         [f"Extended parts fee ({totals.get('extended') or 0} × $3" + (f", {blind} not looked up" if blind > 0 else "") + ")", round(ext, 2)],
                          [f"Parts for {n} boards" + ("" if parts is not None else " (not priced yet)"), round(per, 2)],
                          ["Soldering", round(joints, 2)]]
         total = pcb + setup + stencil + ext + per + joints
