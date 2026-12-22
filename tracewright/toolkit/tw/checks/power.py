@@ -516,6 +516,10 @@ def power_flyback(ctx):
         for d, ends in diodes.items():
             if ends and ends[0] != "bidir" and (set(ends) & near) and (set(ends) & (grounds | rails)):
                 clamped = True
+        ends = {r: {(nl.pin_name(r, y) or "").upper(): nl.net_of(r, y) for y in nl.pins_of(r)} for r, _ in nodes if r.startswith(("Q", "U", "M"))}
+        high = any(e.get("S") == n and e.get("D") in rails for e in ends.values())
+        if high and any(e.get("D") == n for e in ends.values()):     # half a bridge: its body diodes carry the load's current to
+            clamped = True                                            # either rail
         if not clamped:
             out.append(Finding("power.flyback", "warning",
                                f"{n} ({', '.join(conns)}) switches an inductive load with no freewheel diode across it",

@@ -618,3 +618,20 @@ def one_check_read_in_full_and_classes_never_narrowed():
     c = next(c for c in json.load(open(p.pro))["net_settings"]["classes"] if c["name"] == "Wide")
     assert (c["track_width"], c["clearance"], c["via_diameter"]) == (0.5, 0.25, 0.8), c
     assert any("keeps its" in x and "track_width 0.5" in x for x in did), did
+
+
+@test()
+def half_a_bridge_needs_no_freewheel_diode():
+    """A motor phase between two MOSFETs is clamped by their body diodes; one MOSFET alone is not."""
+    from tw.checks.context import Context
+    from tw.checks import power, selftest
+    def found(high):
+        ctx = Context(fixture_copy("bridge" + str(high)), offline=True)
+        nl = ctx.netlist
+        selftest._add_part(nl, "J9", "MOTOR", {"1": ("", "passive", "MOTOR_A"), "2": ("", "passive", "+5V")})
+        selftest._add_part(nl, "Q9", "AO3400A", {"1": ("G", "input", "GL"), "2": ("S", "passive", "GND"), "3": ("D", "passive", "MOTOR_A")})
+        if high:
+            selftest._add_part(nl, "Q8", "AO3400A", {"1": ("G", "input", "GH"), "2": ("S", "passive", "MOTOR_A"), "3": ("D", "passive", "+5V")})
+        fn = next(f for f in vars(power).values() if callable(f) and "flyback" in getattr(f, "__name__", ""))
+        return [f.message for f in fn(ctx) or [] if "MOTOR_A" in f.message]
+    assert found(False) and not found(True), (found(False), found(True))
