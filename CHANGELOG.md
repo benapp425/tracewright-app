@@ -3,6 +3,44 @@
 All notable changes to Tracewright. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [3.0.0] - 2026-12-23
+
+The whole app redrawn, a better model with better tools behind it, and the engines that draw the schematic, place the parts and route the board rebuilt.
+
+### Added
+- **Claude Opus 5.6.** The default model, with Sonnet 5.6 as the fast choice and Haiku 5.5 for look-ups. Projects and settings that named an older model move over by themselves.
+- **A plan before the design.** A new project starts with four short steps: what it does, its size and layers, its main parts, and a floorplan. The floorplan editor draws to scale with the real outlines of the parts, shows what connects to what, lines things up, and undoes. What you add, remove, size or name stays when Claude redraws the plan.
+- **Bring-up.** A guided first power-on for the built board: each step says where to put the probe and what to expect, takes your reading, and says whether it is right. A wrong reading starts fault finding: the likely causes and what to measure next.
+- **Revisions.** Collect what went wrong on rev A; Claude turns it into rev B with a list of what changed and why.
+- **Data sheet cards.** A part's pinout, limits and reference circuit, each with the page it came from.
+- **Add a part.** Search JLC's parts, see the pins and the footprint, and put both into the project's library.
+- **An independent review.** Before release, a second Claude that did not design the board reads it against the data sheets. Its findings are on Sign-off with what was done about each.
+- **What each change did.** History says in words what each step changed, with the board before and after. Keep it or undo it.
+- **Project memory.** Decisions and limits you agreed on stay with the project and are known in every new chat.
+- **Order codes checked.** Each LCSC code is looked up and compared with the part drawn on the sheet, so a wrong code is found before the order.
+- **Tools for Claude.** Questions about the board's geometry answered at once (distances, what is near, a net's copper, where a via fits, what changed); data sheet pages as text or pictures; KiCad's libraries; footprints made from a data sheet's land pattern; helpers that look several things up side by side; the checks a change could affect run after the change, their findings handed straight back.
+
+### Changed
+- **The app looks and works like one app.** One header with seven places, each view's tools beside it, readable type (nothing under 12 px) and contrast in light and dark, one set of buttons, menus and dialogs, layouts from a phone to a wide screen, keyboard shortcuts for every place, and names for screen readers throughout.
+- **Checks lead with problems.** What needs you comes first, passes are folded away, and checks that ran before the last change say so.
+- **The cover sheet** is a block diagram a person could have drawn: the blocks and what runs between them, the supplies, the notes and the page list, nothing on top of anything else.
+- **Schematic pages** read left to right in even rows, with circuits joined by wires instead of names where a wire will do, signal chains on one line, half-bridges stood up between their bus and their shunt, buses beside their signals, and notes under what they explain.
+- **The placement solver is rebuilt.** It places a board in seconds, keeps more of the rules it is given, stands small parts in rows, moves a chip together with the parts at its pins, and keeps channels open for the tracks. A 128-part motor driver takes 8 seconds; it took over 5 minutes.
+- **The router is rebuilt.** Its search works out the true cost to the target and is written in C, nets that lie apart are routed at the same time, and pairs take part in the negotiation as pairs. On the CM5 IO board (160 nets, 4 layers), which 2.0 left with 61 nets open, 7 stay open, with no copper errors.
+- **Tracks that look drawn by hand.** They end in the middle of pads, are no wider than the pad they enter, neck down only where they must, and pairs run at their class's own gap.
+- **Ground first.** A fine-pitch connector's ground pins get their vias, under the part where there is room, before any signal is routed. Pads the ground plane does not reach once it is filled are joined to it by a track, and vias that ended up joined to nothing are taken away.
+- **Length matching** spreads over as many straight runs as it takes, lengthens a pair as a pair, both halves round the same bumps, and reads the skew and length rules in the board's own rules file.
+- **Checks that cry wolf less.** Vias in a thermal pad, pads that are already routed, a debug port's clock, short branches on CAN and RS-485, a motor's thermistor and printed outlines that touch no longer ask for a waiver. On the motor driver, warnings fell from over 100 to 4.
+- **The demo board** is drawn, placed and routed by the new engines.
+
+### Fixed
+- Deleting a net's tracks in one area took the whole net off when KiCad had the board closed.
+- A copied project lost its nets' currents, stack-up and routing settings.
+- A track in a fine-pitch area could go back to full width a hair too early and come too near a pad.
+- Pads tied to a corner of ground pour that KiCad took away on the next fill.
+- The heat simulation stopped when a source was given without a reason; the signal simulation stopped at two vias in a row.
+- Loose pour islands are judged through thermal reliefs, tracks and neighbouring pours, as KiCad does.
+
 ## [2.0.0] - 2026-10-27
 
 Claude decides what the board should do; new engines do the drawing. The route is planned before it is drawn, buses run side by side, a solver places the parts, and the schematic is drawn the way reference designs are. A board that will not route says what in the design is in the way, and every step ends.

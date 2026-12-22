@@ -88,6 +88,11 @@ def parts(b, net):
                         if find(k) != find(np_ + i) and x0 <= q[0] <= x1 and y0 <= q[1] <= y1 and any(geom.inside(q, pl) for pl in shapes):
                             union(k, np_ + i)
     ends = {}
+    tiles = {}                                            # which tracks run through each 4 mm square
+    for j, u in enumerate(tracks):
+        for cx in range(int((min(u.a[0], u.b[0]) - u.w) // 4), int((max(u.a[0], u.b[0]) + u.w) // 4) + 1):
+            for cy in range(int((min(u.a[1], u.b[1]) - u.w) // 4), int((max(u.a[1], u.b[1]) + u.w) // 4) + 1):
+                tiles.setdefault((u.layer, cx, cy), []).append(j)
     for i, t in enumerate(tracks):                        # a track joins what its ends lie on: pours, pads, vias, other tracks
         for q in (t.a, t.b):
             for k in containing(t.layer, q):
@@ -100,6 +105,10 @@ def parts(b, net):
                     union(np_ + j, nt + i)
             key = (t.layer, round(q[0], 3), round(q[1], 3))
             union(ends.setdefault(key, nt + i), nt + i)
+            for j in tiles.get((t.layer, int(q[0] // 4), int(q[1] // 4)), ()):      # or on another track's side
+                u = tracks[j]
+                if j != i and geom.seg_point_dist(q, u.a, u.b) <= u.w / 2:
+                    union(nt + j, nt + i)
     at = {}                                               # two pours of the net drawn against each other fill up to one line
     for k, (l, pl, _) in enumerate(isl):
         for q in pl:
@@ -115,7 +124,10 @@ def parts(b, net):
     area = {}
     for k, (l, pl, bx) in enumerate(isl):
         area[comp[k]] = area.get(comp[k], 0.0) + abs(geom.area(pl))
-    main = max(area, key=area.get) if area else None
+    held = {}
+    for i in range(len(pads)):                            # the main piece: the most copper, a pad worth 4 mm2 of it
+        held[find(np_ + i)] = held.get(find(np_ + i), 0) + 4.0
+    main = max(area, key=lambda c: area[c] + held.get(c, 0.0)) if area else None
     every = {}
     for kind, items, first in (("islands", isl, 0), ("vias", vias, nv), ("pads", pads, np_), ("tracks", tracks, nt)):
         for i, x in enumerate(items):
@@ -202,6 +214,13 @@ def plan(b, net, via_d=0.6, via_drill=0.3, clearance=0.25):
             others[1].append((pt, via_d / 2, via_drill / 2))             # the next one keeps its hole off this one
             done.add(comp[k])
     return out
+
+
+def loose(b, net):
+    """The pieces of a net that has pours which hold a pad and reach the main one through no copper: [{"islands", "vias",
+    "pads", "tracks"}] (see parts)."""
+    _, _, main, every = parts(b, net)
+    return [c for k, c in every.items() if k != main and c["pads"]] if main is not None else []
 
 
 def stray(b, net):

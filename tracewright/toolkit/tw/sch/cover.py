@@ -382,10 +382,27 @@ def _wrap(text, width, size=1.27):
     return out + [cur] if cur else out
 
 
-def _text(s, x, y, size=1.27, bold=False, just="left top"):
+# what a composed text is, written in its id, so that a cover composed again (a script run twice, KiCad's own save between)
+# is read back into its parts instead of being drawn over
+MARK = "c07e4000-"
+FURNITURE, ABOUT, SAYS, NOTES, NUMBERS = "1", "2", "3", "4", "5"
+
+
+def _marked(role, name=""):
+    import uuid, zlib
+    return f"{MARK}{role}{zlib.crc32(name.encode()) & 0xfff:03x}{str(uuid.uuid4())[13:]}"
+
+
+def _was(node):
+    """(role, name's code) of a text this module wrote, else None."""
+    u = str((_find(node, "uuid") or ["", ""])[1])
+    return (u[9], u[10:13]) if u.startswith(MARK) and len(u) == 36 else None
+
+
+def _text(s, x, y, size=1.27, bold=False, just="left top", role=FURNITURE, name=""):
     f = ["font", ["size", size, size]] + ([["bold", "yes"]] if bold else [])
     return ["text", sexp.Q(s), ["exclude_from_sim", "no"], ["at", _num(x), _num(y), 0],
-            ["effects", f, ["justify", *just.split()]], ["uuid", sexp.Q(_uuid_str())]]
+            ["effects", f, ["justify", *just.split()]], ["uuid", sexp.Q(_marked(role, name))]]
 
 
 def _line(name, a, b):
@@ -442,13 +459,31 @@ def _snap_up(v, g=PITCH):
     return round(math.ceil(v / g - 1e-6) * g, 4)
 
 
-def _said(top):
-    """What the script wrote on the cover: (texts to replace, board description, {sheet: what it holds}, notes, others)."""
-    gone, about, contents, notes, other = [], [], {}, [], []
+def _said(top, names=(), board=""):
+    """What stands on the cover, written by the script or by an earlier composing: (texts to replace, {sheet: what it holds},
+    notes, what the board is, other texts). names: the sheets'."""
+    gone, contents, notes, says, other = [], {}, [], [], []
+    codes, rows, nums = {_marked(ABOUT, n)[10:13]: n for n in names}, [], []
     for n in top:
         if not (isinstance(n, list) and n and n[0] == "text"):
             continue
+        was = _was(n)
+        if was:
+            gone.append(n)
+            raw = str(n[1]).replace("\\n", "\n")
+            if was[0] == ABOUT and was[1] in codes:
+                contents[codes[was[1]]] = " ".join(raw.split())
+            elif was[0] == SAYS:
+                says.append(" ".join(raw.split()))
+            elif was[0] == NOTES:
+                rows = raw.split("\n")
+            elif was[0] == NUMBERS:
+                nums = raw.split("\n")
+            continue
         t = str(n[1]).replace("\\n", "\n").strip()
+        if board and t == board:
+            gone.append(n)
+            continue
         head = t.split("\n", 1)[0].strip().rstrip(":").upper()
         body = t.split("\n")[1:]
         if head in ("CONTENTS", "SHEETS", "SHEET INDEX"):
@@ -469,7 +504,13 @@ def _said(top):
             gone.append(n)
         else:
             other.append(n)
-    return gone, contents, notes, other
+    if rows and not notes:
+        for k, ln in enumerate(rows):
+            if not notes or k < len(nums) and nums[k].strip():
+                notes.append(ln.strip())
+            else:
+                notes[-1] += " " + ln.strip()
+    return gone, contents, notes, says, other
 
 
 def _title(tree):
@@ -518,8 +559,8 @@ def _compose(text, rails=()):
     if any(n[0] in ("junction", "no_connect", "bus_entry") and _key(_at(n)[:2]) in reach for n in top if isinstance(n, list) and n):
         return None
 
-    gone, contents, notes, other = _said(top)
     board, comment = _title(tree)
+    gone, contents, notes, says, other = _said(top, [b.name for b in sheets], board)
     for b in sheets:
         a = contents.get(b.name, "")
         b.about = a[:1].upper() + a[1:]
@@ -637,7 +678,6 @@ def _compose(text, rails=()):
         cards = (width, y - ROW_GAP, 0.0)
 
     # ---- the board's name and what it is
-    says = []
     for n in list(other):
         t = " ".join(str(n[1]).replace("\\n", " ").split())
         x, y, _ = _at(n)
@@ -714,7 +754,7 @@ def _compose(text, rails=()):
                 where[(id(b), n)] = (px, py, side)
         lines, right_by, down = b.words()
         if lines:
-            drawn.append(_text("\n".join(lines), b.x + right_by, b.y + down))
+            drawn.append(_text("\n".join(lines), b.x + right_by, b.y + down, role=ABOUT, name=b.name))
         if b.page:
             drawn.append(_text(b.page, b.x + b.w, b.y - 1.016, 1.5, just="right bottom"))
     for n, b in straight:
@@ -733,7 +773,7 @@ def _compose(text, rails=()):
     if board:
         drawn.append(_text(board, MARGIN, y0, 4.0, True))
     if says:
-        drawn.append(_text("\n".join(_wrap(says[0], min(W * 0.62, 190.0), 1.8)), MARGIN, y0 + 7.62, 1.8))
+        drawn.append(_text("\n".join(_wrap(says[0], min(W * 0.62, 190.0), 1.8)), MARGIN, y0 + 7.62, 1.8, role=SAYS))
     x = MARGIN
     if notes:
         drawn.append(_text("NOTES", x, foot, 1.8, True))
@@ -742,8 +782,8 @@ def _compose(text, rails=()):
             w = _wrap(n, 92.0)
             rows += w
             nums += [f"{i}."] + [""] * (len(w) - 1)
-        drawn.append(_text("\n".join(nums), x, foot + 3.81))
-        drawn.append(_text("\n".join(rows), x + 5.08, foot + 3.81))
+        drawn.append(_text("\n".join(nums), x, foot + 3.81, role=NUMBERS))
+        drawn.append(_text("\n".join(rows), x + 5.08, foot + 3.81, role=NOTES))
         x += NOTES_W + 7.62
     if rails:
         drawn.append(_text("SUPPLIES", x, foot, 1.8, True))
@@ -806,18 +846,18 @@ def rails(project, net=None, limit=12):
     from ..checks.power import rail_voltages, _diode_ends
     ctx = Context(project, offline=True)
     nl, grounds = ctx.netlist, ctx.ground_nets()
-    names, volts = ctx.power_nets(), rail_voltages(ctx)
+    from .auto import is_switch_node
+    names, volts = {n for n in ctx.power_nets() if not is_switch_node(n)}, rail_voltages(ctx)
     nodes = {}
     for full, ps in nl.nets.items():
         nodes.setdefault(nl.short(full), []).extend(ps)
     val = lambda r: re.split(r"[ (]", str(nl.parts.get(r, {}).get("value") or "").strip())[0]
     say = lambda r: f"{r} {val(r)}".strip()
     letters = lambda r: r.rstrip("0123456789").upper()
-    out = {}
-    for rail in names:
-        ps = nodes.get(rail) or []
-        if len(ps) < 2 or rail in grounds:
-            continue
+    out, prime = {}, set()                                # prime: rails a regulator or a connector feeds
+    first = [n for n in names if len(nodes.get(n) or []) >= 2 and n not in grounds]
+    for rail in first + first:                            # (twice: a ferrite's side is known once its other side's feed is)
+        ps = nodes[rail]
         src, up = None, None
         for r, p in ps:                                   # a regulator's output pin
             if nl.pin_type(r, p) == "power_out" and r[:1] in "UI":
@@ -850,11 +890,16 @@ def rails(project, net=None, limit=12):
                         through.append((r, other))
                 elif letters(r) in ("Q", "F", "FB", "SW", "JP"):
                     through.append((r, other))
-            if through and not (con and rail_is_input(rail)):
+            plug = con and any(rail_is_input(nl.pin_name(r, p)) for r, p in ps if r in con)
+            both = lambda r, o: letters(r) in ("FB", "F", "JP") and rail not in prime and o not in prime and not rail.startswith(o)
+            through = [(r, o) for r, o in through if not both(r, o) or len(nodes.get(o) or []) > len(ps)]
+            if through and not (con and rail_is_input(rail)) and not plug:
                 src = ", ".join(f"{r} from {o}" for r, o in sorted(set(through))[:2])
                 up = through[0][1]
-            elif con and (rail_is_input(rail) or any(rail_is_input(nl.pin_name(r, p)) for r, p in ps if r in con)):
+            elif con and (rail_is_input(rail) or plug):
                 src = say(con[0])                         # by its name, or the connector's pin says so (USB's VBUS)
+        if src and " from " not in src:
+            prime.add(rail)
         if src:
             if not [r for r, _ in ps if letters(r) not in ("C", "TP") and not src.startswith(r + " ")]:
                 continue                                  # a chip's own regulator with its capacitor: nothing hangs on it

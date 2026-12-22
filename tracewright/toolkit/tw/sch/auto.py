@@ -38,6 +38,15 @@ GROUNDS = ("GND", "AGND", "DGND", "PGND", "GNDA", "GNDD", "VSS", "EARTH", "CHASS
 UP, DOWN, LEFT, RIGHT = (0, -1), (0, 1), (-1, 0), (1, 0)
 
 
+SWITCH_NODE = re.compile(r"^(V?SW|LX|PH|PHASE|BST|BOOT|CB)(\d*$|\d*_)|_(SW|LX|PH|BST)\d*$", re.I)
+
+
+def is_switch_node(name):
+    """A converter's switch node or its bootstrap: it carries the supply's current (and is declared so for its width), but
+    it is a wire to the inductor, never a rail with a supply symbol."""
+    return bool(SWITCH_NODE.search(name.rsplit("/", 1)[-1]))
+
+
 def is_ground(rail):
     r = str(rail).upper()
     return r in GROUNDS or r.startswith("GND") or r.endswith("_GND")
@@ -521,6 +530,25 @@ class Group:
         self.later.append(("leg", high, low, gate_high, gate_low, out, bus, bottom, shunt, sense, list(caps), names))
         return names
 
+    def switcher(self, inst, sw, fb, out, inductor, caps, divider=None, boot=None, diode=None, sw_net=None, fb_net=None, current=None, refs=None):
+        """A buck converter's output as data sheets draw it: from the switch pin (`sw`) straight through the inductor to the
+        output and its supply symbol, the output capacitors hanging from it, the feedback divider standing at the output with
+        its middle wired back underneath to the feedback pin (`fb`). divider: (top, bottom) resistors; None: the pin senses the
+        output itself (a fixed-voltage part). boot: (pin, capacitor) from the bootstrap pin to the switch line. diode: the
+        catch diode of a converter without its own low side. current: amps, for the switch line's width. The supply side is
+        g.decouple(u, vin, [...], "+5V") as for any chip. g.switcher(u, "2", "5", "+3V3", "L1u", ["C22u"], ("R100k", "R22k")).
+        Returns the references: the inductor, the capacitors, the divider's two, the bootstrap capacitor, the diode."""
+        clean = re.sub(r"\W+", "", str(out).lstrip("+").replace(".", "V")) or "OUT"
+        sw_net, fb_net = sw_net or f"SW_{clean}", (fb_net or f"FB_{clean}") if divider else out
+        given = list(refs or [])
+        keys = [inductor] + list(caps) + list(divider or ()) + ([boot[1]] if boot else []) + ([diode] if diode else [])
+        names = [self.page.ref(self._prefix(k), given.pop(0) if given else None) for k in keys]
+        if current:
+            self.page.d.net(sw_net, kind="power", current=current)
+        self._ask("switcher", inst, sw, pins=[sw, fb] + ([boot[0]] if boot else []), fb=str(fb), out=out, inductor=inductor, caps=list(caps),
+                  divider=divider, boot=boot, diode=diode, sw_net=sw_net, fb_net=fb_net, refs=names)
+        return names
+
     def note(self, text, near=None, why=None, pin=None):
         """A short note on the sheet, beside what it explains -- near: the part (or its reference; pin: one of its pins)
         -- in plain words an engineer reads at a glance: "Boot straps: IO2, IO8 high", "Vout = 0.8 V x (1 + R1/R2)".
@@ -542,6 +570,8 @@ class Group:
         side = {RIGHT: 0, LEFT: 1, UP: 2, DOWN: 3}[d]
         if kind == "nc":
             return (0, 0, 0)
+        if kind == "switcher":                             # it reaches furthest and has one way to be drawn
+            return (0, 1, 0)
         if kind in ("crystal", "indicator"):
             return (1, side, p[1] if d[1] == 0 else p[0])
         if kind == "power_bar":
@@ -1653,7 +1683,7 @@ class Group:
     def _is_rail(self, name):
         if is_ground(name) or name.startswith("+") or re.match(r"^(V(CC|DD|BUS|BAT|IN|SYS|M)\w*|\w+_V(BUS|IN|BAT|CC|DD))$", name):
             return True
-        return (getattr(self.page.d, "net_attrs", None) or {}).get(name, {}).get("kind") == "power"
+        return not is_switch_node(name) and (getattr(self.page.d, "net_attrs", None) or {}).get(name, {}).get("kind") == "power"
 
     def _one(self, key, ref, at):
         """A one-pin part (a test point) with its pin on `at`."""
@@ -1889,6 +1919,141 @@ class Group:
         self._commit(ops, items)
         for net, r, pin in links:
             self._connect(net, r, pin)
+
+    def _draw_switcher(self, rq):
+        inst, sw, fb, out, refs = rq["inst"], rq["pin"], rq["fb"], rq["out"], list(rq["refs"])
+        caps, divider, boot, diode = rq["caps"], rq["divider"], rq["boot"], rq["diode"]
+        rl, rc = refs[0], refs[1:1 + len(caps)]
+        rest = refs[1 + len(caps):]
+        rd = [rest.pop(0) for _ in divider or ()]
+        rb = rest.pop(0) if boot else None
+        rx = rest.pop(0) if diode else None
+        for net, ref, pin in [(rq["sw_net"], inst.ref, sw), (rq["fb_net"], inst.ref, fb), (rq["sw_net"], rl, "1"), (out, rl, "2")] + \
+                [(out, c, "1") for c in rc] + [("GND", c, "2") for c in rc] + \
+                ([(out, rd[0], "1"), (rq["fb_net"], rd[0], "2"), (rq["fb_net"], rd[1], "1"), ("GND", rd[1], "2")] if divider else []) + \
+                ([(f"{rb}_BST", inst.ref, boot[0]), (f"{rb}_BST", rb, "1"), (rq["sw_net"], rb, "2")] if boot else []) + \
+                ([(rq["sw_net"], rx, "1"), ("GND", rx, "2")] if diode else []):
+            self._connect(net, ref, pin)
+        p, f, d = inst.pin(sw), inst.pin(fb), inst.pin_dir(sw)
+        b = inst.pin(boot[0]) if boot else None
+        way = "right" if d == RIGHT else "left"
+        plain = d[1] == 0 and inst.pin_dir(fb) == d and f[1] > p[1] and (not b or inst.pin_dir(boot[0]) == d and b[1] < p[1])
+        w = font.ink_width(rq["sw_net"])
+        rail = self._is_rail(out)
+
+        def make(lead, gap, drop):
+            ops, items = [], []
+            on = lambda q, n: _add(q, d, n * P)
+
+            def wire(*pts, owner=None, name=None):
+                pts = [q for k, q in enumerate(pts) if not k or q != pts[k - 1]]
+                if len(pts) > 1:
+                    ops.append(("wire", list(pts)))
+                    items.extend(self._wire_items(pts, owner))
+
+            def down(key, ref, top, pin="1"):
+                c = self._line_part(key, ref, top, "down")[0] if pin is None else self._two(key, ref, top, "down")
+                ops.append(("part", c))
+                items.extend(self._part_items(c))
+                end = max((c.pin("1"), c.pin("2")), key=lambda q: q[1])
+                return c, end
+
+            def ground(at):
+                ops.append(("power", "GND", at, 0))
+                items.extend(self._power_items("GND", at))
+            x = 0                                                                # how many grid steps out from the switch pin
+            if boot:
+                y = p[1] - (3 + drop) * P
+                up = [b, on(b, 1), (on(b, 1)[0], y), (on(b, 2)[0], y)]
+                c = self._two(boot[1], rb, up[-1], way)
+                far = c.pin("2")
+                j = (on(far, 1)[0], p[1])
+                wire(*up, owner=inst.ref)
+                ops.append(("part", c))
+                items.extend(self._part_items(c))
+                wire(far, (j[0], y), j)
+                ops.append(("junction", j))
+                x = round(abs(j[0] - p[0]) / P)
+            under = 0                                                            # the wire back runs under the diode's ground
+            if diode:
+                x += 4 if not boot else 2
+                under = 5
+                j = on(p, x)
+                s0 = _add(j, DOWN, P)
+                wire(j, s0)
+                _, end = down(diode, rx, s0, None)
+                ground(end)
+                ops.append(("junction", j))
+            a = on(p, max(lead + math.ceil((w + P) / P), x + 1 + (math.ceil((w + P) / P) if boot or diode else 0)))
+            tag = on(p, x + 1)                                                   # the switch line's name lies on it
+            ops.append(("llabel", rq["sw_net"], tag, RIGHT if way == "right" else LEFT))
+            items.append(("label", _label_box(rq["sw_net"], tag, RIGHT if way == "right" else LEFT, flag=False), "name:" + rq["sw_net"]))
+            wire(p, a, owner=inst.ref)
+            L = self._two(rq["inductor"], rl, a, way)
+            ops.append(("part", L))
+            items.extend(self._part_items(L))
+            v = L.pin("2")
+            q = on(v, 2)                                                         # the divider first: its wire back passes under nothing
+            if divider:
+                t0 = _add(q, DOWN, (1 + under) * P)
+                wire(q, t0)
+                _, m = down(divider[0], rd[0], t0)
+                node = _add(m, DOWN, P)
+                m2 = _add(node, DOWN, P)
+                wire(m, m2)
+                _, g = down(divider[1], rd[1], m2)
+                ground(g)
+                ops += [("junction", node)] + ([("junction", q)] if caps or rail else [])
+            else:
+                node = (q[0], max(f[1], p[1] + (3 + drop + (5 if diode else 0)) * P))
+                wire(q, node)
+                ops.append(("junction", q))
+            back = on(f, 2)
+            wire(f, back, (back[0], node[1]), node, owner=inst.ref)
+            if divider:
+                t = _add((back[0], node[1]), d, P)
+                ops.append(("llabel", rq["fb_net"], t, RIGHT if way == "right" else LEFT))
+                items.append(("label", _label_box(rq["fb_net"], t, RIGHT if way == "right" else LEFT, flag=False), "name:" + rq["fb_net"]))
+            last = q
+            for k, (key, ref) in enumerate(zip(caps, rc)):
+                last = on(q, gap * (k + 1))
+                c0 = _add(last, DOWN, P)
+                wire(last, c0)
+                _, g = down(key, ref, c0)
+                ground(g)
+                ops.append(("junction", last))
+            end = on(last, 1 if rail else 2)
+            wire(v, end)
+            if rail:
+                ops.append(("power", out, end, 0))
+                items.extend(self._power_items(out, end))
+            else:
+                ops.append(("label", out, end, d))
+                items.append(("label", _label_box(out, end, d), None))
+            return ops, items
+        if plain:
+            for drop in (0, 1, 2):
+                for lead in (2, 3, 4, 6, 8):
+                    for gap in (5, 6, 7, 8):
+                        ops, items = make(lead, gap, drop)
+                        if self._clear(items, anchor=inst.ref):
+                            self._commit(ops, items)
+                            return
+        # its pins are not where that drawing needs them (feedback over the switch pin, or on another side): the same parts, by name
+        for net, pin in [(rq["sw_net"], sw), (rq["fb_net"], fb)] + ([(f"{rb}_BST", boot[0])] if boot else []):
+            if pin == fb and not divider and rail:
+                self._draw_power({"kind": "power", "inst": inst, "pin": fb, "rail": out, "flag": False})
+            else:
+                self._draw_net({"inst": inst, "name": net, "pins": [pin]})
+        taps = {out: [(k, "GND") for k in caps]}
+        if diode:
+            taps[rq["sw_net"]] = [(diode, "GND")]
+        self.later.append(("chain", [rq["sw_net"], out], [rq["inductor"]], [(n, k, to) for n, lst in taps.items() for k, to in lst],
+                           [rl] + [r for n, lst in taps.items() for r in (rc if n == out else [rx])]))
+        if boot:
+            self.later.append(("chain", [f"{rb}_BST", rq["sw_net"]], [boot[1]], [], [rb]))
+        if divider:
+            self.later.append(("divider", out, rq["fb_net"], divider[0], divider[1], "GND", tuple(rd), None, None))
 
     def lift_names(self, global_nets):
         """Names that lie on a line (chain) and turn out to leave the sheet: moved to the end of a short stub, where a flag has
@@ -2243,6 +2408,8 @@ class Page:
         cols = self._flow_columns() if self.conv.get("layout", "flow") == "flow" else None
         self.flow_columns = cols is not None
         flat = [i for c in cols for i in c] if cols else list(range(len(dims)))       # signal flow: what comes in first
+        extra = lambda g: {op[1].ref.rstrip("0123456789") for op in g.ops if op[0] == "part"} <= {"TP", "H", "MH", "FID"}
+        flat.sort(key=lambda i: extra(self.groups[i]))                                # test points and holes after the circuits
         self.placed, got = [], None
         for paper in ("A4", "A3", "A2"):                 # the smallest sheet that holds it
             W, H = self.SIZES[paper]

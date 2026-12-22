@@ -570,6 +570,11 @@ class GridRoute:
         self.b = Board.load(self.p.pcb)
         self.pro = ProjectSettings.load(self.p.pro) if self.p.pro else ProjectSettings({})
         self.only = set(nets) if nets else None
+        at = collections.defaultdict(set)             # one pin on several pads, connected to nothing (a USB-C's unused supply):
+        for q in self.b.pads():                       # KiCad still wants those pads joined to each other
+            if q.net.startswith("unconnected-"):
+                at[q.net].add((round(q.x, 2), round(q.y, 2)))
+        self.stacked = {n for n, s in at.items() if len(s) > 1}
         self.clear = clear
         self.on_progress = on_progress or (lambda ev: None)
         self.log = log
@@ -620,7 +625,7 @@ class GridRoute:
         return m.get("mode", "auto"), m.get("order", 3)
 
     def _net_ok(self, n):
-        if not n or n.startswith("unconnected-"):
+        if not n or n.startswith("unconnected-") and n not in self.stacked:
             return False
         if self.only is None:
             return True
@@ -802,7 +807,7 @@ class GridRoute:
             span = math.hypot(max(xs) - min(xs), max(ys) - min(ys))
             w = self.B.profiles[prof].w
             power = w >= 0.39 or any(k in prof.upper() for k in ("PWR", "POWER", "SUPPLY"))
-            job = Job(net, prof, pads, (0 if mode == "guided" else 1, order, 0 if power else 1, span))    # guided first
+            job = Job(net, prof, pads, (0 if mode == "guided" else 1, order, 2 if net in self.stacked else 0 if power else 1, span))
             job.layers, job.escape = self._plan_layers(net, pads)
             out.append(job)
         out.sort(key=lambda j: j.key)
@@ -829,9 +834,10 @@ class GridRoute:
             layer = next((l for l in p["layers"] if l in B.layers), None)
             if layer is None or layer in pour_layers and len(pour_layers) == 1:
                 continue
-            if layer in pour_layers and not self._shut_out(p, layer):
+            shut = layer in pour_layers and self._shut_out(p, layer)
+            if layer in pour_layers and not shut:
                 continue                              # the pour on this layer reaches the pad
-            if self._escape(p, layer, radius):
+            if self._escape(p, layer, radius, self._inward(p) if shut else None):
                 made += 1
         return made
 
@@ -860,7 +866,22 @@ class GridRoute:
         across = [side[a] + side[b] + w for a, b, w in (("left", "right", x1 - x0), ("above", "below", y1 - y0)) if a in side and b in side]
         return bool(across) and min(across) < need
 
-    def _escape(self, p, layer, radius):
+    def _inward(self, p):
+        """Which way is under the part from a pad: (x, y) of length 1. Toward the row of pads opposite, else its middle."""
+        near = [q["pos"] for q in self.dump["pads"] if q["ref"] == p["ref"] and 1.5 < geom.dist(q["pos"], p["pos"]) < 6
+                and min(abs(q["pos"][0] - p["pos"][0]), abs(q["pos"][1] - p["pos"][1])) < 0.1]
+        x0, y0, x1, y1 = geom.bbox([c for pl in p["shape"].values() for s in pl for c in s["outline"]] or [tuple(p["pos"])])
+        wide = x1 - x0 > y1 - y0                      # the pad lies along x: out or in is along x
+        near = [q for q in near if abs(q[1 if wide else 0] - p["pos"][1 if wide else 0]) < 0.1]
+        to = min(near, key=lambda q: geom.dist(q, p["pos"])) if near else None
+        if to is None:
+            every = [q["pos"] for q in self.dump["pads"] if q["ref"] == p["ref"]]
+            to = (sum(q[0] for q in every) / len(every), sum(q[1] for q in every) / len(every))
+        d = to[0] - p["pos"][0] if wide else to[1] - p["pos"][1]
+        return ((d > 0) - (d < 0), 0) if wide else (0, (d > 0) - (d < 0))
+
+    def _escape(self, p, layer, radius, inward=None):
+        """inward: the way under the part, taken before the way out where both have room: out is where the signals leave."""
         B, Rt = self.B, self.Rt
         net = p["net"]
         prof = self.net_class.get(net, "Default")
@@ -875,7 +896,8 @@ class GridRoute:
             for di in range(-r, r + 1):
                 j, i = j0 + dj, i0 + di
                 if 0 <= j < B.ny and 0 <= i < B.nx and lv[j * B.nx + i] and any(m[j, i] for m in below):
-                    cand.append((math.hypot(dj, di), j, i))
+                    out = inward and di * inward[0] + dj * inward[1] < 0
+                    cand.append((math.hypot(dj, di) + (r if out else 0), j, i))
         src = [c for c in R.pad_ports(B, p, prof, net) if c[0] == li]
         w_ = B.profiles[pr.neck].w if pr.neck and B.neck_mask[j0, i0] else pr.w     # in a neck area: the width it was checked at
         tp = self._tap(prof, min(p.get("size") or (9.0, 9.0)), net)
@@ -1664,6 +1686,7 @@ class GridRoute:
         self.n_stitch = self.stitch() if self.planes else 0
         if self.n_stitch:
             self.log(f"  {self.n_stitch} stitching vias")
+        self.slim()
 
     def _with_routes(self, net):
         """The net's copper as it stands: the board's own and what this route has laid, for connected()."""
@@ -2500,6 +2523,69 @@ class GridRoute:
                     self._emit("straightened", net, {"segments": [s for r in recs for s in r["segments"]], "vias": [v for r in recs for v in r["vias"]]})
         return n
 
+    def _cl_of(self, net):
+        """The clearance the net's copper keeps from other nets' (its class's, and the board's rule for the class)."""
+        c = self.net_class.get(net, "Default")
+        return max(self.B.class_cl.get(c, 0.15), (getattr(self.B, "class_cl_other", None) or {}).get(c, 0.0))
+
+    def copper(self):
+        """All the copper there is now -- the board's and what this route has laid -- to measure against exactly
+        (pairs.Copper), where the raster is right to a tenth of a millimetre."""
+        from . import pairs as pairlib
+        B, C, ccl = self.B, pairlib.Copper(), self._cl_of
+        for t in self.dump["tracks"]:
+            C.add(t["layer"], "seg", (tuple(t["a"]), tuple(t["b"])), t["w"] / 2, t["net"], ccl(t["net"]))
+        for v in self.dump["vias"]:
+            for l in v.get("layers") or B.layers:
+                C.add(l, "dot", tuple(v["pos"]), v["d"] / 2, v["net"], ccl(v["net"]))
+        for p in self.dump["pads"]:
+            for l, pl in p["shape"].items():
+                for poly in pl:
+                    C.add(l, "poly", [tuple(q) for q in poly["outline"]], 0.0, p["net"] or f"__nc_{p['ref']}_{p['num']}",
+                          max(ccl(p["net"]), float(p.get("clearance") or 0.0)))
+        for r in self.Rt.routes:
+            if r.get("fixed"):
+                continue
+            for l, a, b, w in r["segments"]:
+                C.add(l, "seg", (tuple(a), tuple(b)), w / 2, r["net"], ccl(r["net"]))
+            for q, d, _ in r["vias"]:
+                for l in B.layers:
+                    C.add(l, "dot", tuple(q), d / 2, r["net"], ccl(r["net"]))
+        return C
+
+    def slim(self):
+        """A last look at the wide tracks with a ruler: where one comes nearer to something than its clearance -- its round end
+        beside a fine-pitch pad, mostly -- that bit keeps the narrow width. Returns how many nets it changed."""
+        B, Rt, C = self.B, self.Rt, None
+        pairs = set(getattr(self, "coupled", {})) | set(getattr(self, "coupled", {}).values()) | set(getattr(self, "pair_jobs", ({}, {}))[1] or {})
+        nets = set()
+        for r in Rt.routes:
+            pr = B.profiles.get(r["profile"])
+            nw = B.profiles[pr.neck].w if pr is not None and pr.neck in B.profiles else None
+            if r.get("fixed") or nw is None or r["net"] in pairs or not any(w > nw + 1e-6 for *_, w in r["segments"]):
+                continue
+            C = C or self.copper()
+            cl, out = self._cl_of(r["net"]), []
+            for l, a, b, w in r["segments"]:
+                if w <= nw + 1e-6 or C.clear(l, a, b, w / 2, r["net"], cl):
+                    out.append((l, a, b, w))
+                    continue
+                n = max(1, math.ceil(geom.dist(a, b) / 0.1 - 1e-9))
+                at = lambda k: a if k <= 0 else b if k >= n else (round(a[0] + (b[0] - a[0]) * k / n, 4), round(a[1] + (b[1] - a[1]) * k / n, 4))
+                good = [C.clear(l, at(k), at(k + 1), w / 2, r["net"], cl) for k in range(n)]
+                k = 0
+                while k < n:
+                    m = k
+                    while m < n and good[m] == good[k]:
+                        m += 1
+                    out.append((l, at(k), at(m), w if good[k] else nw))
+                    k = m
+                nets.add(r["net"])
+            r["segments"] = out
+        if nets:
+            Rt.rebuild()
+        return len(nets)
+
     def pull_pairs(self, failed):
         """Each pair at the gap its class asks for: the grid leaves the halves a clearance and up to a few cells apart, which
         is not the impedance the class was worked out for (route/pairs.py). Returns {(net moved, its partner): mm}."""
@@ -2513,30 +2599,7 @@ class GridRoute:
             least = float(self.pro.rule("min_clearance", 0.0) or 0.0)
         except Exception:
             least = 0.0
-        cls = lambda n: self.net_class.get(n, "Default")
-        ccl = lambda n: max(B.class_cl.get(cls(n), 0.15), getattr(B, "class_cl_other", {}).get(cls(n), 0.0) if getattr(B, "class_cl_other", None) else 0.0)
-
-        def copper():
-            C = pairlib.Copper()
-            for t in self.dump["tracks"]:
-                C.add(t["layer"], "seg", (tuple(t["a"]), tuple(t["b"])), t["w"] / 2, t["net"], ccl(t["net"]))
-            for v in self.dump["vias"]:
-                for l in v.get("layers") or B.layers:
-                    C.add(l, "dot", tuple(v["pos"]), v["d"] / 2, v["net"], ccl(v["net"]))
-            for p in self.dump["pads"]:
-                for l, pl in p["shape"].items():
-                    for poly in pl:
-                        C.add(l, "poly", [tuple(q) for q in poly["outline"]], 0.0, p["net"] or f"__nc_{p['ref']}_{p['num']}",
-                              max(ccl(p["net"]), float(p.get("clearance") or 0.0)))
-            for r in Rt.routes:
-                if r.get("fixed"):
-                    continue
-                for l, a, b, w in r["segments"]:
-                    C.add(l, "seg", (tuple(a), tuple(b)), w / 2, r["net"], ccl(r["net"]))
-                for q, d, _ in r["vias"]:
-                    for l in B.layers:
-                        C.add(l, "dot", tuple(q), d / 2, r["net"], ccl(r["net"]))
-            return C
+        cls, ccl, copper = lambda n: self.net_class.get(n, "Default"), self._cl_of, self.copper
 
         C = copper()
         for k in sorted(todo, key=sorted):
@@ -2899,6 +2962,11 @@ def route(project=None, nets=None, engine="grid", clear=False, apply=True, on_pr
                 out["summary"]["islands"] = left
         if out["apply"].get("ok") and g.dump.get("pours") and not summary.get("halted") == "stopped":
             _join_pieces(project, g, out["summary"], live, log, stop)
+            from ..pcb import stitch
+            b = Board.load(project.pcb)
+            for net in sorted({z["net"] for z in g.dump["pours"] if g._net_ok(z["net"])}):     # what that left, one by one
+                if stitch.loose(b, net):
+                    out["summary"].setdefault("tied_to_plane", []).extend(tie_to_plane(project, net, live))
     return out
 
 

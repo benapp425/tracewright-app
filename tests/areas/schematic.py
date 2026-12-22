@@ -1205,6 +1205,80 @@ def names_become_lines_where_a_line_reads_better():
 
 
 @test(needs=("kicad",))
+def a_switching_regulator_is_drawn_as_its_data_sheet_does():
+    """A buck converter's output drawn at the chip: the inductor straight out from the switch pin, the divider standing at the
+    output with its middle wired back underneath to the feedback pin, the bootstrap capacitor over the switch line, a catch
+    diode where there is one. No name stands for a wire, the switch node has no supply symbol, KiCad reads it as asked and
+    nothing overlaps. A chip whose feedback pin is on the other side gets the same parts, joined by name."""
+    from tw import env
+    from tw.netlist import Netlist
+    from tw.sch import Design, stock, finish
+    from tw.sch.builder import Part
+    from tw.sch.auto import Page, is_switch_node
+    from tw.sch.kisch import make_ic
+    import glob
+    p = fixture_copy("bucks")
+    for f in glob.glob(p.hw + "/*.kicad_sch"):
+        os.remove(f)
+    two = lambda sym, v, fp="Resistor_SMD:R_0402_1005Metric": Part(stock("Device", sym), fp, v)
+    chip = lambda name, right, left: Part(make_ic(name, [{"right": right, "left": left, "width": 15.24}], ref="U", value=name),
+                                          "Package_TO_SOT_SMD:SOT-23-6", name, name, "x", "")
+    vin, en, gnd = ("1", "VIN", "power_in"), ("2", "EN", "input"), ("3", "GND", "power_in")
+    cat = {"R100k": two("R", "100k"), "R22k": two("R", "22k"), "C22u": two("C", "22u 25V"), "C100n": two("C", "100n"), "L": two("L", "4u7 3A"),
+           "DS": two("D_Schottky", "SS34"), "J": Part(stock("Connector", "Conn_01x04_Pin"), "Connector_PinHeader_2.54mm:PinHeader_1x04_P2.54mm_Vertical", "IO"),
+           "PLAIN": chip("PLAIN", [("4", "SW", "output"), ("5", "FB", "input"), ("6", "PG", "open_collector")], [vin, en, gnd]),
+           "BOOT": chip("BOOT", [("6", "BST", "passive"), ("4", "SW", "output"), ("5", "FB", "input")], [vin, en, gnd]),
+           "ASYNC": chip("ASYNC", [("4", "OUT", "output"), ("5", "FB", "input")], [vin, en, gnd]),
+           "ODD": chip("ODD", [("4", "SW", "output")], [vin, en, gnd, ("5", "FB", "input")])}
+    d = Design(p.stem, title="Bucks")
+    d.root("Cover", paper="A4")
+    s1 = d.sheet("Bucks", "bucks.kicad_sch", "Bucks", paper="A3")
+    a = Page(d, s1, base=100, catalog=cat)
+    got, groups = {}, {}
+    for key, out, kw in (("PLAIN", "+3V3", {"divider": ("R100k", "R22k"), "current": 2}), ("BOOT", "+5V", {"divider": ("R100k", "R22k"), "boot": ("6", "C100n")}),
+                         ("ASYNC", "+6V", {"diode": "DS"}), ("ODD", "+1V8", {"divider": ("R100k", "R22k")})):
+        g = groups[key] = a.group(key)
+        u = g.part(key, "U")
+        g.decouple(u, "1", ["C22u"], "+12V")
+        g.power(u, "2", "+12V")
+        g.power(u, "3", "GND")
+        if key == "PLAIN":
+            g.nc(u, "6")
+        got[key] = (u.ref, g.switcher(u, "4", "5", out, "L", ["C22u", "C22u"], **kw))
+    g = a.group("IO")
+    j = g.part("J", "J")
+    g.power(j, "1", "+12V", flag=True)
+    g.power(j, "4", "GND", flag=True)
+    g.power(j, "2", "+3V3")
+    g.power(j, "3", "+5V")
+    a.layout()
+    for key in ("PLAIN", "BOOT", "ASYNC"):                               # wires, not names: every label lies on a line of its own drawing
+        assert not [op for op in groups[key].ops if op[0] == "label"], (key, [op for op in groups[key].ops if op[0] == "label"])
+    assert not [op for g in groups.values() for op in g.ops if op[0] == "power" and is_switch_node(op[1])]
+    d.write(p.hw)
+    s = finish(env.Project(p.root))
+    assert s["connections"] == "as asked" and s["plot"]["count"] == 0, (s["connections"], s["plot"])
+    nl = Netlist.load(os.path.join(p.build, p.stem + ".net"))
+    short = lambda ref, pin: (nl.net_of(ref, pin) or "").rsplit("/", 1)[-1]
+    u, (L, c1, c2, rt, rb) = got["PLAIN"]
+    assert short(u, "4") == short(L, "1") == "SW_3V3" and short(L, "2") == short(c1, "1") == short(c2, "1") == short(rt, "1") == "+3V3"
+    assert short(u, "5") == short(rt, "2") == short(rb, "1") == "FB_3V3" and short(rb, "2") == "GND"
+    u, (L, c1, c2, rt, rb, cb) = got["BOOT"]
+    assert short(cb, "2") == short(u, "4") == "SW_5V" and short(cb, "1") == short(u, "6") != "SW_5V"
+    u, (L, c1, c2, dx) = got["ASYNC"]
+    assert short(u, "5") == short(L, "2") == "+6V" and short(dx, "1") == short(u, "4") == "SW_6V" and short(dx, "2") == "GND"
+    u, (L, c1, c2, rt, rb) = got["ODD"]
+    assert short(u, "5") == short(rt, "2") == "FB_1V8" and short(u, "4") == short(L, "1") == "SW_1V8"
+    assert is_switch_node("SW_3V3") and is_switch_node("BUCK_SW") and is_switch_node("LX1") and not is_switch_node("+3V3") and not is_switch_node("SWDIO")
+    # the cover composed again, on a page it composed itself, is the same page
+    from tw.sch import cover
+    once = open(p.sch).read()
+    twice, rep = cover.arrange(once, cover.rails(env.Project(p.root)))
+    texts = lambda t: sorted((str(n[1]), tuple(cover._at(n)[:2])) for n in __import__("tw.sexp", fromlist=["x"]).parse(t)[1:] if isinstance(n, list) and n and n[0] == "text")
+    assert not rep.get("arranged") or texts(once) == texts(twice), (texts(once), texts(twice))
+
+
+@test(needs=("kicad",))
 def chains_and_bridge_legs_are_drawn_as_a_person_draws_them():
     """A signal through two-pin parts on one straight line, what hangs from it below and above, diodes the right way round;
     half a bridge standing; parts asked for one by one joined straight under the net's name. KiCad's netlist is as asked and

@@ -239,6 +239,7 @@ class Tuner:
             if t.layer in self.B.layers:
                 self.segs[t.net].append([t.layer, t.a, t.b, t.w, t.uuid, bool(t.mid or t.locked)])
         self.changed = set()                              # uuids of the tracks replaced
+        self.copper = self.g.copper()
         self.rest = {}
 
     def ops(self):
@@ -276,7 +277,8 @@ class Tuner:
             for p, q in zip(pts, pts[1:]):
                 if off(p) <= base and off(q) <= base:
                     continue                              # still on the line it was on
-                if not _clear(self.B, lt, li, p, q):
+                if not _clear(self.B, lt, li, p, q) or \
+                        not self.copper.clear(layer, p, q, h, net, self.g._cl_of(net), self.mates.get(net), -1.0):
                     return False
                 if any(geom.seg_seg_dist(p, q, u, v) - h - hw < cl - 1e-4 for u, v, hw in near):
                     return False
@@ -419,6 +421,7 @@ class Tuner:
             self.changed.add(sg[4])
             for _, p, q, w, _, _ in pieces:
                 self.B.stamp_track(net, layer, p, q, w)
+                self.copper.add(layer, "seg", (p, q), w / 2, net, self.g._cl_of(net))
 
 
 def _clear(B, lt, li, a, b):

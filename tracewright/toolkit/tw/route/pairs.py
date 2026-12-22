@@ -14,7 +14,7 @@ from .. import geom
 
 REACH = 0.75          # mm: how much further apart than the gap two halves may run and still be brought together
 WORTH = (1.5, 1.5)    # mm of a run worth moving, and mm it must bring together for each extra 45-degree corner
-STRICT = (0.4, 0.15)  # the same where the board has a rule for the widest gap: the short stretch beside a via counts too
+STRICT = (0.8, 0.4)   # the same where the board has a rule for the widest gap: the short stretch beside a via counts too
 EPS = 1e-4
 
 
@@ -336,12 +336,17 @@ def pull_together(mine, theirs, gap, copper, net, mate, cl, points=(), worth=WOR
     points: the net's vias and pads [(layer or None, point, reach)], which its tracks go on meeting where they did.
     Returns (segments, mm brought together); (mine, 0) when there is nothing to gain."""
     other = [(l, w, p) for l, w, p, _ in lines(theirs)]
+    usual = max((w for _, _, _, w in mine), default=0.0)
     out, total = [], 0.0
     for layer, w, whole, _ in lines(mine):
         for pts in _held(layer, whole, w, mine, points):
+            if worth is STRICT and w < usual - 1e-6:       # necked down between a connector's pins: it follows the pins there
+                worth_ = WORTH
+            else:
+                worth_ = worth
             for l2, w2, ref in sorted((o for o in other if o[0] == layer), key=lambda o: -_along(o[2])[-1]):
                 got = tighten((pts, w), (ref, w2), gap,
-                              lambda a, b: copper.clear(layer, a, b, w / 2, net, cl, mate, gap - EPS), worth=worth)
+                              lambda a, b: copper.clear(layer, a, b, w / 2, net, cl, mate, gap - EPS), worth=worth_)
                 if got:
                     pts, total = got[0], total + got[1]
             out += [(layer, (round(a[0], 4), round(a[1], 4)), (round(b[0], 4), round(b[1], 4)), w) for a, b in zip(pts, pts[1:])]

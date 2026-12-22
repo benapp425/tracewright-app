@@ -9,7 +9,7 @@ Describe a board or open one you have. Claude designs, places, routes and checks
 live in KiCad, then sends it to the fab.</p>
 
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/version-1.1.0-eb8a50">
+  <img alt="Version" src="https://img.shields.io/badge/version-3.0.0-eb8a50">
   <img alt="macOS" src="https://img.shields.io/badge/macOS-12%2B-lightgrey">
   <img alt="KiCad" src="https://img.shields.io/badge/KiCad-9%20%7C%2010-314cb0">
   <img alt="License" src="https://img.shields.io/badge/license-MIT-43c283">
@@ -21,7 +21,7 @@ live in KiCad, then sends it to the fab.</p>
 
 **Design with Claude**
 - **A chat beside the board.** Claude reads the schematic and board, runs the checks and makes changes with its own design tools.
-- **Start from a floorplan.** Drag the board's outline, mounting holes, connectors and main parts into place. Claude lays the board out from it.
+- **Start from a plan.** Four short steps: what the board does, its size and layers, its main parts, and a floorplan drawn to scale, on the top and the bottom. Claude lays the board out from it.
 - **Live in KiCad.** Placement and routing appear in KiCad's PCB Editor as Claude works.
 - **You stay in control.** Claude keeps a visible plan, asks questions as cards and reads the notes you send while it works. Each turn shows what it changed and can be undone.
 - **Edit it yourself.** Move, turn and lock parts, route tracks and pairs, tune lengths, draw pours and keep-outs on the board; change a part's value or footprint and rename nets on the schematic. ⌘Z undoes each step.
@@ -30,7 +30,7 @@ live in KiCad, then sends it to the fab.</p>
 - **Schematics drawn the way reference designs are.** Parts grouped by function and laid out by signal flow; a regulator's capacitors on its input and output wires, its feedback divider at the FB pin; a chip's supply pins on one bar, a big chip's decoupling in rows by rail; repeated channels one under the other; wires where people draw wires and labels where they use labels.
 - **Notes that read like a person wrote them.** One short line on the sheet beside the part it explains; the reasoning and its sources in the design notes, shown when you hover the part.
 - **Placement with reasons.** Pick a part to see why it is where it is. Keep parts near a pin, together, apart or at an edge; Claude places around it, in stages, and scores the result.
-- **A placement solver.** Claude sets the rules; the solver places the parts: chips where their connections pull them, each decoupling capacitor, pull-up and series part at the pin it serves, nothing overlapping, room left round each chip for its tracks. On a board already placed it only improves, and it keeps the board as it was when its own placement would be harder to route.
+- **A placement solver.** Claude sets the rules; the solver places the parts in seconds: chips where their connections pull them, each decoupling capacitor, pull-up and series part at the pin it serves, small parts in rows, channels kept open for the tracks. On a board already placed it only improves, and it keeps the board as it was when its own placement would be harder to route.
 - **A routing plan.** Each net is routed by the router, routed first with its rules (pairs, clocks, switch nodes, heavy currents), or left for you (RF, current sense, high voltage), with its reason. Pick the router's preset and keep a net to chosen layers.
 - **Up to 12 layers, and HDI.** Claude plans the stack-up and routes every signal layer. HDI (vias in pads, microvias, blind vias) stays off unless you turn it on.
 - **Dense boards.** Before routing, each BGA is broken out: a via on every ball that needs one, each signal's escape out to the edge of the ball field layer by layer, and the parts under it moved off its via spots. Fine-pitch connectors get a via beside each pad, alternating sides. On a breakout board, the free GPIO move to the connector pins that lie the way they leave the chip. The router then negotiates: nets may cross at a rising price until none share copper, and it names the spots that stayed contested. The board says first whether it can be routed in its room and layers.
@@ -40,8 +40,8 @@ live in KiCad, then sends it to the fab.</p>
 - **GPIO pins from the layout.** Once the board is placed, LEDs, buttons, chip selects and other plain GPIO lines move to the microcontroller pins that face their parts; boot straps, debug, USB and ADC lines stay. The schematic and the firmware's pin map follow.
 - **The board's own rules.** The router keeps the board's custom clearances and keep-out areas while it routes.
 - **Ways to route.** Route copies of the board seven ways at once (planned, few vias, dense, unplanned, Freerouting and more), compare open nets, vias, length and corners with a picture of each, and take the one you like. The board is not touched until you choose.
-- **Pairs to their budget.** Click a pair to see its skew against what its interface allows; the route tunes pairs and length groups within their budgets.
-- **Both sides from the start.** The setup's floorplan puts blocks and connectors on the top or the bottom.
+- **Pairs and matched lengths.** Pairs run at their class's own gap. Click one to see its skew against what its interface allows; the route tunes pairs and length groups to their budgets, a pair always as a pair.
+- **History you can read.** What each step changed, in words, with the board before and after. Keep it or undo it.
 - **Where tracks fit.** See the crowded parts of the board, hover any point to see what keeps a track out, and give an area its own rules (keep-out, no vias, finer tracks, more spacing).
 - **Cost before you run.** See a request's likely cost and share of your plan's limit before you send it.
 - **My parts.** Save parts you have checked, with their footprints, 3D models and notes, for every project.
@@ -49,11 +49,14 @@ live in KiCad, then sends it to the fab.</p>
 - **Run monitor.** A full-screen view of a run: the plan, the stages, the board as it grows, and how much of your Claude plan's limit is used.
 
 **Check it**
-- **62 design checks.** Schematic integrity (pinouts, packages, voltage domains), BOM, placement, routing quality, fab limits, assembly, signal integrity and power (regulators, heat, voltage drop, switchers, pours). Each says what it examined, and each is tested against a planted fault.
+- **63 design checks.** Schematic integrity (pinouts, packages, voltage domains), BOM and order codes, placement, routing quality, fab limits, assembly, signal integrity and power (regulators, heat, voltage drop, switchers, pours). Each says what it examined, and each is tested against a planted fault.
 - **Simulate the board as laid out.** The voltage drop and current density in a supply's copper, the board's heat, where a fast net's return current runs (and the loop it opens round a gap), a net's impedance and edge at the far end with the series resistor that would tame it, crosstalk, a rail's impedance against its target, and circuit blocks from the schematic in ngspice.
 - **Sign-off.** Before anything is ordered: the verdict, every requirement with its evidence (checks, calculations, simulations, regulator heat), the waivers you approved, and what only the built board can show.
+- **An independent review.** Before release, a second Claude that did not design the board reads it against the data sheets.
 - **Compare versions.** See what moved and which copper changed since any checkpoint.
-- **Bring-up.** A checklist for the built board, with each reading checked against the plan, and a firmware starter: the pin map and a bring-up sketch from the schematic.
+- **Bring-up.** The first power-on step by step: where to put the probe, what to expect, and what to look for when a reading is off. With a firmware starter: the pin map and a bring-up sketch from the schematic.
+- **Revisions.** What went wrong on rev A in, rev B with its change list out.
+- **Data sheet cards.** A part's pinout, limits and reference circuit, each with its page.
 
 **Build it**
 - **Order in one place.** JLCPCB turnkey or self-assembly, with a readiness list and a price estimate. Upload to PCBWay in one click.
