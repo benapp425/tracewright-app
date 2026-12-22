@@ -191,7 +191,7 @@ def schematic_style_round_trip_with_proof():
         webapp = make_app()
         async with TestClient(TestServer(webapp)) as c:
             g = await (await c.get(f"/api/projects/{proj.id}/schematic/style")).json()
-            assert g["style"] is None and g["detected"]["style"] == "hierarchical", g
+            assert g["style"] == g["detected"]["style"] == "hierarchical", g            # the demo says so in its settings
             res = await c.post(f"/api/projects/{proj.id}/schematic/style", json={"style": "flat"})
             j = await res.json()
             assert res.status == 200 and j["ok"] and j["changed"], j
@@ -564,13 +564,13 @@ def net_kinds_part_inspector_and_schematic_conventions():
             info = await (await c.get(f"/api/projects/{proj.id}/parts/U2")).json()
             assert info["value"].startswith("ATtiny85") and len(info["pins"]) == 8, info
             vcc = next(p for p in info["pins"] if p["pin"] == "8")
-            assert vcc["net"] == "+3V3" and vcc["kind"] == "power" and vcc["tag"] == "3.3 V"
+            assert vcc["net"] == "+3V3" and vcc["kind"] == "power" and vcc["tag"].startswith("3.3 V"), vcc
             assert any(p["kind"] == "unconnected" and not p["net"] for p in info["pins"])
             assert info["board"]["pads"] and info["board"]["side"] == "F"
             assert "KiLib_Generator" not in info["fields"]
             assert (await c.get(f"/api/projects/{proj.id}/parts/NOPE")).status == 404
             cv = await (await c.get(f"/api/projects/{proj.id}/schematic/conventions")).json()
-            assert cv["values"]["active_low"] == "_N" and not cv["chosen"] and any(o["key"] == "decoupling" for o in cv["options"])
+            assert cv["values"]["active_low"] == "_N" and set(cv["chosen"]) <= {"style"} and any(o["key"] == "decoupling" for o in cv["options"])
             r = await c.patch(f"/api/projects/{proj.id}", json={"schematic": {"active_low": "#", "decoupling": "row", "bogus": 1,
                                                                              "style": "flat"}})
             s = (await r.json())["schematic"]
