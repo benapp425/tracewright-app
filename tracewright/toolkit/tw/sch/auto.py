@@ -174,6 +174,8 @@ def _gap(k1, k2):
     if "halo" in (k1, k2):                         # a margin that only text and labels must keep
         other = k2 if k1 == "halo" else k1
         return 0.0 if other in ("text", "label") else -99.0
+    if "room" in (k1, k2):                         # kept for a bus drawn later
+        return -99.0
     if k1 == "wire" and k2 == "wire":
         return -0.05                               # wires may touch only where they are meant to
     if k1 == k2 == "label":
@@ -1636,6 +1638,19 @@ class Group:
                 return
         raise RuntimeError(f"no room for the divider {r1ref} / {r2ref}")
 
+    def room_for_buses(self, global_nets):
+        """Names of other sheets' nets one under the other beside a part travel as a bus (style.convert): the block keeps
+        room for it, its slanted entries and its name."""
+        cols = {}
+        for op in self.ops:
+            if op[0] == "label" and op[1] in global_nets and op[3][1] == 0:
+                cols.setdefault((op[2][0], op[3][0]), []).append(op)
+        for (x, d), ops in cols.items():
+            if len(ops) >= 4:
+                reach = max(font.ink_width(o[1]) for o in ops) + 3 * P + 22.0
+                ys = [o[2][1] for o in ops]
+                self.boxes.append(("room", (min(x, x + d * reach), min(ys) - P, max(x, x + d * reach), max(ys)), None))
+
     def join_labels(self, global_nets, reach=50.8):
         """Labels of one net in this block that a short clear wire can join instead: the wire, with one of the labels
         left on it to name the net -- a reader follows a line more easily than a name. Nets that leave the sheet keep
@@ -2102,12 +2117,14 @@ class Page:
         if self.placed is None:
             self.layout()
         sh = self.sheet
-        lines = 0
         for g in self.groups:                             # names a line can replace, now the sheets' nets are known
+            wires.tidy(g)
             g.join_labels(global_nets)
-            lines += wires.wire_nets(g, global_nets)
-        if lines:
-            self.layout(quiet=True)                         # the blocks grew with their lines
+            wires.wire_nets(g, global_nets)
+            wires.tidy(g)
+            if self.conv.get("bundles", "bus") == "bus":
+                g.room_for_buses(global_nets)
+        self.layout(quiet=True)                             # the blocks grew with their lines
         final = self._label_kinds(global_nets, supplies_here)
         for gi, (g, (ox, oy), (x0, y0, x1, y1)) in enumerate(self.placed):
             sh.block(x0, y0, x1, y1, g.title)

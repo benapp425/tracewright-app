@@ -901,6 +901,31 @@ def _settle_flags(d, planned, rep):
         _bus_label_on_child(d, e["p"], e["name"], [g], rep, shape=_shape(e["lb"]["shape"]))
 
 
+def _run_out(doc, text, members, obstacles, placed, shape):
+    """One signal that leaves the sheet from among names that do not: its wire runs on past its own name to its flag, clear
+    of the names beside it. True when there was room."""
+    step = round(2.54 * MM)
+    for lb in doc.labels:
+        r = int(round(lb["rot"])) % 360
+        if lb["text"] not in members or r not in (0, 180):
+            continue
+        s, (px, py) = (1 if r == 0 else -1), lb["pt"]
+        own = _label_box("label", lb["text"], lb["pt"], r)
+        others = [o for o in obstacles if not _overlaps(o, own, -MM // 4) or o[2] - o[0] > own[2] - own[0] + 4 * MM]
+        first = -(-(_text_w(lb["text"]) + step // 2) // step)
+        for k in range(first, first + 14):
+            end = (px + s * k * step, py)
+            box = _label_box("hierarchical_label", text, end, r)
+            seg = (min(px + s, end[0]), py - MM // 4, max(px + s, end[0]), py + MM // 4)
+            if any(_overlaps(box, o) or _overlaps(seg, o, 0) for o in others):
+                continue
+            doc.adds.append(_wire((px, py), end))
+            doc.adds.append(_label("hierarchical_label", text, end, r, shape))
+            placed += [box, seg]
+            return True
+    return False
+
+
 def _bus_beside(doc, text, members, obstacles, placed, shape):
     """The bundle drawn the way a person draws it: a bus standing beside the members' names, each name's wire run on to it
     with a slanted entry, the bus's own label at its top. For the longest run of members one under the other on one side
@@ -974,6 +999,8 @@ def _bus_label_on_child(d, path, text, members, rep, shape="bidirectional"):
         x1, y1 = max(p[0] for p in mine), max(p[1] for p in mine)
     else:
         x0 = y0 = x1 = y1 = round(25.4 * MM)
+    if not text.startswith("{") and _run_out(doc, text, members, obstacles, placed, shape):
+        return
     if text.startswith("{") and _bus_beside(doc, text, members, obstacles, placed, shape):
         return
     stub = round(5.08 * MM)

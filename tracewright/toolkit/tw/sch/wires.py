@@ -61,7 +61,7 @@ class _Field:
         self.inner = (self.x0 + 6, self.y0 + 5, self.x1 - 6, self.y1 - 5)
         self.shut, self.over = set(), {}
         for kind, b, owner in group.boxes:
-            if (kind, b, owner) in own_boxes or kind in ("wire", "halo", "vlane"):
+            if (kind, b, owner) in own_boxes or kind in ("wire", "halo", "vlane", "room"):
                 continue
             m = 0.75 if kind == "body" else 0.35
             for i in range(math.ceil((b[0] - m) / G), math.floor((b[2] + m) / G) + 1):
@@ -245,9 +245,51 @@ def _wire_net(group, name, ops, leaves):
     return 0
 
 
+def _hanging(group):
+    """Every point something hangs on besides a line: pins, supply symbols, names, flags, no-connects."""
+    pins = set()
+    for op in group.ops:
+        if op[0] == "part":
+            inst = op[1]
+            for q in inst.lib.pins:
+                if q["unit"] in (0, inst.unit):
+                    try:
+                        pins.add(tuple(inst.pin(q["number"])))
+                    except (KeyError, IndexError, ValueError):
+                        pass
+        elif op[0] == "power":
+            pins.add(tuple(op[2]))
+        elif op[0] in ("label", "llabel"):
+            pins.add(tuple(op[2]))
+        elif op[0] in ("flag", "nc"):
+            pins.add(tuple(op[1]))
+    return pins
+
+
+def tidy(group):
+    """Lines of one net drawn over each other become one line, and every place where one ends on another gets its dot: a
+    reader sees what is joined. (A pin in the middle of a line is not joined to it, so lines stay divided at pins.)"""
+    segs = _segments(group.ops)
+    one = _merged(segs, touching=False)
+    at = _hanging(group)
+    out = []
+    for a, b in one:
+        k = 0 if abs(a[1] - b[1]) < 0.01 else 1
+        cut = sorted({a, b} | {p for p in at if _on(p, a, b)}, key=lambda p: p[k])
+        out += [(p, q) for p, q in zip(cut, cut[1:]) if abs(p[0] - q[0]) + abs(p[1] - q[1]) > 0.01]
+    dots = [op[1] for op in group.ops if op[0] == "junction"]
+    new = [p for p in _tees(out) if not any(abs(p[0] - q[0]) + abs(p[1] - q[1]) < 0.01 for q in dots)]
+    if len(out) == len(segs) and not new:
+        return
+    group.ops = [op for op in group.ops if op[0] != "wire"] + [("wire", [a, b]) for a, b in out] + [("junction", p) for p in new]
+
+
 def _trim(group, was):
     """A stub that led to a name now ends where the line leaves it: the piece beyond would hang in the air."""
+    pins = _hanging(group)
     for p in was:
+        if any(abs(q[0] - p[0]) + abs(q[1] - p[1]) < 0.01 for q in pins):
+            continue
         segs = _segments(group.ops)
         if sum(1 for a, b in segs for e in (a, b) if abs(e[0] - p[0]) + abs(e[1] - p[1]) < 0.01) != 1 or \
                 any(_on(p, a, b) and p not in (a, b) for a, b in segs):
@@ -258,12 +300,13 @@ def _trim(group, was):
             pts = list(op[1]) if op[1][-1] == p else list(op[1])[::-1]
             a, b = pts[-2], pts[-1]
             others = [e for j, o in enumerate(group.ops) if j != i and o[0] == "wire" for e in (o[1][0], o[1][-1])]
+            others += [o[1] for o in group.ops if o[0] == "junction"] + list(pins)
             on = [e for e in others if _on(e, a, b) and e != a]
             if on:
                 near = min(on, key=lambda e: abs(e[0] - b[0]) + abs(e[1] - b[1]))
                 group.ops[i] = ("wire", pts[:-1] + [near])
                 group.ops = [o for o in group.ops if not (o[0] == "junction" and o[1] == near and
-                                                           _ends_at(_segments(group.ops), near) < 3)]
+                                                           near not in pins and _ends_at(_segments(group.ops), near) < 3)]
                 group.boxes = [bx for bx in group.boxes if bx[0] != "wire"] + \
                     [w for o in group.ops if o[0] == "wire" for w in group._wire_items(o[1])]
             break
@@ -309,13 +352,17 @@ def _try(group, name, ops, keep, box_of):
             goal.add((i0 + (i1 - i0) * k // n, j0 + (j1 - j0) * k // n))
     while trees:
         best = None
+        solid = set(field.shut)
         for t in trees:
+            # the net's own lines that are not the goal are walls too: a line drawn along one would lie on top of it
+            field.shut = solid | {c for u in trees for c in _cells(u["segs"])} | (_cells(have) - goal)
             for o in t["ops"][:1]:
                 s = (_g(o[2][0]), _g(o[2][1]))
                 f = _dir(o[3])
                 r = field.path([s], goal - {s}, {s: [e for e in range(4) if e != (f + 2) % 4]})
                 if r and (best is None or len(r[0]) + BEND * r[1] + CROSS * r[2] < best[0]):
                     best = (len(r[0]) + BEND * r[1] + CROSS * r[2], r, t, o)
+        field.shut = solid
         if not best:
             return None
         _, (cells, bends, cross), t, o = best
@@ -345,8 +392,18 @@ def _try(group, name, ops, keep, box_of):
     return wires, spot, dots, gone
 
 
-def _merged(segs):
-    """Lines that run on from each other as one."""
+def _cells(segs):
+    out = set()
+    for a, b in segs:
+        i0, j0, i1, j1 = _g(a[0]), _g(a[1]), _g(b[0]), _g(b[1])
+        n = max(abs(i1 - i0), abs(j1 - j0), 1)
+        out |= {(i0 + (i1 - i0) * k // n, j0 + (j1 - j0) * k // n) for k in range(n + 1)}
+    return out
+
+
+def _merged(segs, touching=True):
+    """Lines that lie over each other (touching: or run on from each other) as one."""
+    e = 0.01 if touching else -0.01
     out = [tuple(sorted(s)) for s in segs]
     grew = True
     while grew:
@@ -356,7 +413,7 @@ def _merged(segs):
                 c, d = out[j]
                 flat = abs(a[1] - b[1]) < 0.01 and abs(c[1] - d[1]) < 0.01 and abs(a[1] - c[1]) < 0.01
                 up = abs(a[0] - b[0]) < 0.01 and abs(c[0] - d[0]) < 0.01 and abs(a[0] - c[0]) < 0.01
-                if flat and max(a[0], c[0]) <= min(b[0], d[0]) + 0.01 or up and max(a[1], c[1]) <= min(b[1], d[1]) + 0.01:
+                if flat and max(a[0], c[0]) <= min(b[0], d[0]) + e or up and max(a[1], c[1]) <= min(b[1], d[1]) + e:
                     out[i] = (min(a, c), max(b, d))
                     del out[j]
                     grew = True

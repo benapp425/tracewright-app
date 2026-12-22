@@ -855,7 +855,14 @@ print(finish(env.project({root!r}))["connections"])
     for i, a_ in enumerate(boxes):                                             # pulled apart
         for b_ in boxes[i + 1:]:
             assert a_[2] <= b_[0] or b_[2] <= a_[0] or a_[3] <= b_[1] or b_[3] <= a_[1], boxes
+    # a block diagram: the boxes joined by level lines, each saying what is on it and its page; the plain contents list gone
+    mid = next(s_ for s_ in sheets if any(str(q[2]) == "Chip" for q in sexp.findall(s_, "property")))
+    at = {(str(q[1]), i): [float(v) for v in sexp.find(q, "at")[1:3]] for i, s_ in enumerate(sheets) for q in sexp.findall(s_, "pin")}
+    bus = [v for (n, _), v in at.items() if n == "{SENSE_LINE}"]
+    assert abs(bus[0][1] - bus[1][1]) < 0.01 and len([n for n in t[1:] if isinstance(n, list) and n and n[0] == "bus"]) == 1, (bus, mid[1][:3])
+    assert "CONTENTS" not in cover and '"The chip"' in cover and '(text "2"' in cover, cover[:300]
     chip = open(os.path.join(hw, "chip.kicad_sch"), encoding="utf-8").read()
+    assert chip.count("(bus_entry") == 6, chip.count("(bus_entry")               # each name's wire runs on to the bus
     assert 'hierarchical_label "{SENSE_LINE}"' in chip and '(label "SENSE_LINE_00"' in chip and '(bus_alias "SENSE_LINE"' in chip, chip[-600:]
     header = open(os.path.join(hw, "header.kicad_sch"), encoding="utf-8").read()
     assert '(global_label "GND"' not in header, header.count('(global_label "GND"')     # symbols, or plain labels: no flags
@@ -1127,3 +1134,71 @@ def schematic_reads_and_flows():
     r = readability.score(p)
     assert r["total"] is not None and 0 <= r["total"] <= 100 and r["sheets"], r
     assert all(set(s["parts"]) >= {"crossings", "corners", "labels", "critic"} for s in r["sheets"] if s.get("score") is not None)
+
+
+@test()
+def pages_fill_in_even_rows_clear_of_the_title_block():
+    """Blocks side by side are as tall as each other, rows run the width of the sheet, nothing overlaps or lies on the title
+    block; too much for the sheet is None, never a squeeze."""
+    from tw.sch import compose
+    import random
+    for seed in range(60):
+        rnd = random.Random(seed)
+        n = rnd.randint(1, 13)
+        sizes = [(rnd.uniform(35, 120), rnd.uniform(25, 90)) for _ in range(n)]
+        for W, H in ((297, 210), (420, 297), (594, 420)):
+            got = compose.page(sizes, W, H)
+            if not got:
+                continue
+            rs = got["rects"]
+            tb = (W - 15.24 - 115, H - 15.24 - 38, W, H)
+            for i, (a, b) in enumerate(zip(rs, sizes)):
+                assert a[2] - a[0] >= b[0] - 0.01 and a[3] - a[1] >= b[1] - 0.01, (seed, i)
+                assert a[0] >= 15.2 and a[2] <= W - 15.2 and a[3] <= H - 15.2, (seed, i, a)
+                assert not (a[2] > tb[0] and a[3] > tb[1]), (seed, i, a)
+                for c in rs[i + 1:]:
+                    assert a[2] <= c[0] + 0.01 or c[2] <= a[0] + 0.01 or a[3] <= c[1] + 0.01 or c[3] <= a[1] + 0.01, (seed, a, c)
+            break
+        else:
+            assert sum(w * h for w, h in sizes) > 60000, (seed, "fits no sheet")
+    assert compose.page([(900, 50)], 297, 210) is None
+
+
+@test()
+def names_become_lines_where_a_line_reads_better():
+    """In a block, two or three names of one net become a line round what is drawn, one name left on it; a net that leaves
+    the sheet keeps a name of its own at the end; five or more, or no clear way, keep their names. Every pin stays joined to
+    what it was (the drawing's own lines and dots, walked)."""
+    from tw.sch import Design, Part, stock, wires
+    from tw.sch.auto import Page
+    R = Part(stock("Device", "R"), "Resistor_SMD:R_0402_1005Metric", "1k")
+    Q = Part(stock("Transistor_FET", "2N7002"), "Package_TO_SOT_SMD:SOT-23", "FET")
+    d = Design("w", title="w")
+    d.root("Cover")
+    p = Page(d, d.sheet("A", "a.kicad_sch", "A"), base=100, catalog={"R": R, "Q": Q})
+    g = p.group("SWITCH")
+    q = g.part("Q", "Q")
+    g.net(q, "1", "DRIVE")
+    g.power(q, "2", "GND")
+    g.net(q, "3", "LOAD")
+    a, b = g.part("R", "R"), g.part("R", "R")
+    g.net(a, "1", "LOAD")
+    g.net(a, "2", "SENSE")
+    g.net(b, "1", "SENSE")
+    g.net(b, "2", "OUT")
+    p.layout()
+    names = lambda: sorted(op[1] for op in g.ops if op[0] in ("label", "llabel"))
+    before = names()
+    assert before.count("LOAD") == 2 or before.count("SENSE") == 2, before
+    wires.tidy(g)
+    n = g.join_labels({"OUT"}) + wires.wire_nets(g, {"OUT"})
+    wires.tidy(g)
+    assert n >= 1 and all(names().count(k) == 1 for k in ("LOAD", "SENSE", "DRIVE", "OUT")), names()
+    segs = wires._segments(g.ops)
+    for net in ("LOAD", "SENSE"):
+        ends = [q.pin("3"), a.pin("1")] if net == "LOAD" else [a.pin("2"), b.pin("1")]
+        got = wires._touching(segs, [ends[0]])
+        assert any(wires._on(ends[1], *s_) for s_ in got), (net, ends, got)
+    tees = wires._tees(segs)
+    dots = [op[1] for op in g.ops if op[0] == "junction"]
+    assert all(any(abs(t_[0] - k[0]) + abs(t_[1] - k[1]) < 0.01 for k in dots) for t_ in tees), (tees, dots)

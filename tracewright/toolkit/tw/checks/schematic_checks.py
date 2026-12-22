@@ -377,11 +377,15 @@ def sch_text(ctx):
         seen.add(sf.path)
         for c in sh.children:
             (x, y), (w, hh) = c["at"], c["size"]
+            # (one short line on what the sheet holds, inside its box, is how a block diagram reads)
             inside = [t for t in sf.texts if x < t["x"] < x + w and y < t["y"] < y + hh]
+            if len(inside) == 1 and len(inside[0]["text"]) <= 200 and \
+                    inside[0]["y"] + 2.1 * len(inside[0]["text"].splitlines()) <= y + hh + 0.5:
+                inside = []
             if inside:
                 out.append(Finding("sch.text", "warning", f"text inside the sheet symbol for {c['name'] or c['file']}: "
                                    f"\u201c{inside[0]['text'].splitlines()[0][:60]}\u201d", {**where, "x": inside[0]["x"], "y": inside[0]["y"]},
-                                   hint="A sheet symbol shows its name, its file and its pins. Say what the sheet holds on "
+                                   hint="A sheet symbol shows its name, its pins and a line on what the sheet holds. Say more on "
                                         "that sheet, or in the cover's contents list.", key=f"text:insheet:{sh.filename}:{c['path']}"))
         total = 0
         for t in sf.texts:
