@@ -284,3 +284,89 @@ def descriptions_and_checkpoint_names_end_at_a_word():
     assert _tidy(t[:160]) and not _tidy(t[:160]).endswith("wor")
     n = _label("The usage limit has reset. Carry on with the design from where it stopped, and finish the routing", 60)
     assert n.endswith("…") and " " in n and len(n) <= 61 and "stoppe…" not in n
+
+
+def _pdf(path, pages):
+    """A small PDF with real text: one page for each list of (x, y, words)."""
+    objs = ["<< /Type /Catalog /Pages 2 0 R >>", None, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    kids = []
+    for lines in pages:
+        body = "BT /F1 11 Tf " + " ".join(f"1 0 0 1 {x} {y} Tm ({w}) Tj" for x, y, w in lines) + " ET 60 60 200 90 re f"
+        objs.append(f"<< /Length {len(body)} >>\nstream\n{body}\nendstream")
+        objs.append(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {len(objs)} 0 R /Resources << /Font << /F1 3 0 R >> >> >>")
+        kids.append(f"{len(objs)} 0 R")
+    objs[1] = f"<< /Type /Pages /Kids [{' '.join(kids)}] /Count {len(kids)} >>"
+    out, at = "%PDF-1.4\n", []
+    for i, o in enumerate(objs):
+        at.append(len(out))
+        out += f"{i + 1} 0 obj\n{o}\nendobj\n"
+    x = len(out)
+    out += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n" + "".join(f"{a:010d} 00000 n \n" for a in at)
+    out += f"trailer << /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n"
+    open(path, "w", encoding="latin-1").write(out)
+
+
+@test()
+def data_sheet_pages_are_read_and_seen_with_the_parts_tool():
+    import base64, io
+    from PIL import Image
+    from tw import datasheets
+    from tracewright import agent_tools
+    from tracewright.server import make_app
+    from tracewright.projects import ProjectStore
+    proj = ProjectStore().import_copy(FIXTURE, "Pages")
+    os.makedirs(os.path.join(proj.root, "docs", "datasheets"), exist_ok=True)
+    f = os.path.join(proj.root, "docs", "datasheets", "XYZ123.pdf")
+    _pdf(f, [[(60, 700, "XYZ123 regulator")], [(60, 700, "Pin"), (200, 700, "Name"), (60, 680, "1"), (200, 680, "VIN")], [(60, 700, "Layout example")]])
+    assert datasheets.page_numbers("2-9, 1", 3) == [2, 3, 1] and datasheets.page_numbers(["p2", 7], 3) == [2] and datasheets.page_numbers("x", 3) == []
+    t = datasheets.page_text(f, [2])
+    assert t.startswith("== page 2 ==") and re.search(r"Pin\s{2,}Name", t) and re.search(r"1\s{2,}VIN", t), t
+    assert "ask for the pages from 2 on" in datasheets.page_text(f, [1, 2, 3], limit=45)
+
+    async def go():
+        web = make_app()
+        rt = web["app"].rt(proj.id)
+        tool = next(x for x in agent_tools.tool_list(rt, web["app"]) if x.name == "parts")
+        r = await tool.handler({"action": "pages", "mpn": "XYZ123", "read": "2", "show": "1-3"})
+        kinds = [c["type"] for c in r["content"]]
+        assert kinds[0] == "text" and "VIN" in r["content"][0]["text"], r["content"][0]
+        pics = [c for c in r["content"] if c["type"] == "image"]
+        if sys.platform == "darwin":                                      # every Mac can draw one; elsewhere it says so
+            assert len(pics) == 3, kinds
+            im = Image.open(io.BytesIO(base64.b64decode(pics[0]["data"]))).convert("L")
+            assert abs(im.width / im.height - 612 / 792) < 0.01 and im.getpixel((im.width // 5, int(im.height * 0.87))) < 40 and \
+                im.getpixel((im.width - 5, 5)) > 240, im.size
+            r = await tool.handler({"action": "pages", "mpn": "XYZ123", "show": "1", "box": [0, 0.75, 0.5, 1]})
+            im = Image.open(io.BytesIO(base64.b64decode(next(c for c in r["content"] if c["type"] == "image")["data"])))
+            assert im.width > im.height
+        r = await tool.handler({"action": "pages", "mpn": "XYZ123", "show": "12"})
+        assert "it has 3" in r["content"][0]["text"], r
+        rt.stop()
+    asyncio.run(go())
+
+
+@test(needs=("kicad",))
+def kicads_own_libraries_are_searched_and_read():
+    from tw import kilib
+    from tracewright import agent_tools
+    from tracewright.server import make_app
+    from tracewright.projects import ProjectStore
+    p, _ = _demo()
+    rows, n = kilib.find(p, "qfn 48 7x7 0.5 5.6", "footprint")
+    assert n >= 1 and rows[0]["id"] == "Package_DFN_QFN:QFN-48-1EP_7x7mm_P0.5mm_EP5.6x5.6mm", rows[:3]
+    x = kilib.footprint(p, rows[0]["id"])
+    assert x["pads"] == 49 and x["pitch"] == 0.5 and x["body"] == [7.0, 7.0], x
+    s = kilib.symbol(p, "Regulator_Linear:AMS1117-3.3")                       # one that extends another
+    assert {q["n"]: q["name"] for q in s["pins"]} == {"1": "GND", "2": "VO", "3": "VI"}, s
+    proj = ProjectStore().import_copy(FIXTURE, "Libs")
+
+    async def go():
+        web = make_app()
+        rt = web["app"].rt(proj.id)
+        tool = next(x for x in agent_tools.tool_list(rt, web["app"]) if x.name == "library")
+        r = (await tool.handler({"action": "kicad", "kind": "symbol", "q": "ams1117 3.3"}))["content"][0]["text"]
+        assert "Regulator_Linear:AMS1117-3.3" in r, r
+        r = (await tool.handler({"action": "kicad", "id": "Regulator_Linear:AMS1117-3.3, Package_TO_SOT_SMD:SOT-223-3_TabPin2, Nope:Nothing"}))["content"][0]["text"]
+        assert "3 VI [power_in, left]" in r and "pitch 2.3 mm" in r and "Nope:Nothing: not in the libraries" in r, r
+        rt.stop()
+    asyncio.run(go())

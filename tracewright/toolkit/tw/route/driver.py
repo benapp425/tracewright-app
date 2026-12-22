@@ -1525,6 +1525,9 @@ class GridRoute:
         n_pairs = self.recouple(failed, budget=0.5 * left()) if self.v2 and not self.sketch and left() > 3 else 0
         if n_pairs:
             self.log(f"  {n_pairs} pair{'s' if n_pairs != 1 else ''} brought back side by side")
+        self.pulled = self.pull_pairs(failed) if self.v2 else {}
+        if self.pulled:
+            self.log(f"  {len(self.pulled)} pair{'s' if len(self.pulled) != 1 else ''} drawn at the class's own gap")
         self.widened = self.widen() if self.v2 else 0
         self.n_ground = self.plane_vias() if self.planes and self.v2 else 0
         if self.n_ground:
@@ -2343,6 +2346,75 @@ class GridRoute:
                     recs = [r for r in Rt.routes if r["net"] == net and not r.get("fixed")]
                     self._emit("straightened", net, {"segments": [s for r in recs for s in r["segments"]], "vias": [v for r in recs for v in r["vias"]]})
         return n
+
+    def pull_pairs(self, failed):
+        """Each pair at the gap its class asks for: the grid leaves the halves a clearance and up to a few cells apart, which
+        is not the impedance the class was worked out for (route/pairs.py). Returns {(net moved, its partner): mm}."""
+        from . import drurules, pairs as pairlib
+        B, Rt, out = self.B, self.Rt, {}
+        _, pairs = getattr(self, "pair_jobs", ({}, {}))
+        todo = {frozenset((a, b)) for a, b in pairs.items() if a not in failed and b not in failed}
+        if not todo:
+            return out
+        try:
+            least = float(self.pro.rule("min_clearance", 0.0) or 0.0)
+        except Exception:
+            least = 0.0
+        cls = lambda n: self.net_class.get(n, "Default")
+        ccl = lambda n: max(B.class_cl.get(cls(n), 0.15), getattr(B, "class_cl_other", {}).get(cls(n), 0.0) if getattr(B, "class_cl_other", None) else 0.0)
+
+        def copper():
+            C = pairlib.Copper()
+            for t in self.dump["tracks"]:
+                C.add(t["layer"], "seg", (tuple(t["a"]), tuple(t["b"])), t["w"] / 2, t["net"], ccl(t["net"]))
+            for v in self.dump["vias"]:
+                for l in v.get("layers") or B.layers:
+                    C.add(l, "dot", tuple(v["pos"]), v["d"] / 2, v["net"], ccl(v["net"]))
+            for p in self.dump["pads"]:
+                for l, pl in p["shape"].items():
+                    for poly in pl:
+                        C.add(l, "poly", [tuple(q) for q in poly["outline"]], 0.0, p["net"] or f"__nc_{p['ref']}_{p['num']}",
+                              max(ccl(p["net"]), float(p.get("clearance") or 0.0)))
+            for r in Rt.routes:
+                if r.get("fixed"):
+                    continue
+                for l, a, b, w in r["segments"]:
+                    C.add(l, "seg", (tuple(a), tuple(b)), w / 2, r["net"], ccl(r["net"]))
+                for q, d, _ in r["vias"]:
+                    for l in B.layers:
+                        C.add(l, "dot", tuple(q), d / 2, r["net"], ccl(r["net"]))
+            return C
+
+        C = copper()
+        for k in sorted(todo, key=sorted):
+            a, b = sorted(k, key=lambda n: (n not in self.coupled, n))         # the half laid beside the other moves first
+            gap = drurules.pair_gap(self.dru, cls(a), self.pro.cls(cls(a)).get("diff_pair_gap"))
+            if not gap:
+                continue
+            gap = max(gap, least)
+            total = 0.0
+            for net, mate in ((a, b), (b, a)):
+                mine = [r for r in Rt.routes if r["net"] == net and not r.get("fixed")]
+                theirs = [tuple(sg) for r in Rt.routes if r["net"] == mate for sg in r["segments"]]
+                if len(mine) == 0 or not theirs:
+                    continue
+                points = [(None, tuple(q), 0.0) for r in Rt.routes if r["net"] == net for q, _, _ in r["vias"]]
+                points += [(l, tuple(p["pos"]), 0.5 * max(max(q[i] for q in o) - min(q[i] for q in o) for i in (0, 1)))
+                           for p in self.by_pads.get(net, []) for l, pl in p["shape"].items() for poly in pl for o in [poly["outline"]]]
+                segs = [tuple(sg) for r in mine for sg in r["segments"]]
+                new, mm = pairlib.pull_together(segs, theirs, gap, C, net, mate, ccl(net), points)
+                if not mm:
+                    continue
+                one = {**mine[0], "segments": new, "vias": [v for r in mine for v in r["vias"]]}       # its copper as one record
+                Rt.routes = [r for r in Rt.routes if not any(r is m for m in mine)] + [one]
+                total += mm
+                C = copper()
+                self._emit("straightened", net, {"segments": one["segments"], "vias": one["vias"]})
+            if total:
+                out[(a, b)] = round(total, 1)
+        if out:
+            Rt.rebuild()
+        return out
 
     def refine(self, budget=None, work=None):
         """A second look at the nets a reviewer would query, each rerouted with everything else in place

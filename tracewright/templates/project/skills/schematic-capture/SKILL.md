@@ -5,7 +5,8 @@ description: Draw or change the schematic - generate it with tw.sch for new desi
 # Schematic capture
 
 **Start each chip from its data sheet's typical application.** Save its data sheet (`parts` action datasheet), ask
-where the typical application circuit and the layout example are (`parts` action pages), read those pages, and draw
+where the typical application circuit and the layout example are (`parts` action pages), look at them (show: the pages;
+read: a pin table as text), and draw
 the chip's circuit from them: the same parts in the same places, with this design's values worked out (output
 divider, inductor, input and output capacitance, soft-start) and the page cited in the part's `why=`. Depart from it
 only for a reason, and say the reason there. The layout example is what `place` and `arrange` keep to later.

@@ -1000,3 +1000,69 @@ def the_boards_own_least_widths_are_read():
     got = drurules.min_widths(rules, nets, {"M1": "Motor"})
     assert got == {"V3V3_A": 0.8, "/Power/V3V3_B": 0.8, "PUMP_OUT": 1.0, "FAN_OUT": 0.6, "M1": 2.0}, got
     assert drurules.area_bans(rules) == [] and drurules.class_clearances(rules) == {}
+
+
+@test()
+def a_pair_is_drawn_at_its_own_gap():
+    """One half laid 0.5 mm from the other is slid over to the pair's gap, corners and all, its ends where they were; not
+    where something is in the way, and not through a point its own copper joins it at."""
+    from tw import geom
+    from tw.route import pairs as P, drurules
+    ref = [("F.Cu", (0.0, 0.0), (20.0, 0.0), 0.2), ("F.Cu", (20.0, 0.0), (30.0, 10.0), 0.2), ("F.Cu", (30.0, 10.0), (30.0, 25.0), 0.2)]
+    mine = [("F.Cu", (0.0, 0.7), (19.7, 0.7), 0.2), ("F.Cu", (19.7, 0.7), (29.3, 10.3), 0.2), ("F.Cu", (29.3, 10.3), (29.3, 25.0), 0.2)]
+
+    def gaps(segs):
+        out = []
+        for _, a, b, w in segs:
+            for k in range(20):
+                q = (a[0] + (b[0] - a[0]) * k / 20, a[1] + (b[1] - a[1]) * k / 20)
+                out.append((min(geom.seg_point_dist(q, x, y) for _, x, y, _ in ref) - 0.2, geom.dist(a, b) / 20))
+        return out
+    copper = P.Copper()
+    for l, a, b, w in ref:
+        copper.add(l, "seg", (a, b), w / 2, "D_N", 0.2)
+    new, mm = P.pull_together(mine, ref, 0.15, copper, "D_P", "D_N", 0.2)
+    g = gaps(new)
+    assert mm > 40 and min(x for x, _ in g) > 0.1495 and sum(L for x, L in g if x < 0.152) > 0.93 * sum(L for _, L in g), (mm, new)
+    ends = [q for _, a, b, _ in new for q in (a, b)]
+    assert (0.0, 0.7) in ends and (29.3, 25.0) in ends                       # it starts and ends where it did
+    assert all(P._sound([a, b, d]) for (_, a, b, _), (_, c, d, _) in zip(new, new[1:]) if geom.dist(b, c) < 1e-6)
+    # a via of another net in the strip: that stretch stays out, nothing comes nearer to it than its clearance
+    copper.add("F.Cu", "dot", (10.0, 1.4), 0.3, "GND", 0.2)
+    copper.add("F.Cu", "dot", (24.0, 5.2), 0.02, "X", 0.2)
+    new, mm = P.pull_together(mine, ref, 0.15, copper, "D_P", "D_N", 0.2)
+    assert mm > 10 and all(geom.seg_point_dist((24.0, 5.2), a, b) >= 0.3199 for _, a, b, _ in new
+                           if (a, b) not in [(m[1], m[2]) for m in mine]), new
+    # a tap in the middle of the straight keeps its place on the line
+    tapped = mine + [("F.Cu", (8.0, 0.7), (8.0, 3.0), 0.2)]
+    new, mm = P.pull_together(tapped, ref, 0.15, P.Copper(), "D_P", "D_N", 0.2)
+    assert mm and any(geom.dist(q, (8.0, 0.7)) < 1e-6 for l, a, b, _ in new for q in (a, b) if not (a[0] == b[0] == 8.0)), new
+    # the gap itself: the board's rule for the class, else the class's own, never under a clearance the pair must keep too
+    rule = lambda cond, **c: {"name": "r", "condition": cond, "constraints": [c]}
+    gap = {"type": "diff_pair_gap", "min": "0.14mm", "opt": "0.15mm", "max": "0.2mm"}
+    assert drurules.pair_gap([], "USB", 0.2) == 0.2 and drurules.pair_gap([], "USB", None) is None
+    assert drurules.pair_gap([rule("A.inDiffPair('*') && A.NetClass == 'USB'", **gap)], "USB", 0.25) == 0.15
+    assert drurules.pair_gap([rule("A.NetClass == 'USB'", type="clearance", min="0.3mm")], "USB", 0.2) == 0.3
+    assert drurules.pair_gap([rule("A.NetClass == 'USB' && !AB.isCoupledDiffPair()", type="clearance", min="0.3mm")], "USB", 0.2) == 0.2
+
+
+@test(needs=("kicad", "kpy"))
+def routed_pairs_run_at_the_class_gap_and_pass_drc():
+    from tw import kicad, geom
+    from tw.board import Board
+    from tw.route import driver
+    p = fixture_copy("pairgap")
+    r = driver.route(p, clear=True, live=False, log=lambda m: None)
+    assert not r["summary"]["failed"], r["summary"]
+    b = Board.load(p.pcb)
+    P_, N_ = ([t for t in b.tracks if t.net.endswith(e)] for e in ("USB_D_P", "USB_D_N"))
+    at = total = 0.0
+    for t in P_:
+        L = t.length()
+        for k in range(20):
+            q = (t.a[0] + (t.b[0] - t.a[0]) * (k + 0.5) / 20, t.a[1] + (t.b[1] - t.a[1]) * (k + 0.5) / 20)
+            d = min([geom.seg_point_dist(q, u.a, u.b) - (u.w + t.w) / 2 for u in N_ if u.layer == t.layer], default=9)
+            at, total = at + (L / 20 if d < 0.21 else 0), total + L / 20
+    assert at > 14 and at > 0.45 * total, (at, total)            # the rest of it is on the far side of the pull-up
+    d = kicad.drc(p.pcb, os.path.join(p.build, "drc.json"))
+    assert not d["violations"] and not d["unconnected_items"], [v.get("description") for v in d["violations"]][:5]

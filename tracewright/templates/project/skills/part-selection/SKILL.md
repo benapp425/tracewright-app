@@ -11,9 +11,10 @@ description: Choose parts that can be bought and assembled (JLC / LCSC), and ver
 3. `parts` action card first: the part may have its data sheet card already (limits, what it needs round it, what
    catches people out, with pages). Otherwise get the data sheet (`parts` action datasheet) and, once you have read
    it, save the card: every number is looked for on the page you give, so copy them, and the next board starts from
-   it. From the data sheet, take the pin table and the recommended land
-   pattern -- page numbers go in docs/parts.md.
-4. Footprint: KiCad stock if its dimensions match the land pattern (pitch, pad size, pin 1, numbering
+   it. From the data sheet, take the pin table (`parts` action pages with read: "9-12") and the recommended land
+   pattern (show: "72", a picture) -- page numbers go in docs/parts.md.
+4. Footprint: look for it with `library` action kicad (q: "qfn 48 7x7 5.6"), then read its pads with id. KiCad stock if
+   its dimensions match the land pattern (pitch, pad size, pin 1, numbering
    direction); otherwise draw it in the project library. Add the data sheet's layout keep-outs as rule areas in
    the footprint.
 5. Symbol: KiCad stock if its pin numbers and names match the table; otherwise `make_ic` from the table.

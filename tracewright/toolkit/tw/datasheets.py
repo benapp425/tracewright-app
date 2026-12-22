@@ -203,3 +203,144 @@ def find_pages(path, kinds=("application", "layout"), limit=8):
         per[x["kind"]] = per.get(x["kind"], 0) + 1
         res.append(x)
     return res
+
+
+def page_numbers(what, last):
+    """[1, 2, 5] from "1-2, 5", a number or a list of either; only pages the file has."""
+    out = []
+    for w in (what if isinstance(what, (list, tuple)) else str(what).split(",")):
+        m = re.match(r"^\s*p?\.?\s*(\d+)\s*(?:(?:-|–|to)\s*(\d+))?\s*$", str(w))
+        if m:
+            a, b = int(m.group(1)), int(m.group(2) or m.group(1))
+            out += [n for n in range(a, min(b, last) + 1) if 1 <= n <= last and n not in out]
+    return out
+
+
+def page_count(path):
+    from pypdf import PdfReader
+    return len(PdfReader(path).pages)
+
+
+def page_text(path, pages, limit=48000):
+    """The pages' text with its columns kept (a pin table stays a table), each headed with its number. Cut at `limit`."""
+    import logging
+    from pypdf import PdfReader
+    logging.getLogger("pypdf").setLevel(logging.ERROR)
+    r, out, n = PdfReader(path), [], 0
+    for k in pages:
+        pg = r.pages[k - 1]
+        try:
+            t = pg.extract_text(extraction_mode="layout", layout_mode_space_vertically=False) or ""
+        except Exception:
+            t = ""
+        if len(t.strip()) < 40:
+            try:
+                t = pg.extract_text() or ""
+            except Exception:
+                t = ""
+        lines = [re.sub(r" {4,}", "    ", l.rstrip()) for l in t.splitlines()]
+        t = f"== page {k} ==\n" + "\n".join(l for l in lines if l.strip())
+        if n + len(t) > limit:
+            out.append(t[:max(0, limit - n)] + f"\n[cut here: ask for the pages from {k} on]")
+            break
+        out.append(t)
+        n += len(t)
+    return "\n".join(out)
+
+
+def page_png(path, page, dpi=110, box=None):
+    """One page (from 1) as a PNG, drawn by what this computer has: macOS itself, else pypdfium2, PyMuPDF or poppler.
+    box: [left, top, right, bottom] as fractions of the page, for a closer look. None when nothing here can draw it."""
+    import io, shutil, subprocess, sys
+    from PIL import Image
+    im = None
+    for way in (_quartz if sys.platform == "darwin" else None, _pdfium, _mupdf):
+        if way is None:
+            continue
+        try:
+            im = way(path, page, dpi)
+        except Exception:
+            im = None
+        if im is not None:
+            break
+    if im is None and shutil.which("pdftoppm"):
+        r = subprocess.run(["pdftoppm", "-r", str(int(dpi)), "-f", str(page), "-l", str(page), "-png", path], capture_output=True, timeout=60)
+        if r.returncode == 0 and r.stdout:
+            im = Image.open(io.BytesIO(r.stdout)).convert("RGB")
+    if im is None:
+        return None
+    if box:
+        x0, y0, x1, y1 = (min(max(float(v), 0.0), 1.0) for v in box)
+        if x1 - x0 > 0.02 and y1 - y0 > 0.02:
+            im = im.crop((int(x0 * im.width), int(y0 * im.height), int(x1 * im.width), int(y1 * im.height)))
+    f = io.BytesIO()
+    im.save(f, "PNG", optimize=True)
+    return f.getvalue()
+
+
+def _pdfium(path, page, dpi):
+    import pypdfium2
+    return pypdfium2.PdfDocument(path)[page - 1].render(scale=dpi / 72).to_pil().convert("RGB")
+
+
+def _mupdf(path, page, dpi):
+    import fitz
+    from PIL import Image
+    x = fitz.open(path)[page - 1].get_pixmap(dpi=int(dpi), alpha=False)
+    return Image.frombytes("RGB", (x.width, x.height), x.samples)
+
+
+def _quartz(path, page, dpi):
+    """CoreGraphics, which every Mac has, called directly."""
+    import ctypes as c
+    from PIL import Image
+
+    class Rect(c.Structure):
+        _fields_ = [(k, c.c_double) for k in ("x", "y", "w", "h")]
+
+    class Affine(c.Structure):
+        _fields_ = [(k, c.c_double) for k in ("a", "b", "c", "d", "tx", "ty")]
+
+    lib = "/System/Library/Frameworks/{0}.framework/{0}"
+    cf, cg = c.CDLL(lib.format("CoreFoundation")), c.CDLL(lib.format("CoreGraphics"))
+    P, D = c.c_void_p, c.c_double
+
+    def fn(l, name, res, *args):
+        f = getattr(l, name)
+        f.restype, f.argtypes = res, list(args)
+        return f
+
+    b = os.fsencode(os.path.abspath(path))
+    url = fn(cf, "CFURLCreateFromFileSystemRepresentation", P, P, c.c_char_p, c.c_long, c.c_bool)(None, b, len(b), False)
+    drop, held = fn(cf, "CFRelease", None, P), [url]
+    try:
+        doc = fn(cg, "CGPDFDocumentCreateWithURL", P, P)(url)
+        if not doc:
+            return None
+        held.append(doc)
+        pg = fn(cg, "CGPDFDocumentGetPage", P, P, c.c_size_t)(doc, page)       # belongs to the document
+        if not pg:
+            return None
+        box = fn(cg, "CGPDFPageGetBoxRect", Rect, P, c.c_int32)(pg, 1)          # the crop box
+        turn = fn(cg, "CGPDFPageGetRotationAngle", c.c_int32, P)(pg) % 180
+        k = dpi / 72
+        w, h = (box.h, box.w) if turn else (box.w, box.h)
+        W, H = max(1, round(w * k)), max(1, round(h * k))
+        rgb = fn(cg, "CGColorSpaceCreateDeviceRGB", P)()
+        held.append(rgb)
+        ctx = fn(cg, "CGBitmapContextCreate", P, P, c.c_size_t, c.c_size_t, c.c_size_t, c.c_size_t, P, c.c_uint32)(None, W, H, 8, W * 4, rgb, 5)
+        if not ctx:
+            return None
+        held.append(ctx)
+        fn(cg, "CGContextSetRGBFillColor", None, P, D, D, D, D)(ctx, 1, 1, 1, 1)
+        fn(cg, "CGContextFillRect", None, P, Rect)(ctx, Rect(0, 0, W, H))
+        fn(cg, "CGContextScaleCTM", None, P, D, D)(ctx, k, k)
+        m = fn(cg, "CGPDFPageGetDrawingTransform", Affine, P, c.c_int32, Rect, c.c_int32, c.c_bool)(pg, 1, Rect(0, 0, w, h), 0, True)
+        fn(cg, "CGContextConcatCTM", None, P, Affine)(ctx, m)
+        fn(cg, "CGContextDrawPDFPage", None, P, P)(ctx, pg)
+        data = c.string_at(fn(cg, "CGBitmapContextGetData", P, P)(ctx), W * H * 4)
+        return Image.frombytes("RGBX", (W, H), data).convert("RGB")
+    finally:
+        for x in reversed(held):
+            if x:
+                drop(x)

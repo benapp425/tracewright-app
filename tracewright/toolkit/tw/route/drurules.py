@@ -129,6 +129,22 @@ def class_clearances(rules):
     return out
 
 
+def pair_gap(rules, cls, gap):
+    """The gap a class's pairs are to run at: a diff_pair_gap rule for the class (its opt, else its min), else `gap`; and
+    no less than a clearance rule for the class that holds between the pair's own halves too. None: not known."""
+    held = 0.0
+    for r in rules:
+        cond = r.get("condition") or ""
+        if f"A.NetClass == '{cls}'" not in cond or "Area(" in cond.replace("!A.insideArea(", "").replace("!A.intersectsArea(", ""):
+            continue
+        for k in r["constraints"]:
+            if k["type"] == "diff_pair_gap":
+                gap = _mm(k.get("opt")) or _mm(k.get("min")) or gap
+            elif k["type"] == "clearance" and k.get("min") and "isCoupledDiffPair" not in cond:
+                held = max(held, _mm(k["min"]) or 0.0)
+    return max(float(gap), held) if gap else None
+
+
 def min_widths(rules, nets, net_class):
     """{net: mm}: the least track width the board's rules allow a net everywhere ("Actuator trunk 2.5 mm"). The last rule
     that holds a net counts, as in KiCad; a rule for one area only is left out (it lets a track be narrower there)."""

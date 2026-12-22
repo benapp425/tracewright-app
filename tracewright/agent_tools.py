@@ -1,7 +1,7 @@
 """The agent's design tools (an in-process MCP server). Each tool acts on the project, tells the UI
 what happened through the project's event hub, and returns a short text (or an image) to the agent.
 Board edits go live into KiCad when it has the board open (tw.pcb.client), else into the file."""
-import os, io, json, base64, asyncio, time, traceback, math, threading
+import os, io, re, json, base64, asyncio, time, traceback, math, threading
 from claude_agent_sdk import tool, create_sdk_mcp_server
 
 from tw import env as twenv, geom
@@ -1189,12 +1189,13 @@ def tool_list(rt, app):
     @reg("parts", "JLC / LCSC lookups (cached with the query date) and the project's data sheet library "
          "(docs/datasheets). action: search (query text: MPN or description; returns LCSC code, package, JLC stock, "
          "Basic/Extended, price) | detail (query: an LCSC code; LCSC stock, parameters, data sheet link) | datasheet "
-         "(query: an LCSC code; mpn: its part number) -- save its data sheet into the project, then read the pages you "
-         "need | pins (mpn, query: its LCSC code if it has one, pins: {number: name} from the data sheet's pin table, "
+         "(query: an LCSC code; mpn: its part number) -- save its data sheet into the project | pins (mpn, query: its LCSC code if it has one, pins: {number: name} from the data sheet's pin table, "
          "source: the table and page) -- record the part's pinout as its data sheet gives it; the pinout check trusts "
-         "it over the parts library's | pages (mpn or query: the part) -- where its data sheet shows the typical "
-         "application circuit and the layout example: read those pages before drawing the part's circuit or placing it; with find: "
-         "[words], the lines of the data sheet that have them, with their pages | card "
+         "it over the parts library's | pages (mpn or query: the part) -- its saved data sheet: on its own, where the typical "
+         "application circuit and the layout example are; read: \"9-12\", those pages as text with the tables' columns kept; show: "
+         "\"62\", up to 4 pages as pictures (box: [left, top, right, bottom] as fractions, for a closer look at part of one); find: "
+         "[words], the lines that have them, with their pages. Look at the application circuit and the layout example before "
+         "drawing the part's circuit or placing it | card "
          "(mpn, query: its LCSC code) -- the part's data sheet card: its limits, what it needs round it and what catches people "
          "out, with pages. Look here before opening a data sheet. Once you have read one for a chip, a module or a connector, "
          "save its card for the user and for later: card: {what, limits: [{name, min, typ, max, unit, kind: absolute | operating "
@@ -1203,7 +1204,10 @@ def tool_list(rt, app):
          {"type": "object", "properties": {"action": {"type": "string", "enum": ["search", "detail", "datasheet", "pins", "pages", "card"]},
                                            "query": {"type": "string"}, "n": {"type": "integer"}, "mpn": {"type": "string"},
                                            "pins": {"type": "object"}, "source": {"type": "string"}, "card": {"type": "object"},
-                                           "find": {"type": "array", "items": {"type": "string"}}},
+                                           "find": {"type": "array", "items": {"type": "string"}},
+                                           "read": {"type": "string", "description": "pages: which to read as text, like \"9-12, 40\""},
+                                           "show": {"type": "string", "description": "pages: which to see as pictures, like \"62\""},
+                                           "box": {"type": "array", "items": {"type": "number"}}},
           "required": ["action"]})
     async def parts(args):
         from tw.jlc import Parts, LookupFailed
@@ -1237,13 +1241,31 @@ def tool_list(rt, app):
             if args.get("find"):
                 hits = await run(datasheets.find_text, f, [str(w) for w in args["find"]][:8])
                 return _text(f"{os.path.basename(f)}:\n" + "\n".join(hits) if hits else
-                             f"{os.path.basename(f)}: none of those words (a scanned data sheet has no text: read its pages)")
+                             f"{os.path.basename(f)}: none of those words (a scanned data sheet has no text: look at its pages with show)")
+            if args.get("read") or args.get("show"):
+                try:
+                    last = await run(datasheets.page_count, f)
+                except Exception as e:
+                    return _text(f"{os.path.basename(f)} could not be opened: {e}", error=True)
+                out = []
+                if args.get("read"):
+                    which = datasheets.page_numbers(args["read"], last)
+                    out.append({"type": "text", "text": (await run(datasheets.page_text, f, which)) if which else f"no such page: it has {last}"})
+                if args.get("show"):
+                    which = datasheets.page_numbers(args["show"], last)
+                    for k in which[:4]:
+                        png = await run(datasheets.page_png, f, k, 170 if args.get("box") else 110, args.get("box"))
+                        out += [{"type": "text", "text": f"page {k} of {last}"}, {"type": "image", "data": base64.b64encode(png).decode(), "mimeType": "image/png"}] \
+                            if png else [{"type": "text", "text": f"page {k}: nothing on this computer can draw a PDF page; read it as text instead"}]
+                    if len(which) > 4 or not which:
+                        out.append({"type": "text", "text": f"no such page: it has {last}" if not which else "four pages at a time: ask for the rest next"})
+                return {"content": out}
             found = await run(datasheets.find_pages, f)
             if not found:
                 return _text(f"{os.path.basename(f)}: no page is headed as a typical application or a layout example; look "
                              "through its first pages and the application section")
             return _text(f"{os.path.basename(f)}: " + "; ".join(f"page {x['page']} ({x['kind']}): {x['line']}" for x in found)
-                         + ". Read them (Read the PDF with those pages) and draw the circuit from the typical application, "
+                         + ". Look at them (show: the pages) and draw the circuit from the typical application, "
                          "with this design's values worked out and the page cited in the part's design note.")
         if args["action"] == "datasheet":
             code = (args.get("query") or "").strip().upper()
@@ -1257,7 +1279,7 @@ def tool_list(rt, app):
             except (ValueError, OSError) as e:
                 return _text(f"no data sheet saved for {code or args.get('mpn')}: {e}", error=True)
             hub.emit("datasheets")
-            return _text(f"saved {f} (read it with the Read tool, pages as needed)")
+            return _text(f"saved {f}. Its pages: action pages with read (text), show (pictures) or find (words).")
         if not args.get("query"):
             return _text("query: what to look up", error=True)
         if args["action"] == "search":
@@ -1556,12 +1578,38 @@ def tool_list(rt, app):
     @reg("library", "My parts: parts the user saved from earlier projects because they were checked and right -- symbol, "
          "footprint, 3D model, pin table, the JLC pad map, the user's notes. Look here first when choosing a part. "
          "action: search (q: words of its part number, value, maker or package) | use (id: copies it into this project's own "
-         "libraries; returns the symbol and footprint lib ids and the fields to put on the schematic symbol). Saving is the "
-         "user's: they do it from a part's card.",
-         {"type": "object", "properties": {"action": {"type": "string", "enum": ["search", "use"]}, "q": {"type": "string"},
+         "libraries; returns the symbol and footprint lib ids and the fields to put on the schematic symbol) | kicad -- KiCad's "
+         "own libraries (and this project's), instead of listing or reading library files: with q and kind (symbol | footprint), "
+         "every entry with all those words, like q \"terminal 5.08 1x03\"; with id (\"Lib:Name\"; several, comma between), a symbol's "
+         "pins with their names, types and sides, or a footprint's pads, pitch, body and courtyard in mm. Saving to My parts is "
+         "the user's: they do it from a part's card.",
+         {"type": "object", "properties": {"action": {"type": "string", "enum": ["search", "use", "kicad"]}, "q": {"type": "string"},
+                                           "kind": {"type": "string", "enum": ["symbol", "footprint"]}, "n": {"type": "integer"},
                                            "id": {"type": "string"}}, "required": ["action"]})
     async def library_t(args):
         from . import library
+        if args["action"] == "kicad":
+            from tw import kilib
+            if args.get("id"):
+                out = []
+                for lib_id in [x.strip() for x in re.split(r"[,\n]\s*(?=[\w.+-]+:)", args["id"]) if x.strip()][:6]:
+                    for look in ((kilib.symbol, kilib.footprint) if args.get("kind") != "footprint" else (kilib.footprint,)):
+                        try:
+                            out.append(kilib.as_text(await run(look, p.tw, lib_id)))
+                            break
+                        except (KeyError, OSError):
+                            continue
+                    else:
+                        out.append(f"{lib_id}: not in the libraries; search for it with q")
+                return _text("\n".join(out))
+            if not args.get("q"):
+                return _text("q: words to look for, or id: the entry to read", error=True)
+            out = []
+            for kind in ([args["kind"]] if args.get("kind") else ["symbol", "footprint"]):
+                rows, total = await run(kilib.find, p.tw, args["q"], kind, args.get("n") or (25 if args.get("kind") else 12))
+                out += [f"{total} {kind}{'' if total == 1 else 's'}" + (f", the closest {len(rows)}" if total > len(rows) else "") + (":" if rows else "")]
+                out += [f"  {x['id']}{'  ' + x['what'] if x['what'] else ''}" for x in rows]
+            return _text("\n".join(out))
         if args["action"] == "search":
             found = await run(library.search, args.get("q") or "")
             if not found:

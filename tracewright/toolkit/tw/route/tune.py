@@ -128,6 +128,10 @@ def tune(project, apply=True, log=print, apply_fn=None):
     g = GridRoute(project, log=lambda m: None).setup()
     B = g.B
     tuned, left, ops = [], [], []
+    mates = {}
+    from ..checks import signal
+    for p, n in signal.find_pairs(b.nets):
+        mates[p], mates[n] = n, p
     for net, extra, why, tol in wants:
         target = extra - tol / 2 if extra - tol / 2 > 0 else extra    # into the middle of the budget, not its edge
         prof = g.net_class.get(net, "Default")
@@ -136,7 +140,9 @@ def tune(project, apply=True, log=print, apply_fn=None):
         done = None
         for t in segs[:8]:
             li = B.layers.index(t.layer)
-            lt, _ = B.legal(net, prof)
+            lt = _legal(B, net, prof, mates.get(net))
+            theirs = [u for u in b.tracks if u.net == mates.get(net) and u.layer == t.layer]
+            own = min([geom.seg_seg_dist(t.a, t.b, u.a, u.b) - u.w / 2 - t.w / 2 for u in theirs], default=9.0)
             w = t.w
             pitch = max(4 * w, 2 * w + pr.cl, 0.6)
             for side in (1, -1):
@@ -145,7 +151,9 @@ def tune(project, apply=True, log=print, apply_fn=None):
                     if not m or m[2] > 0.02:
                         continue
                     pts = m[0]
-                    ok = all(_clear(B, lt, li, p, q) for p, q in zip(pts, pts[1:]))
+                    ok = all(_clear(B, lt, li, p, q) for p, q in zip(pts, pts[1:])) and \
+                        all(geom.seg_seg_dist(p, q, u.a, u.b) - u.w / 2 - w / 2 >= min(own, pr.cl) - 1e-4
+                            for u in theirs for p, q in zip(pts, pts[1:]))
                     if ok:
                         done = (t, pts, m[1])
                         break
@@ -171,6 +179,17 @@ def tune(project, apply=True, log=print, apply_fn=None):
         res = (apply_fn or (lambda o: client.apply(project, o, live="auto")))(ops)
         rep["applied"] = bool(res.get("ok"))
     return rep
+
+
+def _legal(B, net, prof, mate):
+    """The cells the net's track may use; beside its pair's other half too, which may be nearer than the class's clearance
+    (measured on its own by the caller)."""
+    lt, _ = B.legal(net, prof)
+    if mate:
+        c = B.code(mate)
+        a = (B.TA[B.pidx[prof]] == c).reshape(len(B.layers), -1)
+        lt = (lt.astype(bool) | a).astype(lt.dtype)
+    return lt
 
 
 def _clear(B, lt, li, a, b):

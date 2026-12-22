@@ -67,8 +67,8 @@ def _legacy_classes(text):
 
 
 def _bare_project(pcb_src, into):
-    """A project folder round a bare board file: the board upgraded to KiCad's current format, a .kicad_pro with the net
-    classes the old board carried, and a tracewright.json."""
+    """A project folder round a board file: the board upgraded to KiCad's current format, its own .kicad_pro (and custom
+    rules) when they lie beside it, else one with the net classes the old board carried, and a tracewright.json."""
     name = os.path.splitext(os.path.basename(pcb_src))[0]
     safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in name)[:60]
     root = os.path.join(into, safe)
@@ -81,6 +81,14 @@ def _bare_project(pcb_src, into):
     for f in os.listdir(hw):                     # the upgrade's view settings
         if f.endswith(".kicad_prl"):
             os.remove(os.path.join(hw, f))
+    own = os.path.splitext(pcb_src)[0]
+    with open(os.path.join(root, "tracewright.json"), "w") as f:
+        json.dump({"schema": 1, "name": safe, "kicad_project": f"hardware/{safe}/{safe}.kicad_pro"}, f, indent=1)
+    if os.path.exists(own + ".kicad_dru"):
+        shutil.copy(own + ".kicad_dru", os.path.join(hw, safe + ".kicad_dru"))
+    if os.path.exists(own + ".kicad_pro"):
+        shutil.copy(own + ".kicad_pro", os.path.join(hw, safe + ".kicad_pro"))
+        return root
     pro = json.load(open(TEMPLATE_PRO))
     pro["meta"]["filename"] = safe + ".kicad_pro"
     classes = _legacy_classes(raw)
@@ -102,8 +110,6 @@ def _bare_project(pcb_src, into):
     ns["netclass_patterns"] = []
     with open(os.path.join(hw, safe + ".kicad_pro"), "w") as f:
         json.dump(pro, f, indent=2)
-    with open(os.path.join(root, "tracewright.json"), "w") as f:
-        json.dump({"schema": 1, "name": safe, "kicad_project": f"hardware/{safe}/{safe}.kicad_pro"}, f, indent=1)
     return root
 
 
