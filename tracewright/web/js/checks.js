@@ -128,7 +128,7 @@ export class ChecksPanel {
         h("span.sti." + key, key === "running" ? h("span.spinner", { style: { width: "14px", height: "14px" } }) : icon(ST_ICON[key] || "circle", 16)),
         h("span.t.ellipsis", c.title, key === "running" ? h("span.el.muted", this.elapsed()) : c.scope && !inRun ? h("span.scope", c.scope) : null),
         key === "na" ? h("span.badge.soft", "n/a") : key === "notrun" && c.new ? h("span.badge.soft", "new") : null,
-        c.waived && !inRun ? h("span.badge.soft", { title: "Findings waived with a reason (tracewright.json checks.waive)" }, `${c.waived} waived`) : null,
+        c.waived && !inRun ? h("span.badge.soft", { title: "Findings waived with a reason" }, `${c.waived} waived`) : null,
         nf && !inRun ? h("span.badge" + (worst ? "." + worst : ""), `${nf} finding${nf === 1 ? "" : "s"}`) : null,
         showGroup ? h("span.grp", c.group) : null, h("span.chev", icon("chevron-right", 14))),
       h("div.cb",
@@ -142,7 +142,7 @@ export class ChecksPanel {
         h("div.row", { style: { margin: "8px 4px 0" } },
           btn("play", "Run this check", { disabled: !!this.running._all, onclick: () => api(`/api/projects/${enc(this.pid)}/checks/run`, { body: { only: [c.id] } }).catch((e) => toast(e.message, "error")) }, "sm"),
           nf ? btn("check-check", "Select all", { onclick: () => { (c.findings || []).forEach((f, i) => this.sel.set(`${c.id}|${i}`, [c, f])); this.render(); } }, "sm ghost") : null,
-          h("span.grow"), h("span.cid", { "data-tip": "This check's name in tracewright.json and ./tw check" }, c.id))));
+          h("span.grow"), h("span.cid", { "data-tip": "This check's name in the settings file and on the command line" }, c.id))));
     return el;
   }
 

@@ -162,7 +162,7 @@ export class MakeView {
     for (const b of items) s.appendChild(h("div.mk-block", { "data-block": b.id },
       h("div.grow", h("b", b.name), h("div.mk-sub", `${b.parts} parts · ports ${b.ports.join(", ")}${b.from ? ` · from ${b.from.project}` : ""}`),
         b.description ? h("div.mk-desc", b.description) : null),
-      D.schematic ? h("button.btn.sm", { onclick: () => this.ws.ask(`Use the block "${b.name}" (${b.id}) from my block library in this design: read it (the blocks tool), draw its parts and connections into the schematic with its ports on this design's nets, keep its notes, and place its parts as it says.`) }, "Use in this design") : null,
+      D.schematic ? h("button.btn.sm", { onclick: () => this.ws.ask(`Use the block "${b.name}" (${b.id}) from my block library in this design: draw its parts and connections into the schematic with its ports on this design's nets, keep its notes, and place its parts as it says.`) }, "Use in this design") : null,
       h("button.tbtn", { "data-tip": "Remove it from the library", onclick: async () => {
         if (!(await confirmDialog({ title: `Remove ${b.name}?`, text: "It goes from the library; designs that used it keep their parts.", ok: "Remove", danger: true }))) return;
         try { await api(`/api/blocks/${enc(b.id)}`, { method: "DELETE" }); this.load(); } catch (e) { toast(e.message, "error"); }

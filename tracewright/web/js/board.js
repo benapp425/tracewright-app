@@ -209,7 +209,7 @@ export class BoardView {
   // No board yet: the floorplan from the start when there is one (still draggable), else a plain note.
   async showBanner() {
     const seq = (this.bannerSeq = (this.bannerSeq || 0) + 1);
-    const start = h("button.btn.primary", { onclick: () => this.ws.ask("Create the board from the schematic (sync_board), then lay it out as the floorplan says (./tw floorplan apply) or, without one, propose an outline, mounting holes and connector positions.") }, "Start the layout");
+    const start = h("button.btn.primary", { onclick: () => this.ws.ask("Create the board from the schematic, then lay it out as the floorplan says or, without one, propose an outline, mounting holes and connector positions.") }, "Start the layout");
     let cv = null;
     try { cv = await api(`/api/projects/${encodeURIComponent(this.pid)}/canvas`); } catch (e) { /* no canvas */ }
     if (seq !== this.bannerSeq) return;

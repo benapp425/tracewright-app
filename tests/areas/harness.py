@@ -370,3 +370,66 @@ def kicads_own_libraries_are_searched_and_read():
         assert "3 VI [power_in, left]" in r and "pitch 2.3 mm" in r and "Nope:Nothing: not in the libraries" in r, r
         rt.stop()
     asyncio.run(go())
+
+
+@test(needs=("kicad",))
+def parts_are_made_from_jlcs_drawing_and_from_a_land_pattern():
+    """A part KiCad has not: symbol and footprint from JLC's drawing (cached with the demo), or a footprint from numbers; KiCad
+    reads both, a chip resistor keeps KiCad's own, and wrong numbers are said."""
+    from tw import partmaker as M, kilib, env, kicad
+    from tw.sch import builder
+    p, _ = _demo()
+    r = M.from_jlc(p, "C6186")
+    assert r["symbol"] == "parts:AMS1117-3.3" and r["footprint"].startswith("parts:SOT-223-3") and r["fields"]["MPN"] == "AMS1117-3.3", r
+    s, f = kilib.symbol(p, r["symbol"]), kilib.footprint(p, r["footprint"])
+    assert {(q["n"], q["name"], q["side"]) for q in s["pins"]} == {("1", "GND", "bottom"), ("2", "VOUT", "right"), ("3", "VIN", "top"), ("4", "VOUT", "right")}, s
+    assert f["pads"] == 4 and f["pitch"] == 2.3 and f["courtyard"][0] > f["body"][0], f
+    assert M.from_jlc(p, "C11702")["footprint"] == "Resistor_SMD:R_0402_1005Metric"
+    u = M.from_jlc(p, "C3020560")                                      # a USB-C receptacle: slots, pegs, pads that share a net
+    uf = kilib.footprint(p, u["footprint"])
+    assert not u["notes"] and any(g["kind"] == "np_thru_hole" for g in uf["groups"]) and any(g["kind"] == "thru_hole" for g in uf["groups"]), (u, uf)
+    # from numbers: a QFN with rows given once, a pad in the middle whose paste comes in windows
+    rows = [{"n": 1, "to": 4, "x": -1.5, "y": -0.75, "step": [0, 0.5], "w": 0.6, "h": 0.25}, {"n": 5, "to": 8, "x": 1.5, "y": 0.75, "step": [0, -0.5], "w": 0.6, "h": 0.25},
+            {"n": 9, "x": 0, "y": 0, "w": 1.7, "h": 3.2}]
+    d = M.draw_footprint(p, "MY QFN-8", rows, body=[3, 3.4], descr="test")
+    text = open(d["path"]).read()
+    assert d["footprint"] == "parts:MY_QFN-8" and not d["notes"] and text.count('"F.Paste"') == 8 + 2 and '(pad "8" smd roundrect\n' in text.replace("\t", ""), d
+    q = kilib.footprint(p, d["footprint"])
+    assert q["pads"] == 9 and q["body"] == [3.0, 3.4], q
+    close = [{**x, "step": [0, 0.3]} if x.get("to") else x for x in rows]
+    assert "pads 1 and 2" in M.draw_footprint(p, "BAD", close)["notes"][0]
+    for bad, say in (([{"n": 1, "x": 0, "y": 0, "w": 100, "h": 40}], "mm, not mil"), ([{"n": 1, "x": 0, "y": 0, "w": 1, "h": 1, "drill": 0.95}], "thin a ring"), ([], "no pads")):
+        try:
+            M.draw_footprint(p, "X", bad)
+            raise SystemExit("drawn")
+        except M.NotDrawn as e:
+            assert say in str(e), e
+    # KiCad reads what was made, and a schematic script finds the symbol by the library's name
+    out = os.path.join(p.build, "fp")
+    os.makedirs(out, exist_ok=True)
+    k = env.kicad()["cli"]
+    import subprocess
+    x = subprocess.run([k, "fp", "export", "svg", "-o", out, os.path.join(p.hw, "lib", "parts.pretty")], capture_output=True, text=True)
+    assert x.returncode == 0 and len(os.listdir(out)) >= 4, x.stderr[-400:]
+    x = subprocess.run([k, "sym", "export", "svg", "-o", out, os.path.join(p.hw, "lib", "parts.kicad_sym")], capture_output=True, text=True)
+    assert x.returncode == 0, x.stderr[-400:]
+    cwd = os.getcwd()
+    os.chdir(p.root)
+    try:
+        assert len(builder.stock("parts", "AMS1117-3.3").pins) == 4
+    finally:
+        os.chdir(cwd)
+
+
+@test()
+def the_toolkits_calls_are_printed_from_the_code():
+    import contextlib, io
+    from tw import cli
+    def said(*a):
+        f = io.StringIO()
+        with contextlib.redirect_stdout(f):
+            assert cli.main(["api", *a]) == 0
+        return f.getvalue()
+    t = said("sch")
+    assert ".decouple(inst, pin, caps, rail, refs=None)" in t and "make_ic(" in t and "stock(lib, name)" in t and len(t) < 14000, len(t)
+    assert "smallest nearest" in said("sch", "decouple") and "partmaker" in said()

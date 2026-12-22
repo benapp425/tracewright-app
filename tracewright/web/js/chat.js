@@ -81,7 +81,10 @@ export function stepText(name, inp) {
     case "silk": return ["Tidied the silkscreen"];
     case "run_checks": return [inp.only ? `Ran checks: ${inp.only.join(", ")}` : "Ran all checks"];
     case "render": return [`Looked at the ${inp.what === "board" ? "board" : inp.what || "design"}${inp.sheet ? ` (${inp.sheet})` : ""}${inp.region ? ", zoomed in" : ""}`, arr(inp.layers).join(", ")];
-    case "parts": return [`Looked up parts: ${inp.query || ""}`];
+    case "parts": { const n = inp.mpn || inp.query || "a part";
+      return inp.action === "pages" ? [inp.find ? `Searched ${n}'s data sheet` : `Read ${n}'s data sheet`, inp.find ? arr(inp.find).join(", ") : [inp.read, inp.show].filter(Boolean).map((x) => `p. ${x}`).join(", ")]
+        : inp.action === "datasheet" ? [`Saved ${n}'s data sheet`] : inp.action === "pins" ? [`Recorded ${n}'s pin table`]
+          : inp.action === "card" ? [inp.card ? `Wrote ${n}'s data sheet card` : `Read ${n}'s data sheet card`] : [`Looked up parts: ${inp.query || ""}`]; }
     case "stage": return [`Stage ${inp.stage || ""}: ${inp.status || ""}`, inp.note];
     case "lessons": return [inp.action === "add" ? `Recorded a lesson: ${inp.title || ""}` : `Checked the lessons${inp.query ? ": " + inp.query : ""}`];
     case "snapshot": return ["Saved a checkpoint", inp.message];
@@ -105,7 +108,7 @@ export function stepText(name, inp) {
     case "simulate": return [`Simulated ${inp.label || inp.name || "a circuit"}`, arr(inp.probes).join(", ")];
     case "evidence": return [inp.action === "add" ? `Recorded evidence for ${inp.requirement || "a requirement"}` : inp.action === "remove" ? "Removed evidence" : "Read the requirements' evidence", inp.action === "add" ? inp.label : ""];
     case "waive": return [inp.action === "propose" ? `Proposed a waiver: ${inp.title || inp.key || ""}` : inp.action === "withdraw" ? "Withdrew a waiver" : "Read the waivers"];
-    case "library": return [inp.action === "use" ? `Used ${inp.id || "a part"} from your parts` : `Looked in your parts${inp.q ? ": " + inp.q : ""}`];
+    case "library": return inp.action === "make" ? [inp.code ? `Made ${inp.code} from JLC's drawing` : `Drew the footprint ${(inp.footprint || {}).name || ""}`] : inp.action === "kicad" ? [inp.id ? `Read ${inp.id} from KiCad's libraries` : `Searched KiCad's libraries: ${inp.q || ""}`] : [inp.action === "use" ? `Used ${inp.id || "a part"} from your parts` : `Looked in your parts${inp.q ? ": " + inp.q : ""}`];
     case "nets": return [inp.action === "declare" ? `Declared ${cut ? "nets" : plural(arr(inp.items).length, "net")}` : inp.action === "classes" ? (inp.apply ? "Wrote the net classes" : "Previewed the net classes") : `Read the nets${inp.net ? ": " + inp.net : inp.kind ? " (" + inp.kind + ")" : ""}`];
     case "review": return [inp.action === "resolve" ? `Resolved review flag ${inp.id || ""}` : inp.action === "add" ? "Added a review flag" : "Read review flags"];
     case "Bash": { const d = inp.description || fromCut(inp, "description"), raw = inp.command || fromCut(inp, "command"), c = shortCmd(raw);
@@ -483,13 +486,13 @@ export class Chat {
     if (p.start_phase) return;                       // planning: Claude asks, the plan beside the chat has the rest
     const acts = [];
     if (p.kind === "imported" || p.kind === "in_place") {
-      acts.push(["search", "Review design", "Review this design (skill import-review): summarise it, run every check, and tell me what is verified, what looks wrong, and what needs the built board. Don't change anything yet."]);
+      acts.push(["search", "Review design", "Review this design: summarise it, run every check, and tell me what is verified, what looks wrong, and what needs the built board. Don't change anything yet."]);
       acts.push(["package", "Prepare for JLC", "Get this design ready to order from JLCPCB with assembly: check the BOM has LCSC codes with stock, fit the CPL to JLC's footprints, check the fab rules, and tell me what's left."]);
     } else if (!p.has_sch || ((p.stages || []).find((s) => s.id === "brief") || {}).status === "active") {
       acts.push(["sparkles", "Start the design", "Start the design from the brief: ask me only what changes the design, then write docs/requirements.md."]);
       acts.push(["layers", "Propose an architecture", "Propose an architecture for this board: block diagram, power tree with currents, and the key parts (with JLC stock). Keep it simple."]);
     } else if (!p.has_pcb) {
-      acts.push(["circuit-board", "Start the layout", "Create the board from the schematic (sync_board), then propose an outline, mounting holes and connector positions before placing anything."]);
+      acts.push(["circuit-board", "Start the layout", "Create the board from the schematic, then propose an outline, mounting holes and connector positions before placing anything."]);
     } else {
       acts.push(["list-checks", "Run checks", "Run all the checks and explain the findings, most important first."]);
       acts.push(["move", "Place parts", "Place the parts in functional groups, one group at a time, explaining each step. Show me each group before moving on."]);

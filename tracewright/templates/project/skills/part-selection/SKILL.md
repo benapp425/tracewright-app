@@ -14,10 +14,11 @@ description: Choose parts that can be bought and assembled (JLC / LCSC), and ver
    it. From the data sheet, take the pin table (`parts` action pages with read: "9-12") and the recommended land
    pattern (show: "72", a picture) -- page numbers go in docs/parts.md.
 4. Footprint: look for it with `library` action kicad (q: "qfn 48 7x7 5.6"), then read its pads with id. KiCad stock if
-   its dimensions match the land pattern (pitch, pad size, pin 1, numbering
-   direction); otherwise draw it in the project library. Add the data sheet's layout keep-outs as rule areas in
-   the footprint.
-5. Symbol: KiCad stock if its pin numbers and names match the table; otherwise `make_ic` from the table.
+   its dimensions match the land pattern (pitch, pad size, pin 1, numbering direction). Otherwise `library` action make:
+   with the LCSC code, from JLC's own drawing of the part, or with `footprint`, from the land pattern's numbers. Either way
+   compare it with the land pattern, and add the data sheet's layout keep-outs as rule areas in the footprint.
+5. Symbol: KiCad stock if its pin numbers and names match the table; otherwise the one `make` drew, or `make_ic` from the
+   table.
 6. Write a project check (`design/checks/`) comparing the netlist pins to the data sheet table for each IC, with
    a planted-fault test.
 7. Record in docs/parts.md: MPN, LCSC, stock (date), data sheet, symbol/footprint source, how verified.

@@ -127,15 +127,32 @@ _LIBS = {}
 def _library(path):
     """A symbol library's symbols by name, parsed once: asking for rails that are not stock symbols (VDD_SOC) used to
     parse KiCad's whole power library each time, minutes on a board with many rails."""
-    if path not in _LIBS:
+    key = (path, os.path.getmtime(path))                          # the project's own library grows while a session runs
+    if key not in _LIBS:
         tree = sexp.parse(open(path, encoding="utf-8").read())
-        _LIBS[path] = {str(s[1]): s for s in findall(tree, "symbol")}
-    return _LIBS[path]
+        _LIBS[key] = {str(s[1]): s for s in findall(tree, "symbol")}
+    return _LIBS[key]
+
+
+def _symbol_file(lib):
+    """A library's file: a path, one of KiCad's own by name, else the project's ("parts": what was made for it)."""
+    if os.path.isabs(lib):
+        return lib
+    path = os.path.join(symbol_dir(), lib + ".kicad_sym")
+    if not os.path.exists(path):
+        from .. import env
+        try:
+            mine = os.path.join(env.project().hw, "lib", lib + ".kicad_sym")
+        except Exception:                                          # not in a project
+            mine = ""
+        if os.path.exists(mine):
+            return mine
+    return path
 
 
 def load_stock(libfile, name):
-    """Load a KiCad stock symbol, flattening 'extends'."""
-    path = libfile if os.path.isabs(libfile) else os.path.join(symbol_dir(), libfile + ".kicad_sym")
+    """Load a KiCad stock symbol (or one of the project's own library, by its name), flattening 'extends'."""
+    path = _symbol_file(libfile)
     syms = _library(path)
     s = copy.deepcopy(syms[name])
     ext = find(s, "extends")

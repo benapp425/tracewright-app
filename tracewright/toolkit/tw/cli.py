@@ -13,6 +13,8 @@
   outputs [--no-renders]     fab + docs outputs and the release zip
   parts search TEXT... | parts code C123...     JLC / LCSC lookups (cached in sourcing/cache)
   cpl [--write]              CPL against JLC's footprints; --write stores the corrections
+  api [MODULE] [NAME]        the toolkit's own calls with their arguments: api sch (drawing schematics), api board,
+                             api route.driver; with a name, its whole description (api sch decouple)
   sync                       update the board from the schematic (keeps placement and routing)
   place FILE.json            apply a placement [{ref, x, y, rot, side}] to the board
   route [--nets N...] [--engine grid|freerouting] [--clear]
@@ -48,6 +50,70 @@ def cmd_status(a):
         with open(f) as fh:
             res = json.load(fh)
         print(f"checks    {verdict(res)} ({res['counts']['error']} errors, {res['counts']['warning']} warnings) at {res['generated']}")
+
+
+def cmd_api(a):
+    """What a script can call: signatures and the first line of each description, read from the code itself."""
+    import importlib, inspect, pkgutil, re
+    import tw
+    if not a.module:
+        print("modules (./tw api MODULE for its calls):")
+        for m in pkgutil.iter_modules(tw.__path__):
+            if m.name in ("cli", "examples", "sim_worker"):
+                continue
+            try:
+                doc = (inspect.getdoc(importlib.import_module("tw." + m.name)) or "").split("\n\n")[0]
+            except Exception:
+                doc = ""
+            doc = " ".join(doc.split())
+            print(f"  {m.name:14} {doc[:150]}")
+        return 0
+    name = a.module.replace("tw.", "", 1)
+    mods = ["sch.auto", "sch.builder", "sch.kisch", "sch"] if name in ("sch", "schematic-script") else [name]
+
+    def lines(label, o, full):
+        try:
+            sig = re.sub(r"\bself,? ?", "", str(inspect.signature(o)), count=1)
+        except (TypeError, ValueError):
+            sig = "(...)"
+        doc = inspect.getdoc(o) or ""
+        if not full:
+            doc = re.sub(r"\s+", " ", doc.split("\n\n")[0])
+            if len(doc) > 260:                                 # as many whole sentences as fit
+                cut = max(doc.rfind(x, 60, 260) for x in (". ", "; ", ": "))
+                doc = doc[:cut + 1] if cut > 0 else doc[:257] + "..."
+        print(f"{label}{sig}" + ("\n    " + doc.replace("\n", "\n    ") if doc else ""))
+
+    found = 0
+    for m in mods:
+        try:
+            mod = importlib.import_module("tw." + m)
+        except ImportError as e:
+            print(f"no module {m}: {e}", file=sys.stderr)
+            return 1
+        if not a.name and len(mods) > 1:
+            print(f"\n# tw.{m}")
+        for n, o in vars(mod).items():
+            own = getattr(o, "__module__", None) == mod.__name__
+            if n.startswith("_") or not own or not (inspect.isfunction(o) or inspect.isclass(o)):
+                continue
+            meths = [(k, f) for k, f in vars(o).items() if inspect.isfunction(f) and not k.startswith("_")] if inspect.isclass(o) else []
+            if a.name:
+                hits = ([(n, o)] if n == a.name else []) + [(f"{n}.{k}", f) for k, f in meths if k == a.name]
+                for label, f in hits:
+                    lines(label, f, True)
+                    found += 1
+                continue
+            if inspect.isfunction(o) and not o.__doc__:
+                continue                                       # a helper: nothing to say about it
+            lines(("class " if inspect.isclass(o) else "") + n, o, False)
+            for k, f in meths:
+                if f.__doc__:
+                    lines(f"  .{k}", f, False)
+            found += 1
+    if not found:
+        print(f"nothing called {a.name} in {', '.join(mods)}" if a.name else f"no described calls in {name}", file=sys.stderr)
+        return 1
 
 
 def cmd_check(a):
@@ -603,6 +669,9 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="tw", description=f"Tracewright toolkit {__version__}")
     sub = ap.add_subparsers(dest="cmd")
     sub.add_parser("status")
+    ai = sub.add_parser("api", help="the toolkit's calls with their arguments, for scripts: api sch, api board, api sch decouple")
+    ai.add_argument("module", nargs="?")
+    ai.add_argument("name", nargs="?")
     c = sub.add_parser("check")
     c.add_argument("ids", nargs="*")
     c.add_argument("--list", action="store_true")

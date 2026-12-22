@@ -64,7 +64,7 @@ export class RevisionsView {
   renderOpen(b, r) {
     const n = r.items.length, left = r.items.filter((it) => it.status === "open").length, busy = this.ws.chat && this.ws.chat.busy;
     const work = btn("sparkles", left === n ? "Have Claude make the changes" : "Carry on with Claude", { disabled: busy || !left || undefined, "data-tip": busy ? "Claude is working" : null, onclick: () => this.ws.ask(
-      `Work through the change list for rev ${r.rev} (the revision tool). For each open item: find the cause in the schematic, the board or the data sheet, make the smallest change that cures it, check it, and close the item with its cause, the change and the parts touched. The rest of the board is known to work: leave it as it is. When the list is done, run all the checks and tell me what changed.`, true) }, left ? "primary" : "");
+      `Work through the change list for rev ${r.rev}. For each open item: find the cause in the schematic, the board or the data sheet, make the smallest change that cures it, check it, and close the item with its cause, the change and the parts touched. The rest of the board is known to work: leave it as it is. When the list is done, run all the checks and tell me what changed.`, true) }, left ? "primary" : "");
     const done = btn("check", `Finish rev ${r.rev}`, { onclick: async () => {
       const x = await this.post({ action: "finish" });
       if (x) { toast(`Rev ${x.rev} is finished: ${x.path}`, "ok"); this.load(); }

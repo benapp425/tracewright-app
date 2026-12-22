@@ -93,7 +93,7 @@ export class Inspector {
         toast(`${it.name} is in My parts`, "ok", 3500, { label: "Open", run: () => { location.hash = "#/library"; } });
         b.textContent = "In My parts";
       } catch (e) { toast(e.message, "error"); b.disabled = false; }
-    } }, icon("bookmark", 13), "Save to my library");
+    } }, icon("bookmark", 13), "Save to My parts");
     return b;
   }
 

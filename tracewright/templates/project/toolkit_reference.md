@@ -82,6 +82,8 @@ again over the same place it replaces the old one, and `"remove": true` takes it
 - `tw.pcb.client.apply(project, ops)` -- the board operations above (live into KiCad when it has the board open).
 - `tw.route.driver.route(project, nets=[...], on_progress=print)` -- the grid router. Its report
   (`build/route-report.json`) names what is left open and where, the crowded spots, and small pours it joined up again.
+- `tw.partmaker.from_jlc(p, "C6186")`, `tw.partmaker.draw_footprint(p, "NAME", pads, body=[w, h])` -- a symbol and footprint made for
+  the project, in its library "parts" (the `library` tool's `make` action does the same).
 - `tw.kilib.find(p, "qfn 48 7x7", "footprint")`, `tw.kilib.symbol(p, "Lib:Name")`, `tw.kilib.footprint(p, "Lib:Name")` --
   KiCad's own libraries searched and read (the `library` tool's `kicad` action does the same).
 - `tw.datasheets.page_text(pdf, [9, 10])`, `tw.datasheets.page_png(pdf, 62)` -- a page as text with its columns, or as a picture.

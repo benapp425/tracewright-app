@@ -75,7 +75,7 @@ export class BringUpView {
     if (!d.exists || !d.total) {
       el.appendChild(h("div.empty", h("div.eicon", icon("activity", 22)), h("h3", "No bring-up plan yet"),
         h("p", "The first power-on of a built board, step by step: what to measure, where to put the probe, and what a good board reads."),
-        btn("sparkles", "Write the plan", { onclick: () => this.ws.ask("Write the bring-up plan for this board with the bringup tool: unpowered checks first, then the first power-on with a current limit, each rail, then each interface, with the readings a good board gives and where to put the probe.") }, "primary")));
+        btn("sparkles", "Write the plan", { onclick: () => this.ws.ask("Write the bring-up plan for this board: unpowered checks first, then the first power-on with a current limit, each rail, then each interface, with the readings a good board gives and where to put the probe.") }, "primary")));
       return;
     }
     const steps = this.steps;
@@ -171,7 +171,7 @@ export class BringUpView {
 
   findOut(it, bad, r) {
     this.ws.ask(`Board ${this.d.current} failed a bring-up step.\nStep [${it.key}]: ${it.text}\n${bad.length ? bad.join("\n") : "It did not work."}${r.note ? `\nMy note: ${r.note}` : ""}\n` +
-      "Look at the readings so far (bringup results) and the schematic, tell me the most likely causes in two or three sentences, and add the measurements that tell them apart (bringup diagnose). Do not change the design yet.", true);
+      "Look at the readings so far and the schematic, tell me the most likely causes in two or three sentences, and add the measurements that tell them apart to the plan. Do not change the design yet.", true);
   }
 
   // the board, with what this step touches picked out: the parts it names, the pins of a net it reads
@@ -236,7 +236,7 @@ export class BringUpView {
       const it = this.steps.find((s) => s.key === key);
       if (it && it.for_) {
         const round = this.steps.filter((s) => s.for_ === it.for_);
-        if (round.every((s) => this.res(s).done) && !this.sent) { this.sent = it.for_; toast("All readings taken", "ok", 8000, { label: "Send them to Claude", run: () => this.ws.ask(`I have taken the readings for step [${it.for_}] on board ${this.d.current} (bringup results). What is the fault, and what do we do about it?`, true) }); }
+        if (round.every((s) => this.res(s).done) && !this.sent) { this.sent = it.for_; toast("All readings taken", "ok", 8000, { label: "Send them to Claude", run: () => this.ws.ask(`I have taken the readings for step [${it.for_}] on board ${this.d.current}. What is the fault, and what do we do about it?`, true) }); }
       }
       return r;
     } catch (e) { toast(e.message, "error"); return {}; }

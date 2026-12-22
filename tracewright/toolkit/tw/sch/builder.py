@@ -51,7 +51,8 @@ _STOCK = {}
 
 
 def stock(lib, name):
-    """A KiCad stock symbol ('Device', 'R'), cached; copied into the project library on write."""
+    """A KiCad stock symbol ('Device', 'R'), or one made for the project ('parts', 'DRV8323RSRGZR'), cached; copied into the
+    project library on write."""
     key = (lib, name)
     if key not in _STOCK:
         _STOCK[key] = kisch.load_stock(lib, name)

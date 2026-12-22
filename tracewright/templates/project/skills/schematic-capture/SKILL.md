@@ -12,7 +12,8 @@ divider, inductor, input and output capacitance, soft-start) and the page cited 
 only for a reason, and say the reason there. The layout example is what `place` and `arrange` keep to later.
 
 **New design** -- write `design/schematic.py` and let `tw.sch.auto` lay the sheets out (worked example:
-`tools/tw/examples/auto_demo.py`). Say what connects, grouped by function; place no coordinates:
+`tools/tw/examples/auto_demo.py`). `./tw api sch` prints every drawing call with its arguments, `./tw api sch decouple` one
+in full: no need to read the engine's source. Say what connects, grouped by function; place no coordinates:
 - `p = Page(d, sheet, base=100, catalog=CAT)`; `g = p.group("3.3 V REGULATOR")` (one titled block per function);
   `u = g.part("LDO", "U", ref="U1")` -- the group's main part; later parts go to its right. A single-row
   connector faces its circuit by itself (`face="auto"`: mirrored so its pins point right when it opens the group,
@@ -32,6 +33,8 @@ only for a reason, and say the reason there. The layout example is what `place` 
   The reasoning, numbers and data sheet references go in `why=` (or `g.why(part, text)` alone): the design notes,
   kept off the sheet, shown in the app beside the part. No paragraphs and no chapter references on the sheet. For a
   schematic that is not script-drawn, the `notes` tool adds them.
+- A part KiCad has no symbol or footprint for: `library` action make with its LCSC code puts both in the project's library
+  "parts" (compare the pins and pads with the data sheet), then `stock("parts", "<name>")` in the catalog.
 - A stock module symbol with every GPIO down one side (ESP32-C3-WROOM-02) crowds its LEDs, buttons and pull-ups out
   of their pins: draw it with `make_ic` from the data sheet's pin table instead, pins grouped by function on both sides
   with gaps (None) between the pins that carry parts.

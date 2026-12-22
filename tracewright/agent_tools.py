@@ -1581,13 +1581,42 @@ def tool_list(rt, app):
          "libraries; returns the symbol and footprint lib ids and the fields to put on the schematic symbol) | kicad -- KiCad's "
          "own libraries (and this project's), instead of listing or reading library files: with q and kind (symbol | footprint), "
          "every entry with all those words, like q \"terminal 5.08 1x03\"; with id (\"Lib:Name\"; several, comma between), a symbol's "
-         "pins with their names, types and sides, or a footprint's pads, pitch, body and courtyard in mm. Saving to My parts is "
-         "the user's: they do it from a part's card.",
-         {"type": "object", "properties": {"action": {"type": "string", "enum": ["search", "use", "kicad"]}, "q": {"type": "string"},
+         "pins with their names, types and sides, or a footprint's pads, pitch, body and courtyard in mm | make -- a part KiCad has "
+         "not: with code (its LCSC code; several, comma between), its symbol and footprint from JLC's own drawing of it, into the "
+         "project's library \"parts\"; or with footprint {name, descr, body: [w, h], pads: [{n, x, y, w, h, shape?: rect | round | "
+         "oval | circle, turn?, drill?: mm or [w, h], plated?}, or a row {n: 1, to: 8, x, y, step: [dx, dy], w, h}]}, one from the "
+         "data sheet's land pattern (mm from the part's middle, y down). The outline, courtyard, pin-1 mark and a large pad's "
+         "paste windows are drawn for you. Compare either with the data sheet before you use it. Saving to My parts is the "
+         "user's: they do it from a part's card.",
+         {"type": "object", "properties": {"action": {"type": "string", "enum": ["search", "use", "kicad", "make"]}, "q": {"type": "string"},
+                                           "code": {"type": "string"}, "footprint": {"type": "object"},
                                            "kind": {"type": "string", "enum": ["symbol", "footprint"]}, "n": {"type": "integer"},
                                            "id": {"type": "string"}}, "required": ["action"]})
     async def library_t(args):
         from . import library
+        if args["action"] == "make":
+            from tw import partmaker, kilib
+            from tw.jlc import LookupFailed
+            fp = args.get("footprint")
+            if not fp and not args.get("code"):
+                return _text("code: an LCSC code, or footprint: {name, pads, body}", error=True)
+            out, bad = [], 0
+            for code in ([c for c in re.split(r"[\s,]+", args["code"]) if c][:8] if args.get("code") else [None]):
+                try:
+                    r = await run(partmaker.from_jlc, p.tw, code) if code else \
+                        await run(partmaker.draw_footprint, p.tw, fp.get("name") or "", fp.get("pads"), fp.get("body"), fp.get("descr") or "", fp.get("tags") or "")
+                except (partmaker.NotDrawn, LookupFailed, KeyError, TypeError, ValueError) as e:
+                    out.append(f"{code or fp.get('name') or 'footprint'}: not made: {e}")
+                    bad += 1
+                    continue
+                if code:
+                    out.append(f"{code}: symbol {r.get('symbol') or 'none'}, footprint {r['footprint']}; " + "; ".join(f"{k} {v}" for k, v in r["fields"].items()))
+                for lib_id in (r["footprint"], r.get("symbol") or ""):
+                    if lib_id.startswith("parts:"):
+                        out.append(kilib.as_text(await run(kilib.footprint if lib_id == r["footprint"] else kilib.symbol, p.tw, lib_id)))
+                out += [f"  look at: {n}" for n in r["notes"]]
+            hub.emit("files")
+            return _text("\n".join(out), error=bool(bad) and bad == len(out))
         if args["action"] == "kicad":
             from tw import kilib
             if args.get("id"):

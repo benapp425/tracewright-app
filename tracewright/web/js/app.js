@@ -126,15 +126,16 @@ export function aboutDialog() {
 const GUIDE = [
   ["layout-grid", "Overview", "Where the design stands: its stages, what Claude did last, what needs you."],
   ["circuit-board", "Design", "The board, the schematic and the 3D model. On the board: Layers, Copper (a net at a time), Placement (why each part is where it is) and Routing (who routes each net, the router preset, fan-out, HDI, regions); the routing space shows where tracks fit."],
-  ["list", "Parts", "The BOM and its stock, the order for the fab, and Make: the BOM's health, test points, fab and assembly drawings, a panel, the enclosure fit, and your blocks."],
+  ["list", "Parts", "The BOM and its stock, the order for the fab, and the BOM's health."],
   ["list-checks", "Checks", "What the checks found, the sign-off against the requirements, and the design rules."],
   ["activity", "Simulate", "The board as laid out: voltage drop, return currents, heat, a net's edge and impedance, a rail's impedance, and circuits from the schematic in ngspice."],
+  ["wrench", "Bench", "Getting the board built and working: test points, drawings, a panel and the enclosure, then the first power-on step by step."],
   ["folder", "Project", "The documents, the files and the history (every change, with undo)."],
 ];
 
 export function guide() {
   modal({ title: "How Tracewright is laid out", icon: "book-open", cls: "guide", body: [
-    h("p.small.muted", "Claude works in the chat on the left; the design is on the right, in six places. Tell Claude what to do in plain words, or change things yourself: what you change, Claude sees."),
+    h("p.small.muted", "Claude works in the chat on the left; the design is on the right, in seven places. Tell Claude what to do in plain words, or change things yourself: what you change, Claude sees."),
     ...GUIDE.map(([ic, t, d]) => h("div.guide-row", h("div.gi", icon(ic, 16)), h("div", h("b", t), h("div.small", d)))),
     h("div.guide-tips", h("b", "Good to know"), h("ul",
       h("li", "Open the design in KiCad any time (Open in KiCad, top right): edits there come back here."),
