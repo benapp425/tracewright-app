@@ -458,14 +458,14 @@ class Sheet:
                            ["uuid", Q(uid())]])
 
     def block(self, x1, y1, x2, y2, title, color=None, tcolor=None, fill=None):
-        """A functional block: a thin unfilled box in the theme colour with its title centred at the top
-        in 2 mm text -- how professional KiCad schematics group a function (e.g. Raspberry Pi's CM5IO).
+        """A functional block: a thin unfilled box in the theme colour with its title at the top left in 2 mm text -- how
+        professional KiCad schematics group a function.
         `fill` / colours are only for callers that ask for them."""
         if fill:
             self.tint(x1, y1, x2, y2, fill, color or (0, 0, 0, 0), width=0, dash="solid")
         else:
             self.rect(x1, y1, x2, y2, color=color)
-        self.text(title, (snap((x1 + x2) / 2), snap(y1 + 3.81)), size=2.0, color=tcolor, justify="bottom")
+        self.text(title, (snap(x1 + 2.54), snap(y1 + 3.81)), size=2.0, bold=True, color=tcolor, justify="left bottom")
 
     # ---- symbols
     def add(self, lib, ref, value, at, rot=0, unit=1, footprint="", fields=None, dnp=False,

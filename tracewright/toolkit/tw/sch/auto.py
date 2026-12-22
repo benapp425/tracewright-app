@@ -27,7 +27,7 @@ than one sheet gets a global label, which tw.sch.finish() redraws in the project
 (.tracewright-nets.json) and finish() checks KiCad's netlist against it.
 """
 import copy, math, re
-from . import kisch
+from . import compose, kisch, wires
 from .kisch import snap, rot_vec
 from .. import font
 from .builder import stock, power as power_symbol
@@ -1779,9 +1779,14 @@ class Group:
             x0, y0, x1, y1 = inst.bbox() if inst else self.bbox()
         tb = _text_box(text, (0, 0))
         w, h = tb[2] - tb[0], tb[3] - tb[1]
+        # under the part first, then in the open beside or over it -- but never so that the note alone makes the block wider
+        gx0, gy0, gx1, gy1 = self.bbox()
         spots = [(x0, y1 + 3.81), (x1 + 3.81, y0), (x0 - w - 3.81, y0), (x0, y0 - h - 3.81)]
-        spots += [(x0 + dx, y1 + 3.81 + k * P) for k in range(1, 16) for dx in (0, -w / 2)]
+        spots += [(x0 + dx, y1 + 3.81 + k * P) for k in range(1, 16) for dx in (0, -w / 2, x1 - x0 - w)]
         spots += [(x1 + 3.81 + k * P, y0 + dy) for k in range(1, 16) for dy in (0, P * 2)]
+        room = max(gx1, gx0 + w)
+        spots = [s for s in spots if s[0] + w <= room + 0.01 and s[0] >= gx0 - 0.01] + \
+                [(gx, gy1 + 3.81 + k * P) for k in range(0, 3) for gx in (x0, gx0)] + spots
         for sx, sy in spots:
             at = (snap(sx), snap(sy))
             box = _text_box(text, at)
@@ -1874,71 +1879,55 @@ class Page:
         self.groups.append(g)
         return g
 
-    def layout(self, margin=15.24, gap=10.16):
-        """Place the groups on the sheet in reading order, each in its titled block (wide enough for its
-        title): every block goes to the highest, then leftmost, spot where it fits (beside the blocks
-        above, or in the room under a short one), clear of the title block in the corner; the sheet
-        grows to A3, then A2, only when they do not fit."""
+    def layout(self, margin=15.24, gap=7.62, quiet=False):
+        """Place the groups on the sheet in the order the signals flow, each in its titled block: in rows that fill the
+        page, the blocks of a row as tall as each other (compose.page), clear of the title block in the corner, on the
+        smallest sheet that holds them."""
         import time as _time
         t0 = _time.time()
         for g in self.groups:
             g.finish()
-        pads = (6.35, 10.16, 6.35, 6.35)             # left, top (the title), right, bottom
+        pads = (5.08, 8.89, 5.08, 5.08)              # left, top (the title), right, bottom
         dims = []
         for g in self.groups:
             x0, y0, x1, y1 = g.bbox()
             w = max(x1 - x0 + pads[0] + pads[2], len(g.title) * 2.0 * 0.95 + 10.16)
             dims.append((x0, y0, w, y1 - y0 + pads[1] + pads[3], x1 - x0))
-        order = [self.sheet.paper] + [p for p in ("A4", "A3", "A2") if p != self.sheet.paper and
-                                      self.SIZES[p][0] >= self.SIZES.get(self.sheet.paper, (0, 0))[0]]
-        spots = None
         cols = self._flow_columns() if self.conv.get("layout", "flow") == "flow" else None
-        for paper in order:
-            W, H = self.SIZES.get(paper, self.SIZES["A4"])
-            if cols:                                    # signal flow: inputs left, outputs right, in columns
-                spots = self._pack_columns(dims, cols, W, H, margin, gap)
-                flat = [i for c in cols for i in c]
-                sub = self._pack([dims[i] for i in flat], W, H, margin, gap)
-                rows = None
-                if sub is not None:                     # rows, in the flow's order
-                    rows = [None] * len(dims)
-                    for i, s_ in zip(flat, sub):
-                        rows[i] = s_
-
-                def area(sp):
-                    return (max(x + dims[i][2] for i, (x, y) in enumerate(sp)) - margin) * \
-                           (max(y + dims[i][3] for i, (x, y) in enumerate(sp)) - margin)
-                # columns only when they are about as compact as rows: a tall column on a wide sheet reads worse
-                if spots is not None and rows is not None and area(spots) > COLUMNS_AREA * area(rows):
-                    spots = None
-                self.flow_columns = spots is not None
-                if spots is None:
-                    spots = rows
-            else:
-                spots = self._pack(dims, W, H, margin, gap)
-            if spots is not None:
+        self.flow_columns = cols is not None
+        flat = [i for c in cols for i in c] if cols else list(range(len(dims)))       # signal flow: what comes in first
+        self.placed, got = [], None
+        for paper in ("A4", "A3", "A2"):                 # the smallest sheet that holds it
+            W, H = self.SIZES[paper]
+            got = compose.page([(dims[i][2], dims[i][3]) for i in flat], W, H, margin, gap) if dims else {"rects": []}
+            if got:
                 self.sheet.paper = paper
                 break
-        if spots is None:                               # too much for A2 as well: rows, running off the bottom
+        if got:
+            rects = [None] * len(dims)
+            for i, r in zip(flat, got["rects"]):
+                rects[i] = r
+        else:                                           # too much for A2 as well: rows, running off the bottom
             W, H = self.SIZES["A2"]
-            spots, x, y, row_h = [], margin, margin, 0
+            rects, x, y, row_h = [], margin, margin, 0
             for (_, _, w, h, _) in dims:
                 if x + w > W - margin and x > margin:
                     x, y, row_h = margin, y + row_h + gap, 0
-                spots.append((x, y))
+                rects.append((x, y, x + w, y + h))
                 x += w + gap
                 row_h = max(row_h, h)
             self.sheet.paper = "A2"
-        self.placed = []
-        for g, (gx0, gy0, w, h, cw), (x, y) in zip(self.groups, dims, spots):
-            ox = x + pads[0] - gx0 + (w - pads[0] - pads[2] - cw) / 2      # content centred in a block widened for its title
-            oy = y + pads[1] - gy0
+        for g, (gx0, gy0, w, h, cw), (x0, y0, x1, y1) in zip(self.groups, dims, rects):
+            x0, y0, x1, y1 = snap(x0), snap(y0), snap(x1), snap(y1)
+            ch = h - pads[1] - pads[3]
+            ox = x0 + (x1 - x0 - cw) / 2 - gx0              # the drawing in the middle of its block, under the title
+            oy = y0 + pads[1] + (y1 - y0 - pads[1] - pads[3] - ch) / 2 - gy0
             ox, oy = round(ox / P) * P, round(oy / P) * P
-            self.placed.append((g, (ox, oy), (snap(x), snap(y), snap(x + w), snap(y + h))))
+            self.placed.append((g, (ox, oy), (x0, y0, x1, y1)))
         from . import progress
-        how = "" if not cols else (" in " + str(len(cols)) + " columns of signal flow" if self.flow_columns else
-                                   ", in the flow's order (its columns did not fit)")
-        progress(f"laid out {self.sheet.filename}: {_time.time() - t0:.1f} s, {len(self.crowded)} crowded spots, "
+        how = f" in {got['rows']} row{'s' if got['rows'] != 1 else ''}" if got and got.get("rows") else ""
+        if not quiet:
+          progress(f"laid out {self.sheet.filename}: {_time.time() - t0:.1f} s, {len(self.crowded)} crowded spots, "
                  f"{self.sheet.paper}{how}")
         return self
 
@@ -2113,8 +2102,12 @@ class Page:
         if self.placed is None:
             self.layout()
         sh = self.sheet
-        for g, _, _ in self.placed:                       # labels a short wire can replace, now the sheets' nets are known
+        lines = 0
+        for g in self.groups:                             # names a line can replace, now the sheets' nets are known
             g.join_labels(global_nets)
+            lines += wires.wire_nets(g, global_nets)
+        if lines:
+            self.layout(quiet=True)                         # the blocks grew with their lines
         final = self._label_kinds(global_nets, supplies_here)
         for gi, (g, (ox, oy), (x0, y0, x1, y1)) in enumerate(self.placed):
             sh.block(x0, y0, x1, y1, g.title)

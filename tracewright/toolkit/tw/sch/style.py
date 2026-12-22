@@ -901,6 +901,57 @@ def _settle_flags(d, planned, rep):
         _bus_label_on_child(d, e["p"], e["name"], [g], rep, shape=_shape(e["lb"]["shape"]))
 
 
+def _bus_beside(doc, text, members, obstacles, placed, shape):
+    """The bundle drawn the way a person draws it: a bus standing beside the members' names, each name's wire run on to it
+    with a slanted entry, the bus's own label at its top. For the longest run of members one under the other on one side
+    of a part, where there is room; members elsewhere on the page keep their names. True when drawn."""
+    cols = {}
+    for lb in doc.labels:
+        r = int(round(lb["rot"])) % 360
+        if r in (0, 180):
+            cols.setdefault((lb["pt"][0], r), []).append(lb)
+    runs = []
+    for (x, r), lbs in cols.items():
+        cur = []
+        for lb in sorted(lbs, key=lambda q: q["pt"][1]) + [None]:
+            if lb is not None and lb["text"] in members and lb["text"] not in [q["text"] for q in cur] and \
+                    (not cur or lb["pt"][1] - cur[-1]["pt"][1] <= 4 * PITCH * 2):
+                cur.append(lb)
+                continue
+            if len(cur) >= 3:
+                runs.append((len(cur), x, r, cur))
+            cur = [lb] if lb is not None and lb["text"] in members else []
+    step = round(2.54 * MM)
+    for n, x, r, run in sorted(runs, key=lambda q: -q[0]):
+        s = 1 if r == 0 else -1
+        reach = max(_text_w(lb["text"]) for lb in run)
+        for more in (1, 2, 3):
+            xb = x + s * (-(-(reach + step) // step) * step + more * step)
+            top = run[0]["pt"][1] - step
+            end = (xb + s * step, top)
+            area = (min(x, xb) + 1, top - MM // 2, max(x, xb) + MM, run[-1]["pt"][1] + MM // 2) if s > 0 else \
+                   (xb - MM, top - MM // 2, x - 1, run[-1]["pt"][1] + MM // 2)
+            mine = [_label_box("label", lb["text"], lb["pt"], r) for lb in run]
+            box = _label_box("hierarchical_label", text, end, r)
+            others = [o for o in obstacles if not any(_overlaps(o, m, -MM // 4) and o[2] - o[0] <= m[2] - m[0] + 4 * MM and
+                                                      o[3] - o[1] <= 4 * MM for m in mine)]
+            if any(_overlaps(area, o, 0) or _overlaps(box, o) for o in others):
+                continue
+            for lb in run:
+                px, py = lb["pt"]
+                a = (xb - s * step, py)
+                doc.adds.append(_wire((px, py), a))
+                doc.adds.append(f'(bus_entry (at {_mm(a[0])} {_mm(a[1])}) (size {_mm(s * step)} {_mm(-step)}) '
+                                f'(stroke (width 0) (type default)) (uuid {_q(_uid())}))')
+            if n > 1:
+                doc.adds.append(_bus((xb, top), (xb, run[-1]["pt"][1] - step)))
+            doc.adds.append(_bus((xb, top), end))
+            doc.adds.append(_label("hierarchical_label", text, end, r, shape))
+            placed += [box, area]
+            return True
+    return False
+
+
 def _bus_label_on_child(d, path, text, members, rep, shape="bidirectional"):
     """One hierarchical label on a sheet, on a short stub (a bus for a bundle's {ALIAS}, a wire for one signal), in the
     first clear spot beside the labels of its members (right of them, then below), else anywhere clear on the page."""
@@ -923,6 +974,8 @@ def _bus_label_on_child(d, path, text, members, rep, shape="bidirectional"):
         x1, y1 = max(p[0] for p in mine), max(p[1] for p in mine)
     else:
         x0 = y0 = x1 = y1 = round(25.4 * MM)
+    if text.startswith("{") and _bus_beside(doc, text, members, obstacles, placed, shape):
+        return
     stub = round(5.08 * MM)
     starts = [(x1 + round((15.24 + 2.54 * k) * MM), y0 + j * PITCH) for k in range(0, 30, 2) for j in range(0, 40)]
     starts += [(x0 + k * PITCH, y1 + round(7.62 * MM) + j * PITCH) for j in range(0, 30) for k in range(0, 40, 2)]
