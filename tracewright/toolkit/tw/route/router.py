@@ -1119,10 +1119,11 @@ class Router:
         self._on_grid = {k: kept[k] if k in kept else (r, self._windows(r)) for k, r in now.items()}
 
     def blockers(self, net, prof, sources, targets, fcu_factor=1.0, penalty=60.0, margin=None, include_fixed=False,
-                 layers=None, allow_vias=True):
+                 layers=None, allow_vias=True, cell_cost=None):
         """Which routed nets stand in the way of this connection? Route on the fixed copper only, with
         a penalty for cells taken by routed nets, and return the nets owning those cells. layers: only these
-        routing layers (a route kept to one layer asks who is in its way there)."""
+        routing layers (a route kept to one layer asks who is in its way there). cell_cost: the way it would like to go (a
+        pair's half beside the other)."""
         B = self.B
         if not sources or not targets:
             return None
@@ -1139,7 +1140,7 @@ class Router:
                     lt_d[li] = 1                         # nothing there counts as in the way
         cc = np.zeros(len(B.layers) * B.N, dtype=np.float32)
         cut = lambda a: a.reshape(len(B.layers), B.ny, B.nx)[:, j0:j1 + 1, i0:i1 + 1]
-        cut(cc)[...] = (cut(lt_d) == 0) * np.float32(penalty)
+        cut(cc)[...] = (cut(lt_d) == 0) * np.float32(penalty) + (cut(cell_cost) if cell_cost is not None else 0.0)
         hw, mx = self.hweight, self.max_expand          # a rough answer is enough here: weighted, bigger budget
         self.hweight, self.max_expand = max(1.2, hw), 4 * mx
         try:

@@ -17,6 +17,8 @@ sourcing/cache/
 .tracewright/timelapse/
 .tracewright/python
 .tracewright/history.git/
+.tracewright/working.lock
+.tracewright/resume.json
 # KiCad
 *-backups/
 *.kicad_prl
@@ -26,7 +28,7 @@ fp-info-cache
 # Python
 __pycache__/
 *.pyc
-tools/tw/route/libastar.so
+tools/tw/**/lib*.so
 """
 
 LAUNCHER_SH = """#!/bin/sh

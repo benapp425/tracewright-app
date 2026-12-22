@@ -272,6 +272,8 @@ def make_app():
             raise
         except KeyError as e:
             return err(f"not found: {e}", 404)
+        except Elsewhere as e:
+            return err(str(e), 409)
         except Exception as e:
             app.log(traceback.format_exc())
             return err(f"{type(e).__name__}: {e}", 500)

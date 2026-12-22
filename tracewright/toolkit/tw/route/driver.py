@@ -1464,7 +1464,23 @@ class GridRoute:
                 again.append(net)
         if again:
             self.log(f"  {len(again)} nets still sharing copper: ripped and routed again on what is free")
-        for net in sorted(again, key=lambda n: len(conf[n])):
+        for net in [n for n in again if n in pairs]:             # a pair's halves together, while there is room for two: one laid,
+            mate = pairs[net]                                    # the other beside it, whichever way round that works
+            if net not in again or mate not in by_net:
+                continue
+            for a, b in ((net, mate), (mate, net)):
+                Rt.rip([a, b])
+                Rt.rebuild()
+                if self.route_job(by_net[a]) is None and self._beside(b, a, by_net) is None:
+                    again = [n for n in again if n not in (net, mate)]
+                    failed.pop(net, None)
+                    failed.pop(mate, None)
+                    break
+            else:
+                again = [n for n in again if n not in (net, mate)] + [net, mate]
+                Rt.rip([net, mate])
+                Rt.rebuild()
+        for net in sorted(again, key=lambda n: len(conf.get(n, ()))):
             fail = None
             if net in pairs and self._beside(net, pairs[net], by_net) is None:
                 failed.pop(net, None)
@@ -2512,6 +2528,15 @@ class GridRoute:
                 c = min(self.coupling(a, b), self.coupling(b, a))
                 if c > (best[0] if best else c0 + 0.05) and nv(a, b) <= v0 + (1 if c0 < 0.4 else 0):
                     best = (c, list(Rt.routes), first, second)
+            if (best[0] if best else c0) < COUPLED:          # no room for the two side by side: the tracks in the way move over
+                for first, second in ((a, b), (b, a)):
+                    Rt.routes = list(start)
+                    Rt.rebuild()
+                    if self._room_for_pair(first, second, by_net, pairs):
+                        c = min(self.coupling(a, b), self.coupling(b, a))
+                        if c > max(COUPLED - 0.1, best[0] if best else 0.0) and nv(a, b) <= v0 + 2:
+                            best = (c, list(Rt.routes), first, second)
+                            break
             Rt.routes = best[1] if best else start
             Rt.rebuild()
             if best:
@@ -2522,6 +2547,34 @@ class GridRoute:
                     recs = [r for r in Rt.routes if r["net"] == net and not r.get("fixed")]
                     self._emit("straightened", net, {"segments": [s for r in recs for s in r["segments"]], "vias": [v for r in recs for v in r["vias"]]})
         return n
+
+    def _room_for_pair(self, first, second, by_net, pairs):
+        """Both halves of a pair laid again, `second` beside `first`, and the nets that stand where it wants to go moved out of
+        its way and laid again round it: all of it or nothing (the caller puts the routes back). One at a time those nets
+        were there first; a person gives the pair its channel and moves them."""
+        Rt = self.Rt
+        Rt.rip([first, second])
+        Rt.rebuild()
+        if self.route_job(by_net[first]) is not None:
+            return False
+        job = by_net[second]
+        cc = self.corridor(second, first, job.prof)
+        isl = islands(self.B, Rt, second, job.pads, self.dump, ports=self.ports.get(second), prof=job.prof)
+        if cc is None or len(isl) < 2:
+            return False
+        who, tree = set(), list(isl[0][0])
+        for g in isl[1:]:
+            who |= Rt.blockers(second, job.prof, tree, g[0], penalty=15.0, cell_cost=cc, layers=self.layers_of(first)) or set()
+            tree += g[0]
+        who -= {second}
+        fixed = set(pairs) | getattr(self, "bus_nets", set()) | set(self.ports)
+        if not who or len(who) > 6 or any(w not in by_net or w in fixed for w in who):
+            return False
+        Rt.rip(sorted(who))
+        Rt.rebuild()
+        if self.route_job(job, cell_cost=cc, layers=self.layers_of(first)) is not None:
+            return False
+        return all(self.route_job(by_net[w]) is None for w in sorted(who, key=lambda w: by_net[w].key))
 
     def _cl_of(self, net):
         """The clearance the net's copper keeps from other nets' (its class's, and the board's rule for the class)."""

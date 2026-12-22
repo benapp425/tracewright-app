@@ -139,6 +139,10 @@ class Session:
         return out
 
 
+class Elsewhere(RuntimeError):
+    """Another copy of Tracewright has a turn running on this project."""
+
+
 class AgentManager:
     """Per project: the sessions index, the connected client, the running turn, pending permissions."""
 
@@ -544,7 +548,7 @@ class AgentManager:
         if self.busy:
             raise RuntimeError("Claude is still working on the last message (interrupt it first)")
         if not self._claim():
-            raise RuntimeError("Another copy of Tracewright is working on this project. Wait for it to finish, or stop it there.")
+            raise Elsewhere("Another copy of Tracewright is working on this project. Wait for it to finish, or stop it there.")
         if by is None:
             self.cancel_wait()
         self._drop_steers()

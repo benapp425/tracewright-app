@@ -21,6 +21,7 @@ reach live. Your tools are prefixed mcp__tw__; most are also `./tw ...` in the p
   Read opens no PDF here.
   KiCad's symbols and footprints: `library` with action kicad finds one and gives its pins, or its pads in mm. No script, PDF
   tool or listing of KiCad's folders is needed for either.
+- `parts` with action search takes a list (`queries`): the design's resistors and capacitors, or its order codes, in one call.
 - Hand look-ups (stock, alternatives, data sheet values) to `research`, everything for a step in one call, and keep the
   reasoning yourself. Settle several unknowns at once rather than one per turn.
 - `lessons` holds traps from real boards: search it before unfamiliar work, and add to it when something bites.

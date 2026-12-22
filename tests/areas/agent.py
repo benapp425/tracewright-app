@@ -172,6 +172,49 @@ def agent_status_tool():
     asyncio.run(go())
 
 
+@test()
+def looking_a_whole_list_of_parts_up_at_once():
+    """The parts tool takes a list: for each line the best few in stock, Basic first, an order code itself whatever its
+    stock; one that does not answer does not lose the rest. The canvas asked without data shows a section and empties
+    nothing."""
+    from tracewright.server import App
+    from tracewright.projects import ProjectStore
+    from tracewright import agent_tools, canvas
+    from tw import jlc
+    pid = ProjectStore().import_copy(FIXTURE, "Lists demo").id
+    it = lambda code, lib, stock: {"lcsc": code, "mpn": "M" + code, "brand": "B", "package": "0402", "jlc_stock": stock, "lib": lib, "price_1": 0.01, "describe": "x"}
+    shelf = {"0402 100nF": [it("C9", "Extended", 500), it("C1", "Basic", 0), it("C2", "Basic", 900), it("C3", "Extended", 20), it("C4", "Extended", 7)],
+             "C77": [it("C77", "Extended", 0), it("C770", "Basic", 5)], "unobtainium": []}
+    old = jlc.Parts.search
+
+    def search(self, q, n=25, refresh=False):
+        if q not in shelf:
+            raise jlc.LookupFailed("no answer")
+        return {"items": shelf[q], "_utc": "now"}
+    jlc.Parts.search = search
+
+    async def go():
+        app = App()
+        rt = app.rt(pid)
+        try:
+            T = {t.name: t.handler for t in agent_tools.tool_list(rt, app)}
+            t = (await T["parts"]({"action": "search", "queries": ["0402 100nF", "C77", "unobtainium", "lost", "C77"]}))["content"][0]["text"]
+            await T["canvas"]({"section": "parts", "data": {"items": [{"role": "MCU", "mpn": "ATtiny85", "lcsc": "C89852"}]}})
+            seen = (await T["canvas"]({"section": "parts"}))["content"][0]["text"]
+            await T["canvas"]({"section": "parts", "data": {}})
+            return t, seen, canvas.load(rt.p.root)["parts"]["items"]
+        finally:
+            rt.stop()
+    try:
+        t, seen, left = asyncio.run(go())
+    finally:
+        jlc.Parts.search = old
+    first = t.split("C77:")[0]
+    assert [c for c in ("C2 ", "C9 ", "C3 ") if c in first] and first.index("C2 ") < first.index("C9 ") < first.index("C3 ") and "C1 " not in first and "C4 " not in first, t
+    assert t.count("C77:") == 1 and "MC77 " in t and "C770" not in t and "nothing in stock" in t and "lost: could not look it up" in t, t
+    assert "ATtiny85" in seen and len(left) == 1, (seen, left)
+
+
 @test(needs=("kicad",))
 def agent_options_reach_the_cli():
     """The Agent SDK JSON-encodes the MCP server config into the Claude CLI command line: a Python

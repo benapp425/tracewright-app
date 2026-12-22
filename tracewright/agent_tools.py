@@ -1291,7 +1291,8 @@ def tool_list(rt, app):
     # ------------------------------------------------------------------ parts, stages, lessons, history
     @reg("parts", "JLC / LCSC lookups (cached with the query date) and the project's data sheet library "
          "(docs/datasheets). action: search (query text: MPN or description; returns LCSC code, package, JLC stock, "
-         "Basic/Extended, price) | detail (query: an LCSC code; LCSC stock, parameters, data sheet link) | datasheet "
+         "Basic/Extended, price; queries: a list of them, looked up together -- a design's whole set of resistors and capacitors "
+         "(\"0402 100nF 16V X7R\", \"0402 10k 1%\") or LCSC codes to check -- the best few in stock for each, Basic first) | detail (query: an LCSC code; LCSC stock, parameters, data sheet link) | datasheet "
          "(query: an LCSC code; mpn: its part number) -- save its data sheet into the project | pins (mpn, query: its LCSC code if it has one, pins: {number: name} from the data sheet's pin table, "
          "source: the table and page) -- record the part's pinout as its data sheet gives it; the pinout check trusts "
          "it over the parts library's | pages (mpn or query: the part) -- its saved data sheet: on its own, where the typical "
@@ -1306,6 +1307,7 @@ def tool_list(rt, app):
          "Each number is looked for on the page you give.",
          {"type": "object", "properties": {"action": {"type": "string", "enum": ["search", "detail", "datasheet", "pins", "pages", "card"]},
                                            "query": {"type": "string"}, "n": {"type": "integer"}, "mpn": {"type": "string"},
+                                           "queries": {"type": "array", "items": {"type": "string"}},
                                            "pins": {"type": "object"}, "source": {"type": "string"}, "card": {"type": "object"},
                                            "find": {"type": "array", "items": {"type": "string"}},
                                            "read": {"type": "string", "description": "pages: which to read as text, like \"9-12, 40\""},
@@ -1383,12 +1385,34 @@ def tool_list(rt, app):
                 return _text(f"no data sheet saved for {code or args.get('mpn')}: {e}", error=True)
             hub.emit("datasheets")
             return _text(f"saved {f}. Its pages: action pages with read (text), show (pictures) or find (words).")
+        row = lambda it: (f"{it.get('lcsc')}  {it.get('mpn')}  {it.get('brand')}  {it.get('package')}  JLC stock {it.get('jlc_stock')}  "
+                          f"{it.get('lib')}  ${it.get('price_1')}  {(it.get('describe') or '')[:90]}")
+        if args["action"] == "search" and args.get("queries"):
+            qs = list(dict.fromkeys(str(q).strip() for q in args["queries"] if str(q).strip()))[:60]
+            few, gate = int(args.get("n") or 3), asyncio.Semaphore(4)
+
+            async def one(q):
+                async with gate:
+                    try:
+                        return (await run(P.search, q, 25))["items"]
+                    except Exception as e:                    # one that did not answer does not lose the rest
+                        return f"could not look it up: {e}"
+            got = await asyncio.gather(*(one(q) for q in qs))
+            out = []
+            for q, items in zip(qs, got):
+                if isinstance(items, str):
+                    out.append(f"{q}: {items}")
+                    continue
+                exact = [it for it in items if str(it.get("lcsc") or "").upper() == q.upper()]      # an LCSC code: that part, in stock or not
+                best = exact or sorted((it for it in items if (it.get("jlc_stock") or 0) > 0),
+                                       key=lambda it: 0 if str(it.get("lib")).lower().startswith("basic") else 1)[:few]
+                out.append(f"{q}:\n" + ("\n".join("  " + row(it) for it in best) if best else "  nothing in stock at JLC"))
+            return _text("\n".join(out))
         if not args.get("query"):
             return _text("query: what to look up", error=True)
         if args["action"] == "search":
             r = await run(P.search, args["query"], 25)
-            rows = [f"{it.get('lcsc')}  {it.get('mpn')}  {it.get('brand')}  {it.get('package')}  JLC stock {it.get('jlc_stock')}  "
-                    f"{it.get('lib')}  ${it.get('price_1')}  {(it.get('describe') or '')[:90]}" for it in r["items"][:args.get("n", 12)]]
+            rows = [row(it) for it in r["items"][:args.get("n", 12)]]
             return _text(f"JLC search '{args['query']}' (queried {r['_utc']}):\n" + ("\n".join(rows) or "no results"))
         r = await run(P.detail, args["query"])
         return _text(_json(r))
@@ -1905,11 +1929,16 @@ def tool_list(rt, app):
          "qty, why}]} -- the key parts (with LCSC codes; the app shows their stock and price). proposal: when the user "
          "asks you to suggest a layout -- {moves: [{id, x, y (a block, hole or keep-out) | edge, at (a connector), rot?, "
          "why: a few words}], replies: [{note: its number, text, outcome: followed | declined}], summary} -- drawn as "
-         "ghosts for them to accept all, some or none; reply to every note they gave; locked items cannot move.",
+         "ghosts for them to accept all, some or none; reply to every note they gave; locked items cannot move. Without data: the "
+         "section as it stands, nothing changed.",
          {"type": "object", "properties": {"section": {"type": "string", "enum": ["requirements", "diagram", "connectors", "floorplan", "parts", "proposal"]},
-                                           "data": {"type": "object"}}, "required": ["section", "data"]})
+                                           "data": {"type": "object"}}, "required": ["section"]})
     async def canvas_tool(args):
         from . import canvas as cvs
+        if not args.get("data") and args["section"] in ("requirements", "diagram", "connectors", "floorplan", "parts", "proposal"):
+            # asked to see it: a section is never emptied by accident
+            sec = (await run(cvs.load, p.root)).get(args["section"])
+            return _text(_json(sec) if sec else f"{args['section']}: nothing there yet")
         if args["section"] == "proposal":
             try:
                 cv = await run(cvs.propose, p.root, args.get("data") or {})
