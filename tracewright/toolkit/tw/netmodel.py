@@ -441,16 +441,19 @@ def suggest_classes(model, board, rise_c=10.0, min_w=0.2, clearance=0.2, pro=Non
     return classes, assign
 
 
+GENEROUS = ("track_width", "clearance", "via_diameter", "via_drill")      # settings where more is the safer value
+
+
 def apply_classes(pro_path, classes, assign):
     """Write the classes and their net patterns into the .kicad_pro (existing classes of the same name are
-    updated, others kept; a pattern that already names the net is replaced). Returns what changed."""
+    updated but never made narrower, others kept; a pattern that already names the net is replaced). Returns what changed."""
     with open(pro_path) as f:
         data = json.load(f)
     ns = data.setdefault("net_settings", {})
     have = ns.setdefault("classes", [])
     by = {c.get("name"): c for c in have}
     base = dict(by.get("Default") or {})
-    changed = []
+    changed, kept = [], {n: [] for n in by if n}
     for name, spec in classes.items():
         c = by.get(name)
         if c is None:
@@ -461,6 +464,9 @@ def apply_classes(pro_path, classes, assign):
             changed.append(f"class {name}")
         for k, v in spec.items():
             if k.startswith("_"):                        # notes for the reader, not KiCad settings
+                continue
+            if name in kept and k in GENEROUS and float(c.get(k) or 0) > float(v or 0):
+                kept[name].append(f"{k} {c[k]:g}")        # the project asks for more than the currents need: its rule stays
                 continue
             if c.get(k) != v:
                 c[k] = v
@@ -477,4 +483,4 @@ def apply_classes(pro_path, classes, assign):
     with open(pro_path, "w") as f:
         json.dump(data, f, indent=2)
         f.write("\n")
-    return changed
+    return changed + [f"class {n} keeps its {', '.join(k)} (more than the declared currents need)" for n, k in kept.items() if k]

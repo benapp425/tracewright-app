@@ -1,4 +1,4 @@
-// Parts > Make: getting the board built. The BOM's health (can every line be bought for the boards being ordered), the
+// Bench > Assembly: getting the board built. The BOM's health (can every line be bought for the boards being ordered), the
 // test points a person or fixture needs, the fab and assembly drawings, a V-scored panel, whether the board fits its
 // enclosure (and an OpenSCAD box to start from), and the block library: circuits built once, used again.
 import { h, clear, api, toast, confirmDialog } from "./util.js";
@@ -53,6 +53,12 @@ export class MakeView {
   render() {
     const D = this.d || {}, box = clear(this.box);
     if (D.error) { box.appendChild(h("div.empty", h("h3", "Could not read the project"), h("p", D.error))); return; }
+    if (!D.board && !(D.bom && D.bom.score != null)) {
+      box.appendChild(h("div.empty.plain", h("div.eicon", icon("wrench", 20)), h("h3", "Nothing to assemble yet"),
+        h("p", "Test points, drawings, panels and the enclosure come once there is a board.")));
+      this.blockSec(D);
+      return;
+    }
     this.bomSec(D);
     if (D.board) { this.tpSec(D); this.drawSec(D); this.panelSec(D); this.encSec(D); }
     else box.appendChild(h("div.pl-empty.mk-wait", "Test points, drawings, panels and the enclosure come once there is a board."));
@@ -84,7 +90,7 @@ export class MakeView {
         : i.at.kind === "none" ? "no room beside it: route a stub out" : `${i.at.kind} ${i.at.ref} pin ${i.at.pin}`), h("td.sm-how", i.why)))));
     for (const c of T.close || []) s.appendChild(h("div.mk-flag.warning", icon("triangle-alert", 11), `${c[0]} and ${c[1]}: ${c[2]} mm apart (a fixture wants ${T.pitch} mm)`));
     if ((T.add || []).length) s.appendChild(h("div.pl-add", h("button.btn.sm", { onclick: () => this.ws.ask(
-      "Add the test points the plan in Parts > Make lists (" + T.add.map((i) => `${i.net} at (${i.at.x}, ${i.at.y}) ${i.at.side === "B" ? "bottom" : "top"}`).join("; ") +
+      "Add the test points the plan in Bench > Assembly lists (" + T.add.map((i) => `${i.net} at (${i.at.x}, ${i.at.y}) ${i.at.side === "B" ? "bottom" : "top"}`).join("; ") +
       "): a TestPoint symbol on each net in the schematic, then place each footprint there" + (T.add.some((i) => i.at.via) ? ", with its via" : "") + ".") }, icon("plus", 12), "Add them to the design")));
   }
 

@@ -19,11 +19,15 @@ description: Verify the finished design and produce the fab release - full check
    a simple equivalent you name), the probes, a pass criterion (`check`: {probe, at, min, max} or {probe,
    corner: {min, max}} for a -3 dB point) and the requirement with a label. A FAIL is a finding: fix the
    circuit, then run it again (`./tw sim docs/sim/<name>.cir` re-runs one in place).
+1c. `design_review` (action run) once the checks are clean: a second Claude reads the design fresh. Answer every
+   finding: fixed, or declined with why. The user reads them on the Sign-off page.
 2. `./tw selftest` passes (the checks can still catch their planted faults).
-3. `docs/review.md`: verified from the files / needs the built board / open issues. `docs/bring-up.md`: the test
-   order for the first board, as `## ` sections of `- [ ]` steps, each naming the value to expect where
-   there is one (`TP3 3V3 = 3.30 V ± 2 %`, `idle current < 50 mA`, `VBUS to GND > 1 kΩ`): the app turns it
-   into a checklist that judges the readings typed at the bench.
+3. `docs/review.md`: verified from the files / needs the built board / open issues. The bring-up plan with the
+   `bringup` tool (action write): the first power-on for someone at a bench with a meter and a current-limited
+   supply. Unpowered checks first, then power, each rail in the order they come up, then each interface. A step
+   says what to do in a sentence or two; its readings name the net, where to put the probe (a test point or an
+   easy pin), and limits a good board meets and a faulty one does not (work them out from the design, not round
+   numbers). A caution where something can be damaged.
 4. Outputs: `./tw outputs`. Then `./tw cpl --write`, `./tw outputs` again, and `./tw cpl` must report every
    placement agrees with JLC's footprints (polarity by pin name for LEDs and diodes).
 5. Check the BOM: every placed part has an LCSC code with stock; not-assembled parts are listed in

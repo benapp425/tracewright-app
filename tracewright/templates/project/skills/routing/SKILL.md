@@ -45,6 +45,11 @@ description: Route the board like a person - supplies first and wide, pairs coup
    says where the plan asked more of a channel than it holds: that is where the board needs room. Signals running
    between the same two parts go as a bus, side by side at the track pitch; a last pass redraws each net with fewer
    corners. tracewright.json route.plan (true, false, "auto"), route.buses and route.tidy turn these off.
+   What the router does by itself, so you need not: tracks end at pad centres, no wider than the pad they end on (a
+   wide class narrows for the divider that senses it); the width narrows between fine-pitch pads only where it must;
+   a net with a pour of its own is joined to the pour, and other nets go round or under it; each ground pad gets a
+   via of its own down to the plane; wide tracks change layer through several vias. So give each heavy net its pour
+   and its class before routing, and do not lay those stubs and vias by hand.
 6. Supplies with `route --nets ...` (wide classes route first), then pairs, then the rest short-first. The grid
    router streams every net live; watch for nets it reports failed and give them room or route them by hand. Its
    reply names the nets left for hand routing; build/route-report.json has each net's length, vias and notes (a via

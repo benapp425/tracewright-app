@@ -33,13 +33,24 @@ def job(ask, setup=None, limit=900):
 sys.path.insert(0, os.path.join(ROOT, "tracewright", "toolkit"))
 
 
+def ours(name):
+    """A module of this tree's toolkit, whatever version the job itself ran on (loaded beside it, as `twg`)."""
+    import importlib, importlib.util
+    if "twg" not in sys.modules:
+        d = os.path.join(ROOT, "tracewright", "toolkit", "tw")
+        spec = importlib.util.spec_from_file_location("twg", os.path.join(d, "__init__.py"), submodule_search_locations=[d])
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["twg"] = mod
+        spec.loader.exec_module(mod)
+    return importlib.import_module("twg." + name)
+
+
 def board(p):
-    from tw.board import Board
-    return Board.load(p.pcb)
+    return ours("board").Board.load(p.pcb)
 
 
 def finder(p):
-    from tw.find import Finder
+    Finder = ours("find").Finder
     return Finder(board(p))
 
 
@@ -135,7 +146,7 @@ def unroute(p):
      setup=unroute, limit=1200)
 def reroute(p, said, before):
     """Route two missing nets and change nothing else"""
-    from tw.find import Finder
+    Finder = ours("find").Finder
     b = board(p)
     ch = Finder(b).compare(before["board"])
     other = {n for n in ch["nets"] if not re.search(r"I2C_S(DA|CL)$", n) and n}
@@ -157,7 +168,7 @@ def led_value(p, said, before):
     out = os.path.join(p.build, "eval.net")
     kicad.netlist(p.sch, out)
     nl = Netlist.load(out)
-    sch = ohms(nl.components["R3"].value)
+    sch = ohms(nl.parts["R3"]["value"])
     pcb = ohms(board(p).footprints["R3"].value)
     return {"schematic": 1200 <= sch <= 1500, "board": pcb == sch}, f"schematic {sch:g}, board {pcb:g} (3.3 V: 1.3k)"
 
@@ -217,7 +228,8 @@ async def run_job(j, args, tree):
     parts = r.get("parts") or {}
     r["score"] = round(sum(map(bool, parts.values())) / len(parts), 3) if parts else 0.0
     print(f"  {r['score']:.2f}  {j.name:<14} {r['s']:6.0f} s  ${r.get('cost', 0):.2f}  {r.get('steps', 0):>3} steps  "
-          f"{r.get('out', 0):>6} tokens out  {', '.join(('' if v else 'NOT ') + k for k, v in parts.items())}{r.get('error', '')[-200:]}", flush=True)
+          f"{r.get('out', 0):>6} tokens out  {', '.join(('' if v else 'NOT ') + k for k, v in parts.items())}{r.get('error', '')[-200:]}"
+          f"{'  (' + r['note'] + ')' if r.get('note') and r['score'] < 1 else ''}", flush=True)
     return r
 
 

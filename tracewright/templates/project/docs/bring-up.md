@@ -1,8 +1,7 @@
 # {{name}}: bring-up plan
 
-What only the built board can show, in the order to test it. Tracewright shows this plan as a checklist at
-the bench (Docs, Bring-up checklist): each `- [ ]` step can be ticked, and a step that names the value to
-expect (`= 3.30 V ± 2 %`, `< 50 mA`, `> 1 kΩ`, `about 2 Hz`) gets a box for the reading, judged as it is typed.
+What only the built board can show, in the order to test it. Bench, Bring-up takes you through it one step at a time and
+judges what you measure.
 
 ## 1. Before power
 - [ ] Visual inspection: polarity marks, part orientation, no solder bridges.

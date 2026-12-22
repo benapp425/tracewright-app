@@ -30,7 +30,9 @@ A Tracewright PCB project. KiCad project: `{{kicad_project}}`.
   and the gaps it detours round, a net's impedance and edge at the far end (and the series resistor that tames it),
   a rail's impedance against its target, and a block of the schematic in ngspice. Run them before calling a layout
   done on anything with heavy currents, fast edges or a dense supply; say what you assumed (currents, edges).
-- Getting it built (`make`, the user's Parts > Make): the BOM's health, the test points to add, the fab and
+- After it is built (the user's Bench): `bringup` holds the first power-on, step by step, with what the user measured
+  on each board; `revision` holds the change list of the next one (skill: revision).
+- Getting it built (`make`, the user's Bench > Assembly): the BOM's health, the test points to add, the fab and
   assembly drawings, a V-scored panel, the enclosure fit and an OpenSCAD box. The user's block library (`blocks`)
   holds circuits that worked before: prefer one over drawing the same circuit afresh, and offer to save a new
   circuit that works as a block.

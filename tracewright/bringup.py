@@ -92,6 +92,9 @@ def parse(md):
 def _unit(u):
     """'mV' -> ('V', 1e-3), 'Ω' -> ('Ω', 1), a bare prefix 'k' -> (None, 1e3); None when it is not a unit."""
     u = re.sub(r"(?i)ohms?$", "Ω", u)
+    m = re.fullmatch(r"(.*[VA])\s*(pp|p-p|pk|rms|dc|ac)", u, re.I)           # mVpp, Vrms: volts, said how
+    if m:
+        u = m.group(1)
     if u in BASES:
         return u, 1.0
     if len(u) > 1 and u[0] in PREFIX and u[1:] in BASES:
@@ -104,7 +107,7 @@ def _unit(u):
 def reading(text, unit, shown=None):
     """A typed reading in the step's base unit: "3.29 V", "148mA", "4.7k" (in the step's unit) or a bare
     "148" (in the unit the plan wrote, `shown`). None when it does not parse or is in another unit."""
-    m = re.match(r"^\s*(-?\d+(?:\.\d+)?)\s*([a-zA-Zµ°Ω%]*)\s*$", text or "")
+    m = re.match(r"^\s*(-?\d+(?:\.\d+)?)\s*([a-zA-Zµ°Ω%-]*)\s*$", text or "")
     if not m:
         return None
     x, u = float(m.group(1)), m.group(2)

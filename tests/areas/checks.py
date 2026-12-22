@@ -590,3 +590,26 @@ def golden_local_projects():
         dst = os.path.join(TMP, "golden-" + name)
         shutil.copytree(src, dst, ignore=shutil.ignore_patterns(".git", "build", "node_modules", ".tracewright"), symlinks=True)
         _golden(name, _digest(env.Project(dst)), where=os.path.join(GOLDEN, "local"))
+
+
+@test()
+def one_check_read_in_full_and_classes_never_narrowed():
+    """run_checks details: every finding of the checks asked for, with its place and hint, without a run; and net classes
+    written from the declared currents leave a class the project made wider as it is."""
+    from tw.checks.runner import details_text
+    from tw import netmodel
+    p = fixture_copy("details")
+    os.makedirs(p.build, exist_ok=True)
+    json.dump({"checks": [{"id": "power.width", "title": "Widths", "status": "warn", "group": "Power", "findings": [
+        {"severity": "warning", "message": "+5V is thin", "where": {"net": "+5V", "x": 1.0}, "hint": "widen it"}]},
+        {"id": "bom.code", "title": "Codes", "status": "pass", "group": "Parts", "findings": []}]}, open(os.path.join(p.build, "checks.json"), "w"))
+    t = details_text(p, ["power.*"])
+    assert "+5V is thin" in t and '"net": "+5V"' in t and "hint: widen it" in t and "bom.code" not in t, t
+    assert "no check named" in details_text(p, ["nope"])
+    pro = json.load(open(p.pro))
+    pro.setdefault("net_settings", {}).setdefault("classes", []).append({"name": "Wide", "track_width": 0.5, "clearance": 0.2, "via_diameter": 0.8, "via_drill": 0.4})
+    json.dump(pro, open(p.pro, "w"))
+    did = netmodel.apply_classes(p.pro, {"Wide": {"track_width": 0.2, "clearance": 0.25, "via_diameter": 0.6, "via_drill": 0.3}}, {"+5V": "Wide"})
+    c = next(c for c in json.load(open(p.pro))["net_settings"]["classes"] if c["name"] == "Wide")
+    assert (c["track_width"], c["clearance"], c["via_diameter"]) == (0.5, 0.25, 0.8), c
+    assert any("keeps its" in x and "track_width 0.5" in x for x in did), did

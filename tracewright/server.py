@@ -1047,7 +1047,11 @@ def make_app():
         rt = app.rt(request.match_info["pid"])
         js = await asyncio.to_thread(rt.board_json)
         if js is None:
-            return jresp({"empty": True})
+            try:
+                sch = await asyncio.to_thread(rt.schematic_json)
+            except Exception:
+                sch = None
+            return jresp({"empty": True, "parts": sum(len(s.get("symbols") or []) for s in (sch or {}).get("sheets") or [])})
         return jresp(js)
 
     @routes.post("/api/projects/{pid}/board/edit")
@@ -2123,7 +2127,7 @@ def make_app():
 
     @routes.get("/api/projects/{pid}/make")
     async def make_get(request):
-        """Parts > Make: the BOM's health, the test points, the drawings, the panel, the enclosure, the block library."""
+        """Bench > Assembly: the BOM's health, the test points, the drawings, the panel, the enclosure, the block library."""
         from . import bomhealth, blocks
         rt = app.rt(request.match_info["pid"])
         p = rt.p.reload()

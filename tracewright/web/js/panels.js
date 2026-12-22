@@ -241,6 +241,12 @@ export class OutputsPanel {
     inner.appendChild(this.order.el);
     const cs = this.ws.p.checks;
     const ready = cs && cs.counts && !cs.counts.error;
+    const any0 = ["release", "fab", "docs", "images"].some((k) => ((this.data || {})[k] || []).length);
+    if (!this.ws.p.has_pcb && !any0 && !this.busy) {
+      inner.appendChild(h("div.empty", h("div.eicon", icon("package", 22)), h("h3", "No board yet"),
+        h("p", "The files for the fab are made from the finished board: Gerbers, drill, BOM, placement, PDFs, STEP and renders.")));
+      return;
+    }
     inner.appendChild(h("div.checks-head",
       h("div.verdict", h("div.vic" + (ready ? ".ok" : ""), this.busy ? h("span.spinner.lg") : icon("package", 22)),
         h("div", h("div.vt", this.busy ? "Generating outputs…" : "Fab outputs"),

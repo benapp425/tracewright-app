@@ -628,11 +628,15 @@ def tool_list(rt, app):
                         "; the route plan fits every channel" if po == 0 else "")
                      + ". Look at the board and move what you would place otherwise (place); then route.")
 
-    @reg("copper", "Board operations (see .claude/tracewright.md): ops [{op: track|tracks|via|vias|delete|zone|rule_area|"
-         "outline|cutout|text|fill|lock|value|ref_text, ...}]. cutout: an internal cut-out or milled slot on the outline "
-         "layer ({op: cutout, polygon: [[x, y], ...]} or {op: cutout, slot: {a: [x, y], b: [x, y], w: mm}}; drawn again "
-         "over the same place it replaces the old one; remove: true takes it away). Tracks, vias, deletes go live into KiCad when it has the board "
-         "open; the others save KiCad's copy, edit the file and reload it.",
+    @reg("copper", "Board operations, in mm: ops, a list of {op: tracks, items: [{net, layer, a: [x, y], b: [x, y], w}]} | "
+         "{op: vias, items: [{net, x, y, d, drill}]} | {op: delete, nets?: [...], kinds?: [track, via], region?: [x0, y0, x1, y1], "
+         "uuids?: [...]} (what matches all that is given) | {op: track_set, uuid, a?, b?, w?, layer?} | {op: via_set, uuid, x?, y?, d?, "
+         "drill?} | {op: zone, net, layers, polygon: [[x, y], ...], name?, priority?, clearance?} | {op: zone_set, uuid, polygon?, ...} | "
+         "{op: rule_area, name, layers, polygon, no_tracks?, no_vias?, no_pour?} | {op: outline, rect: [x0, y0, x1, y1], radius?} or "
+         "{polygon} | {op: cutout, polygon} or {op: cutout, slot: {a, b, w}} (an internal cut-out or milled slot; remove: true takes "
+         "it away) | {op: text, text, x, y, layer, size?} | {op: lock, refs, locked} | {op: value, ref, value} | {op: fill}. "
+         "board what=net lists a net's tracks with their uuids. Tracks, vias and deletes go live into KiCad when it has the "
+         "board open; the others save KiCad's copy, edit the file and reload it.",
          {"type": "object", "properties": {"ops": {"type": "array", "items": {"type": "object"}}}, "required": ["ops"]})
     async def copper(args):
         ops = args.get("ops") or []
@@ -1116,12 +1120,16 @@ def tool_list(rt, app):
          "return paths and return vias, crosstalk, stubs, pairs and impedance, length groups, noise near analog lines; "
          "routing quality, DFM, JLC CPL, boot straps, lessons). only: check ids or groups (default all); refresh: re-export everything. "
          "Results show in the Checks tab; returns the verdict and the findings. Each check has a time limit; one that "
-         "could not verify reports it (never a pass).",
-         {"type": "object", "properties": {"only": {"type": "array", "items": {"type": "string"}}, "refresh": {"type": "boolean"}}})
+         "could not verify reports it (never a pass). details: [check ids] -- nothing is run: every finding of those checks from "
+         "the last run, in full, with its place, its hint and what the check looked at.",
+         {"type": "object", "properties": {"only": {"type": "array", "items": {"type": "string"}}, "refresh": {"type": "boolean"},
+                                           "details": {"type": "array", "items": {"type": "string"}}}})
     async def run_checks(args):
         import threading
-        from tw.checks.runner import run_all, summary_text
+        from tw.checks.runner import run_all, summary_text, details_text
         tw = proj()
+        if args.get("details"):
+            return _text(await run(details_text, tw, args["details"]))
         async with rt.checks_lock:                 # waits for a run started from the Checks tab
             stop = threading.Event()
             rt.checks_stop = stop
@@ -1185,7 +1193,8 @@ def tool_list(rt, app):
          "need | pins (mpn, query: its LCSC code if it has one, pins: {number: name} from the data sheet's pin table, "
          "source: the table and page) -- record the part's pinout as its data sheet gives it; the pinout check trusts "
          "it over the parts library's | pages (mpn or query: the part) -- where its data sheet shows the typical "
-         "application circuit and the layout example: read those pages before drawing the part's circuit or placing it | card "
+         "application circuit and the layout example: read those pages before drawing the part's circuit or placing it; with find: "
+         "[words], the lines of the data sheet that have them, with their pages | card "
          "(mpn, query: its LCSC code) -- the part's data sheet card: its limits, what it needs round it and what catches people "
          "out, with pages. Look here before opening a data sheet. Once you have read one for a chip, a module or a connector, "
          "save its card for the user and for later: card: {what, limits: [{name, min, typ, max, unit, kind: absolute | operating "
@@ -1193,7 +1202,8 @@ def tool_list(rt, app):
          "Each number is looked for on the page you give.",
          {"type": "object", "properties": {"action": {"type": "string", "enum": ["search", "detail", "datasheet", "pins", "pages", "card"]},
                                            "query": {"type": "string"}, "n": {"type": "integer"}, "mpn": {"type": "string"},
-                                           "pins": {"type": "object"}, "source": {"type": "string"}, "card": {"type": "object"}},
+                                           "pins": {"type": "object"}, "source": {"type": "string"}, "card": {"type": "object"},
+                                           "find": {"type": "array", "items": {"type": "string"}}},
           "required": ["action"]})
     async def parts(args):
         from tw.jlc import Parts, LookupFailed
@@ -1224,6 +1234,10 @@ def tool_list(rt, app):
             if not f:
                 return _text("no data sheet saved for that part: save it first (action datasheet)", error=True)
             f = os.path.join(p.tw.root, f)
+            if args.get("find"):
+                hits = await run(datasheets.find_text, f, [str(w) for w in args["find"]][:8])
+                return _text(f"{os.path.basename(f)}:\n" + "\n".join(hits) if hits else
+                             f"{os.path.basename(f)}: none of those words (a scanned data sheet has no text: read its pages)")
             found = await run(datasheets.find_pages, f)
             if not found:
                 return _text(f"{os.path.basename(f)}: no page is headed as a typical application or a layout example; look "

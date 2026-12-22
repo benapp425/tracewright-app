@@ -168,6 +168,28 @@ def readiness_md(ctx, res):
     return "\n".join(lines) + "\n"
 
 
+def details_text(project, ids):
+    """Every finding of these checks from the last run, in full (the summary shows one line each)."""
+    try:
+        with open(os.path.join(project.build, "checks.json"), encoding="utf-8") as f:
+            res = json.load(f)
+    except (OSError, ValueError):
+        return "the checks have not run yet"
+    out = []
+    for c in res.get("checks", []):
+        if not any(c["id"] == i or c["id"].startswith(i.rstrip(".*") + ".") for i in ids):
+            continue
+        rl = _result_line(c)
+        out.append(f"{c['id']}: {c['title']}. {c['status']}" + (f"; {rl}" if rl else ""))
+        for f in c["findings"]:
+            w = {k: v for k, v in (f.get("where") or {}).items() if v not in (None, "", [])}
+            out.append(f"  - [{f['severity']}] {f['message']}" + (f"  at {json.dumps(w)}" if w else ""))
+            for k in ("detail", "hint"):
+                if f.get(k):
+                    out.append(f"      {k}: {f[k]}")
+    return "\n".join(out) or f"no check named {', '.join(ids)}"
+
+
 def summary_text(res, limit=25):
     """Short text for the agent / terminal."""
     wt = waived_text(res)

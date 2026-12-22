@@ -162,7 +162,8 @@ export class BoardView {
     this.stale = false;
     this.space = null; this.whyCache = new Map();
     if (this.vis.space) this.loadSpace();
-    if (d.empty) { this.data = null; this.showBanner(); this.dirty(); this.flagLayer.update(); return; }
+    this.viewer.classList.toggle("noboard", !!d.empty);
+    if (d.empty) { this.data = null; this.empty = d; this.showBanner(); this.dirty(); this.flagLayer.update(); return; }
     this.banner.style.display = "none";
     const firstData = !this.data;
     this.data = d;
@@ -222,8 +223,9 @@ export class BoardView {
         h("p", "The board as agreed at the start. Drag to change it; Claude lays the board out from it."), v.el, start));
       return;
     }
+    const drawn = this.empty && this.empty.parts > 0;         // the board is made from the schematic: nothing to start before it
     this.banner.appendChild(h("div", h("div.eicon", icon("circuit-board", 22)), h("h3", "No board yet"),
-      h("p", "Claude creates the board from the schematic."), start));
+      h("p", drawn ? "Claude creates the board from the schematic." : "It is made from the schematic, once that is drawn."), drawn ? start : null));
   }
 
   // ------------------------------------------------------------------ geometry caches

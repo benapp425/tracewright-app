@@ -1490,13 +1490,56 @@ async def floorplan_solve_and_names(t):
 
 
 @test
+async def header_shows_every_place_at_any_width(t):
+    """With Claude at work (the longest header), all seven places can be clicked and the name read, from a wide window to a
+    narrow one: the rest gives way a step at a time."""
+    await t.open_project("overview")
+    await t.page.js("""(() => { const r = document.querySelector('.runpill'); r.classList.add('on');
+        r.innerHTML = '<span class="rp-dot"></span><span class="rp-t">Routing the supplies and the pairs</span><span class="rp-n">7 of 9</span><span class="rp-c">12:41</span><button class="rp-stop">x</button>'; return 1; })()""")
+    seen = {}
+    try:
+        for w in (1720, 1440, 1280, 1100, 1000, 900):
+            await t.page.call("Emulation.setDeviceMetricsOverride", width=w, height=700, deviceScaleFactor=1, mobile=False)
+            await asyncio.sleep(0.4)
+            seen[w] = await t.page.js("""(() => { const b = document.querySelector('.topbar').getBoundingClientRect(), hit = (e) => { const r = e.getBoundingClientRect(),
+                x = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return e.contains(x) && r.right <= b.right; };
+                return { places: [...document.querySelectorAll('.places .tab')].filter(hit).length, stop: hit(document.querySelector('.rp-stop')),
+                    name: document.querySelector('.crumbs-top .ellipsis').clientWidth, step: +document.querySelector('.topbar').dataset.fit }; })()""")
+    finally:
+        await t.page.call("Emulation.clearDeviceMetricsOverride")
+    check(all(v["places"] == 7 and v["stop"] and v["name"] >= 60 for v in seen.values()), json.dumps(seen))
+    check(seen[1720]["step"] < seen[900]["step"], json.dumps(seen))
+
+
+@test
+async def empty_project_says_what_comes(t):
+    """A project with nothing in it yet: each view says so in its own words, with nothing broken behind it (no blank sheet, no
+    score for a parts list without parts, no button that cannot work)."""
+    p = t.s.post("api/projects", {"name": "Nothing yet", "brief": ""})
+    cfg = json.load(open(p["root"] + "/tracewright.json"))
+    cfg["start"] = {"mode": "classic", "phase": "started"}
+    json.dump(cfg, open(p["root"] + "/tracewright.json", "w"), indent=1)
+    want = {"board": "No board yet", "schematic": "No schematic yet", "bom": "No parts yet", "outputs": "No board yet",
+            "make": "Nothing to assemble yet", "bringup": "No board yet"}
+    for v, text in want.items():
+        await t.page.goto(t.s.url + f"#/p/{p['id']}/{v}")
+        await t.page.wait(f"[...document.querySelectorAll('.view.on h3')].some((e) => e.innerText === {json.dumps(text)} && e.offsetWidth)", 20)
+    check(not await t.page.js("[...document.querySelectorAll('.view.on button')].some((b) => /Generate|Start the layout/.test(b.innerText) && b.offsetWidth)"), "a button that cannot work")
+    await t.shot("empty-project")
+    await t.page.goto(t.s.url + f"#/p/{p['id']}/rules")
+    await t.page.wait("document.querySelectorAll('.rrow').length > 5", 20)
+    tall = await t.page.js("Math.max(...[...document.querySelectorAll('.rrow')].slice(0, 8).map((e) => e.offsetHeight))")
+    check(tall < 64, f"a rule's row is {tall} px tall")
+
+
+@test
 async def open_in_kicad_up_front(t):
     """Open in KiCad is a clear button in the header (its menu: board, schematic, project, the live link). (Not clicked:
     it would start KiCad.)"""
     await t.open_project("overview")
     await t.page.wait("document.querySelector('.kicadsplit .kicadbtn')", 15)
     txt = await t.page.js("document.querySelector('.kicadsplit .kicadbtn').innerText")
-    check("Open in KiCad" in txt, txt)
+    check("KiCad" in txt, txt)
     await t.page.js("document.querySelector('.kicadsplit .kicadmore').click(); 1")
     await t.page.wait("document.querySelector('.menu')", 5)
     items = await t.page.js("[...document.querySelectorAll('.menu .mi, .menu button, .menu div')].map((e) => e.innerText).join(' | ')")

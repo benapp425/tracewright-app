@@ -24,7 +24,8 @@ export class Onboarding {
   async render() {
     const step = STEPS[this.at];
     clear(this.el);
-    const card = h("div.onb-card");
+    const card = h("div.onb-card" + (this.shown === step ? ".still" : ""));   // a choice on the same step redraws it in place
+    this.shown = step;
     this.el.append(h("div.onb-top", mark(26), h("span.onb-brand", BRAND.name), h("div.grow"),
       h("button.linkbtn.onb-skip", { onclick: () => this.finish(null) }, "Skip setup")), card);
     const dots = h("div.onb-dots", STEPS.map((s, i) => h("i" + (i === this.at ? ".on" : i < this.at ? ".done" : ""))));
@@ -51,7 +52,8 @@ export class Onboarding {
   }
 
   async setup(b) {
-    b.append(h("h1", "Check your setup"), h("p.onb-lead", "Tracewright uses KiCad and Claude."));
+    const lead = h("p.onb-lead", "Tracewright uses KiCad and Claude.");
+    b.append(h("h1", "Check your setup"), lead);
     const list = h("div.onb-checks", h("div.onb-loading", h("span.spinner"), "Checking…"));
     b.append(list);
     let info = {};
@@ -69,7 +71,9 @@ export class Onboarding {
     ];
     clear(list).append(...rows.map(([ok, t, d, fix]) => h("div.onb-row" + (ok ? ".ok" : t.includes("optional") ? ".opt" : ".bad"),
       h("span.onb-ri", icon(ok ? "check" : t.includes("optional") ? "minus" : "circle-alert", 13)), h("div.grow", h("b", t), h("span", d)), fix)));
-    if (!k.cli || !info.claude_auth) b.appendChild(h("div.onb-hint", icon("info", 13), "You can finish this later in Settings."));
+    if (k.cli && info.claude_auth) lead.textContent = "Everything Tracewright needs is on this Mac.";
+    else b.appendChild(h("div.onb-hint", icon("info", 13), h("div.grow", "You can finish this later in Settings."),
+      btn("refresh-cw", "Check again", { onclick: () => this.render() }, "sm")));
   }
 
   async saveKey() {
@@ -83,10 +87,12 @@ export class Onboarding {
     b.append(h("h1", "Appearance"), h("p.onb-lead", "You can change these any time in Settings."));
     const themes = h("div.onb-themes", [["system", "System", "laptop"], ["dark", "Dark", "moon"], ["light", "Light", "sun"]].map(([t, l, ic]) =>
       h("button.onb-theme" + (state.theme === t ? ".on" : ""), { onclick: () => { setTheme(t); this.render(); } },
-        h("div.onb-tprev." + (t === "system" ? resolvedTheme() : t), h("i"), h("i"), h("i")), icon(ic, 14), l)));
+        t === "system" ? h("div.onb-tprev.both", h("div.onb-tprev.dark", h("i"), h("i"), h("i")), h("div.onb-tprev.light", h("i"), h("i"), h("i")))
+          : h("div.onb-tprev." + t, h("i"), h("i"), h("i")), icon(ic, 14), l)));
     const pals = h("div.palettes.onb-pals", Object.entries(PALETTES).map(([k, p]) => h("button.pal" + (state.palette === k ? ".on" : ""),
-      { onclick: () => { setPalette(k); this.render(); } }, h("i", { style: { background: p[resolvedTheme()][0] } }), p.name)));
-    b.append(h("div.onb-label", "Theme"), themes, h("div.onb-label", "Accent color"), pals);
+      { "data-tip": p.name, "aria-label": p.name, "aria-pressed": String(state.palette === k), onclick: () => { setPalette(k); this.render(); } },
+      h("i", { style: { background: p[resolvedTheme()][0] } }))));
+    b.append(h("div.onb-label", "Theme"), themes, h("div.onb-label", "Accent color", h("span", PALETTES[state.palette] ? PALETTES[state.palette].name : "")), pals);
   }
 
   work(b) {
@@ -99,8 +105,8 @@ export class Onboarding {
       h("span.onb-mi", icon(ic, 18)), h("div", h("b", t), h("span", d)), h("span.onb-radio")))));
     const flow = (v) => { this.prefs.workflow = v; this.render(); };
     b.append(h("div.onb-label", "New projects start"), h("div.onb-modes.onb-flow", [
-      ["guided", "sparkles", "Guided", "Chat first. A live canvas shows the requirements, block diagram, connectors and parts; press Start when it looks right."],
-      ["classic", "layout-grid", "Classic", "The full workspace from the first message."],
+      ["guided", "sparkles", "Guided", "Plan the board with Claude first: requirements, block diagram, floorplan and parts. Press Start when it looks right."],
+      ["classic", "layout-grid", "Classic", "Skip the plan and open the full workspace."],
     ].map(([v, ic, t, d]) => h("button.onb-mode" + (this.prefs.workflow === v ? ".on" : ""), { onclick: () => flow(v) },
       h("span.onb-mi", icon(ic, 18)), h("div", h("b", t), h("span", d)), h("span.onb-radio")))));
   }

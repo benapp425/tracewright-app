@@ -168,14 +168,14 @@ export class SchematicView {
     let d;
     try { d = await api(`/api/projects/${encodeURIComponent(this.pid)}/schematic`); } catch (e) { toast("Schematic: " + e.message, "error"); return; }
     this.stale = false;
-    if (d.empty) {
-      clear(this.loading); this.loading.style.display = "flex";
+    if (d.empty || (d.sheets.length === 1 && !(d.sheets[0].symbols || []).length && !(d.sheets[0].wires || []).length)) {
+      clear(this.loading); this.loading.classList.add("none"); this.loading.style.display = "flex";
       this.loading.appendChild(h("div", h("div.eicon", icon("waypoints", 22)), h("h3", "No schematic yet"),
         h("p", "It appears here when the design reaches the schematic, or when you draw one in KiCad."),
         this.ws.openKicad ? h("button.btn", { onclick: () => this.ws.openKicad("schematic") }, "Open the Schematic Editor") : null));
       return;
     }
-    this.loading.style.display = "none";
+    this.loading.style.display = "none"; this.loading.classList.remove("none");
     if (!this._history) { this.loadHistory(); this.loadNotes(); }
     this.version = d.version;
     this.sheets = d.sheets;

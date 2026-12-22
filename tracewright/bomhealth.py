@@ -14,6 +14,8 @@ def health(tw, board=None, boards=None):
     if data.get("empty"):
         return {"score": None, "lines": ["No schematic yet."], "rows": [], "counts": {}}
     st = stock.status(tw, board, boards, data)
+    if not data["rows"]:
+        return {"score": None, "lines": ["No parts yet."], "rows": [], "counts": {}}
     by_code = {r["lcsc"]: r for r in st["rows"]}
     mode = st["mode"]
     rows, counts = [], {k: 0 for k in PENALTY}

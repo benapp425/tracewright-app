@@ -12,7 +12,7 @@ const enc = encodeURIComponent;
 export class RevisionsView {
   constructor(el, ws) {
     this.el = el; this.ws = ws; this.pid = ws.pid; this.openItem = null;
-    this.box = h("div.rv");
+    this.box = h("div.revs");
     el.appendChild(h("div.panel", this.box));
     for (const e of ["revisions", "history.snapshot", "bringup"]) ws.ev.on(e, () => { if (this.el.classList.contains("on")) this.load(); else this.stale = true; });
     this.load();

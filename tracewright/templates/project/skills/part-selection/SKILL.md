@@ -8,7 +8,10 @@ description: Choose parts that can be bought and assembled (JLC / LCSC), and ver
    hundred boards' worth. Note the query date shown: stock claims carry it.
 2. Confirm the exact variant with `parts code C<lcsc>`: package (the SOIC-8 body width, the pad pitch), voltage
    and temperature ratings, and the data sheet link.
-3. Get the data sheet (WebFetch the manufacturer's PDF). From it, take the pin table and the recommended land
+3. `parts` action card first: the part may have its data sheet card already (limits, what it needs round it, what
+   catches people out, with pages). Otherwise get the data sheet (`parts` action datasheet) and, once you have read
+   it, save the card: every number is looked for on the page you give, so copy them, and the next board starts from
+   it. From the data sheet, take the pin table and the recommended land
    pattern -- page numbers go in docs/parts.md.
 4. Footprint: KiCad stock if its dimensions match the land pattern (pitch, pad size, pin 1, numbering
    direction); otherwise draw it in the project library. Add the data sheet's layout keep-outs as rule areas in

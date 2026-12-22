@@ -76,7 +76,7 @@ def clean(card):
 
 
 def _pages(pdf):
-    """The text of each page, lazily: page number -> text with the spaces taken out."""
+    """The text of each page, lazily: page number -> text."""
     from pypdf import PdfReader
     rd = PdfReader(pdf)
     seen = {}
@@ -84,7 +84,9 @@ def _pages(pdf):
     def text(n):
         if n not in seen:
             try:
-                seen[n] = re.sub(r"\s+", "", rd.pages[n - 1].extract_text() or "").replace("\u2212", "-").replace("\u2013", "-") if 1 <= n <= len(rd.pages) else None
+                raw = (rd.pages[n - 1].extract_text() or "").replace("\u2212", "-").replace("\u2013", "-") if 1 <= n <= len(rd.pages) else None
+                # as written, then without its spaces: a table's "1.1 1.3" is two numbers, a loose font's "5 . 5" is one
+                seen[n] = None if raw is None else re.sub(r"\s+", " ", raw) + "\n" + re.sub(r"\s+", "", raw)
             except Exception:
                 seen[n] = ""
         return seen[n]
@@ -114,8 +116,9 @@ def check(card, pdf):
         if t is None and r["page"]:
             odd.append(f"{r['name']}: there is no page {r['page']} (the file has {n})")
             r["seen"] = False
-        elif t and len(t) > 200:
-            miss = [f"{r[k]:g}" for k in ("min", "typ", "max") if r[k] is not None and not _on_page(t, r[k])]
+        elif t and len(t) > 400:
+            there = lambda v: any(_on_page(t, v * k) for k in (1, 1e3, 1e-3, 1e6))        # 0.8 A, written 800 mA
+            miss = [f"{r[k]:g}" for k in ("min", "typ", "max") if r[k] is not None and not there(r[k])]
             r["seen"] = not miss
             if miss:
                 odd.append(f"{r['name']}: {', '.join(miss)} {r['unit']} is not in the text of page {r['page']}")

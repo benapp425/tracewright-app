@@ -185,9 +185,12 @@ export class BomView {
   render() {
     const d = this.data;
     const head = clear(this.head);
-    if (d.empty) {
-      clear(this.tools); clear(this.table).appendChild(h("div.empty", h("div.eicon", icon("list-checks", 20)), h("h3", "No schematic yet"),
-        h("p", "The BOM is built from the schematic.")));
+    const none = d.empty || !(d.rows || []).length;
+    this.box.classList.toggle("none", none);
+    if (none) {
+      clear(this.tools); clear(this.table).appendChild(h("div.empty.plain", h("div.eicon", icon("list", 20)), h("h3", "No parts yet"),
+        h("p", "The parts list is made from the schematic: quantities, stock and price for each part.")));
+      if (this.ws.tab === "bom") { this.bar = []; this.ws.dock(this); }
       return;
     }
     const t = d.totals;

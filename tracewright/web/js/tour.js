@@ -6,7 +6,7 @@ import { icon } from "./icons.js";
 
 const STEPS = [
   { sel: ".chatpane", title: "Chat", text: "Say what to change: a part, the placement, the routing. You can add notes while Claude works.", side: "right" },
-  { sel: ".places", title: "Your design, place by place", text: "Overview, Design (board, schematic, 3D), Parts, Checks, Simulate and Project. ⌘1 to ⌘6 jump between them.", side: "bottom" },
+  { sel: ".places", title: "Your design, place by place", text: "Overview, Design, Parts, Checks, Simulate, Bench and Project. ⌘1 to ⌘7 jump between them.", side: "bottom" },
   { sel: ".mainpane", title: "Live updates", text: "Changes appear here and in KiCad as they are made. Parts and nets you select go with your next message.", side: "left" },
   { sel: ".topbar .hbtn.review", title: "Review flags", text: "Press C to mark something on any view, then send your flags together.", side: "bottom" },
   { sel: ".topbar .helpbtn", title: "Help", text: "Shortcuts, release notes and this tour. ⌘K finds any command, part or net.", side: "bottom" },

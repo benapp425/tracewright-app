@@ -143,6 +143,34 @@ SECTIONS = {
 }
 
 
+def find_text(path, words, limit=40, before=1, after=2):
+    """["p5: the line, with the ones round it"] where a data sheet says any of the words (upper and lower case alike,
+    spaces however the PDF has them)."""
+    import logging
+    from pypdf import PdfReader
+    logging.getLogger("pypdf").setLevel(logging.ERROR)
+    squeeze = lambda s: re.sub(r"\s+", "", s).lower()
+    want = [squeeze(w) for w in words if squeeze(w)]
+    out = []
+    try:
+        pages = PdfReader(path).pages
+    except Exception:
+        return out
+    for i, pg in enumerate(pages):
+        try:
+            lines = [re.sub(r"\s+", " ", l).strip() for l in (pg.extract_text() or "").splitlines()]
+        except Exception:
+            continue
+        lines, last = [l for l in lines if l], -1
+        for k, l in enumerate(lines):
+            if k > last and any(w in squeeze(l) for w in want):
+                last = min(len(lines) - 1, k + after)
+                out.append(f"p{i + 1}: " + " / ".join(x[:160] for x in lines[max(0, k - before):last + 1]))
+                if len(out) >= limit:
+                    return out
+    return out
+
+
 def find_pages(path, kinds=("application", "layout"), limit=8):
     """[{page (1-based), kind, line}] where a data sheet's typical application circuit and layout example are, from its
     text (headings on a page's first lines first). The pages to read before drawing the part's circuit."""

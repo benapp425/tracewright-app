@@ -497,7 +497,7 @@ export class Chat {
     }
     const box = h("div.suggest", h("div.shead", h("span.small", "For this stage")),
       h("div.schips", acts.map(([ic, t, msg]) => h("button.schip", { onclick: () => { this.input.value = msg; this.grow(); this.input.focus(); } }, icon(ic, 13), t)),
-        h("button.schip", { onclick: () => this.ws.flagTool() }, icon("flag", 13), "Flag areas")));
+        p.has_pcb ? h("button.schip", { onclick: () => this.ws.flagTool() }, icon("flag", 13), "Flag areas") : null));
     this.msgs.appendChild(box);
   }
 

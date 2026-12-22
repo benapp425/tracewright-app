@@ -108,10 +108,11 @@ export class Workspace {
       state.info.server_mode ? btn("download", "Download", { onclick: () => this.download() }, "sm")
         : this.kicadBtn = h("div.kicadsplit",
           h("button.btn.sm.kicadbtn", { onclick: () => this.openKicad(this.p.has_pcb ? "board" : this.p.has_sch ? "schematic" : "project"),
-            "data-kbd": "mod+shift+b" }, this.liveEl, h("span", "Open in KiCad")),
+            "data-kbd": "mod+shift+b" }, this.liveEl, h("span.kl", h("span.ko", "Open in "), "KiCad")),
           h("button.btn.sm.kicadmore", { onclick: (e) => this.kicadMenu(e.currentTarget), "data-tip": "Board, schematic or project; the live link" }, icon("chevron-down", 12))),
     ]);
     this.root.appendChild(bar);
+    this.fitBar(bar);
     const ws = h("div.ws");
     this.chatPane = h("div.chatpane");
     this.chatPane.style.width = (+localStorage.getItem("tw.chatw") || 420) + "px";
@@ -149,6 +150,29 @@ export class Workspace {
     this.wire();
     this.commands();
     this.watchMission();
+  }
+
+  // The header gives way a step at a time until everything in it fits: first the stages, then the words beside the
+  // icons, then the run's text. The places and the project's name stay readable.
+  fitBar(bar) {
+    const fits = () => {
+      const end = [...bar.children].filter((e) => e.offsetWidth && getComputedStyle(e).position !== "fixed").pop();
+      if (!end) return true;
+      const short = this.nameEl.scrollWidth > this.nameEl.clientWidth + 1 && this.nameEl.clientWidth < 110;
+      return !short && end.getBoundingClientRect().right <= bar.getBoundingClientRect().right - 9;
+    };
+    const fit = () => {
+      if (!bar.isConnected) return;
+      for (let k = 0; k <= 6; k++) {
+        bar.dataset.fit = k;
+        for (let i = 1; i <= 6; i++) bar.classList.toggle("f" + i, i <= k);
+        if (fits()) break;
+      }
+    };
+    const ro = new ResizeObserver(fit);
+    ro.observe(bar);
+    for (const e of bar.children) ro.observe(e);
+    this.unreg.push(() => ro.disconnect());
   }
 
   // ------------------------------------------------------------------ commands (menus, shortcuts, palette)
@@ -364,6 +388,7 @@ export class Workspace {
     const c = this.chat, el = this.runEl;
     const on = !!(c && c.busy);
     el.classList.toggle("on", on);
+    if (on !== this.ran) { this.ran = on; this.viewIf("overview", (v) => v.load()); }
     if (!on) { clearInterval(this.runTick); this.runTick = null; this.runFrom = null; return; }
     this.runFrom = this.runFrom || Date.now();
     const ag = c.agenda, items = (ag && ag.items) || [], act = items.findIndex((i) => i.status === "active");

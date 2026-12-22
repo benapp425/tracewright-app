@@ -29,7 +29,7 @@ export class OverviewPanel {
 
   async load() {
     try { this.d = await api(`/api/projects/${enc(this.pid)}/overview`); } catch (e) { clear(this.el).appendChild(h("div.small.muted", e.message)); return; }
-    const key = JSON.stringify(this.d);
+    const key = JSON.stringify(this.d) + !!(this.ws.chat && this.ws.chat.busy);
     if (key === this.key) return;                          // nothing new: leave the page alone
     this.key = key;
     this.render();
@@ -47,12 +47,14 @@ export class OverviewPanel {
     const el = clear(this.el);
     el.classList.toggle("first", !this.drawn); this.drawn = true;
     const stages = p.stages || [];
+    const working = !!(this.ws.chat && this.ws.chat.busy);
     const next = d.next || [], first = next[0], rest = next.slice(1);
     el.appendChild(h("section.ov-hero" + (d.has_pcb ? "" : ".plain"),
       h("div.ov-hi",
         h("h1", p.name),
         p.description ? h("p.ov-desc", p.description) : null,
-        first ? h("div.ov-first",
+        working ? h("div.ov-first.run", h("span.rp-dot"), h("span", "Claude is working on the design."), btn(null, "See the run", { onclick: () => this.ws.mission() }, "sm"))
+        : first ? h("div.ov-first",
           btn(null, first.title, { onclick: () => this.act(first.action), "data-tip": hintOf(first) }, "primary lg"),
           h("span", first.detail)) : null),
       d.has_pcb ? h("button.ov-pic.wait", { onclick: () => this.ws.show("board"), "aria-label": "Open the board" }, h("img", { src: `/api/projects/${enc(this.pid)}/thumb?w=1200&v=${encodeURIComponent(d.picture || "")}`, alt: "", decoding: "async",
@@ -67,7 +69,7 @@ export class OverviewPanel {
         c && c.stale ? `Last run ${fmtTime(c.generated)}` : c ? [cc.error && cc.warning ? n(cc.warning, "warning") : null, waived ? `${waived} waived` : null, cc.info ? n(cc.info, "note") : null].filter(Boolean).join(", ") || "Nothing found" : `${d.check_count || ""} checks`,
         c && c.stale ? "" : c ? (cc.error ? "bad" : cc.warning ? "warn" : "ok") : "", () => this.ws.show("checks")),
       fact("Board", b ? `${b.w} × ${b.h} mm` : "None yet", b ? `${b.layers} layers, ${b.placed < b.parts ? `${b.placed} of ${b.parts} parts placed` : pct < 100 ? `${pct}% routed` : "fully routed"}` : "Comes after the schematic", "", () => this.ws.show("board")),
-      fact("Parts", bom ? String(bom.parts) : "None yet", bom ? (bom.no_lcsc ? `${bom.no_lcsc} without an LCSC code` : `${bom.lines} different, ${bom.extended || 0} Extended`) : "Chosen with the schematic", bom && bom.no_lcsc ? "warn" : "", () => this.ws.show("bom")),
+      fact("Parts", bom && bom.parts ? String(bom.parts) : "None yet", bom && bom.parts ? (bom.no_lcsc ? `${bom.no_lcsc} without an LCSC code` : `${bom.lines} different, ${bom.extended || 0} Extended`) : "Chosen with the schematic", bom && bom.no_lcsc ? "warn" : "", () => this.ws.show("bom")),
       fact("5 boards", d.estimate ? `$${Math.round(d.estimate)}` : "–", !d.estimate ? "Needs a board" : !d.estimate_parts ? "Without parts, not priced yet" : d.sourcing === "self" ? "Boards, stencil and parts" : "Made and assembled at JLC", "",
         () => this.ws.show(d.estimate_parts ? "outputs" : "bom"))));
     const act = d.activity || [];

@@ -3,6 +3,38 @@ from kit import *
 
 
 @test()
+def order_code_is_the_part_drawn():
+    """A code one digit off (68 ohm drawn, a 37.4 ohm part ordered) is an error; a maker's other name for the same value a
+    warning; packing suffixes and notations (68R, 4k7, 100n 16V) are neither. What LCSC says is given here, no network."""
+    from types import SimpleNamespace as NS
+    from tw.checks import bom, integrity
+    from tw.jlc import LookupFailed
+    q = bom.quantity
+    assert [q("68R", "R"), q("4k7", "R"), q("4.7k", "R"), q("37.4Ω", "R"), q("0R", "R"), q("10 kΩ 1%", "R")] == [68, 4700, 4700, 37.4, 0, 1e4]
+    assert abs(q("100n 16V", "C") - 1e-7) < 1e-15 and abs(q("4u7", "C") - 4.7e-6) < 1e-12 and abs(q("4.7uH", "L") - 4.7e-6) < 1e-12
+    assert q("red", "R") is None and q("22", "C") is None and q("DNP", "R") is None
+    part = lambda v, code, mpn="": {"value": v, "fields": {"LCSC": code, "MPN": mpn}, "in_bom": True, "dnp": False, "footprint": "x:y"}
+    parts = {"R1": part("68R", "C100", "RES-68"), "R2": part("68R", "C100", "RES-68"), "R3": part("4k7", "C101", "RES-4K7"),
+             "C1": part("100n 16V", "C102", "CAP100N"), "U1": part("LDO", "C103", "AMS1117-3.3"), "U2": part("LDO", "C104", "AMS1117-3.3"),
+             "R9": part("1k", "C999", "X")}
+    says = {"C100": ("RES-37R4", {"Resistance": "37.4Ω"}), "C101": ("RES-4K7-T", {"Resistance": "4.7kΩ"}), "C102": ("CAP100N", {"Capacitance": "100nF"}),
+            "C103": ("AMS1117-3.3", {}), "C104": ("LM1117MPX-3.3", {})}
+
+    class DB:
+        def detail(self, code):
+            if code not in says:
+                raise LookupFailed("no answer")
+            return {"mpn": says[code][0], "params": says[code][1]}
+    old, integrity._parts_db = integrity._parts_db, lambda ctx: DB()
+    try:
+        got = bom.bom_code(NS(netlist=NS(parts=parts), setting=lambda k, d=None: d))
+    finally:
+        integrity._parts_db = old
+    assert [(f.severity, f.where["ref"]) for f in got] == [("error", "R1"), ("warning", "U2")], [f.message for f in got]
+    assert "R1, R2: 68R on the sheet, but C100 is 37.4Ω" in got[0].message, got[0].message
+
+
+@test()
 def cpl_reads_the_projects_own_pick_and_place():
     """An imported design ships its own CPL (JLC's columns, KiCad's pos export, the plugins'): it is
     found outside build/ and read into JLC's columns."""
@@ -715,6 +747,8 @@ def bring_up_plan_finds_the_fault_and_feeds_the_next_revision():
             raise AssertionError(f"accepted {bad}")
         except ValueError:
             pass
+    assert bringup._unit("mVpp") == ("V", 1e-3) and bringup._unit("Vrms") == ("V", 1.0) and bringup._unit("pp") is None
+    assert abs(bringup.reading("40 mVpp", "V") - 0.04) < 1e-12
     bringup.record(p.root, "1", look["key"], done=True, ok=True)
     bringup.record(p.root, "1", power["key"], done=True, values_=["9", "2.41"])
     st = bringup.state(p.root)

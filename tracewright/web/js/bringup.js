@@ -67,6 +67,11 @@ export class BringUpView {
 
   render() {
     const d = this.d, el = clear(this.el);
+    if (!this.ws.p.has_pcb && !Object.keys(d.results || {}).length) {
+      el.appendChild(h("div.empty", h("div.eicon", icon("activity", 22)), h("h3", "No board yet"),
+        h("p", "The first power-on of the built board goes here, step by step: what to measure, where to put the probe, and what a good board reads.")));
+      return;
+    }
     if (!d.exists || !d.total) {
       el.appendChild(h("div.empty", h("div.eicon", icon("activity", 22)), h("h3", "No bring-up plan yet"),
         h("p", "The first power-on of a built board, step by step: what to measure, where to put the probe, and what a good board reads."),

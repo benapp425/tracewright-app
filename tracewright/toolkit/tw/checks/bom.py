@@ -73,6 +73,73 @@ def bom_fields(ctx):
     return out
 
 
+# ----------------------------------------------------------------------------- the part behind the order code
+_MULT = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "μ": 1e-6, "m": 1e-3, "": 1.0, "R": 1.0, "k": 1e3, "K": 1e3, "M": 1e6, "G": 1e9}
+_PARAM = {"R": "Resistance", "C": "Capacitance", "L": "Inductance"}
+
+
+def quantity(text, kind):
+    """'4k7', '68R', '100n 16V', '4.7uH', '37.4Ω' -> ohms, farads or henries; None when it is not one (kind: R, C or L)."""
+    t = (text or "").strip().replace("Ω", "R").replace("Ohm", "R").replace("ohm", "R").replace(",", ".")
+    unit = {"R": "R?", "C": "F?", "L": "H?"}[kind]
+    pre = {"R": "kKMGmR", "C": "pnuµμm", "L": "pnuµμm"}[kind]
+    m = re.match(rf"(\d+)([{pre}])(\d+)(?![\d.])", t)                                      # 4k7, 2R2, 4u7
+    if m:
+        return float(f"{m.group(1)}.{m.group(3)}") * _MULT[m.group(2)]
+    m = re.match(rf"(\d+(?:\.\d+)?)\s*([{pre}]?){unit}(?![A-Za-z\d.])", t)
+    if not m or (kind != "R" and not m.group(2)):
+        return None
+    return float(m.group(1)) * _MULT[m.group(2)]
+
+
+def _same_part(a, b):
+    """Two part numbers of the same part: letters and digits alike, or one the other with a packing suffix."""
+    a, b = (re.sub(r"[^A-Z0-9]", "", x.upper()) for x in (a, b))
+    return not a or not b or a.startswith(b) or b.startswith(a) or (min(len(a), len(b)) >= 6 and (a in b or b in a))
+
+
+@check("bom.code", "Order codes are the parts drawn", "Parts & BOM", needs=("netlist",), timeout=180)
+def bom_code(ctx):
+    """The LCSC code decides what is soldered on, whatever the schematic says: a code typed one digit off puts a 37.4 ohm
+    resistor where 68 is drawn. Each code is looked up; its resistance, capacitance or inductance must be the value on
+    the sheet, and its part number the one the part names."""
+    from tw.jlc import LookupFailed
+    from .integrity import _parts_db
+    groups = collections.defaultdict(list)
+    for ref, p in placed_parts(ctx).items():
+        code = lcsc_of(p["fields"], ctx)
+        if LCSC_RE.match(code or ""):
+            groups[(code, p["value"], (p["fields"].get("MPN") or p["fields"].get("Manufacturer Part Number") or "").strip())].append(ref)
+    if not groups:
+        raise NotApplicable("no part has an LCSC code")
+    db, out, unknown = _parts_db(ctx), [], 0
+    for (code, value, mpn), refs in sorted(groups.items()):
+        try:
+            d = db.detail(code)
+        except LookupFailed:
+            unknown += 1
+            continue
+        if not d.get("mpn"):
+            unknown += 1
+            continue
+        refs = sorted(refs, key=lambda r: (re.sub(r"\d", "", r), int(re.sub(r"\D", "", r) or 0)))
+        who = ", ".join(refs[:6]) + (f" and {len(refs) - 6} more" if len(refs) > 6 else "")
+        kind = re.match(r"[A-Z]+", refs[0]).group(0) if re.match(r"[A-Z]+", refs[0]) else ""
+        real = (d.get("params") or {}).get(_PARAM.get(kind, ""), "")
+        ours, theirs = (quantity(value, kind), quantity(real, kind)) if real else (None, None)
+        w = {"ref": refs[0]}
+        if ours is not None and theirs is not None and abs(ours - theirs) > 0.011 * max(abs(ours), abs(theirs)):
+            out.append(Finding("bom.code", "error", f"{who}: {value} on the sheet, but {code} is {real} ({d['mpn']})", w,
+                               hint="Find the code of the part you mean (parts search), and set LCSC and MPN on the symbol.", key=f"bom:code:{refs[0]}"))
+        elif mpn and not _same_part(mpn, d["mpn"]):
+            out.append(Finding("bom.code", "warning", f"{who}: named {mpn}, but {code} is {d['mpn']}"
+                               + (f" ({real})" if real else ""), w, hint="Same part from another maker? Set the MPN to the one the code buys.",
+                               key=f"bom:code:{refs[0]}"))
+    n = len(groups)
+    examined(ctx, plural(n - unknown, "order code") + (f", {unknown} not looked up (LCSC did not answer)" if unknown else ""))
+    return out
+
+
 @check("bom.board", "Board and schematic agree on parts", "Parts & BOM", needs=("netlist", "pcb"))
 def bom_board(ctx):
     """Footprints whose value, footprint or DNP flag differs from the schematic, duplicate references,
