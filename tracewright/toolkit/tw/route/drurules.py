@@ -18,6 +18,7 @@ TERM_CLASS = re.compile(r"^A\.NetClass\s*==\s*'([^']+)'$")
 TERM_NAME_EQ = re.compile(r"^A\.NetName\s*==\s*'([^']+)'$")
 TERM_NAME_NE = re.compile(r"^A\.NetName\s*!=\s*'([^']+)'$")
 TERM_AREA = re.compile(r"^A\.(?:intersectsArea|insideArea|enclosedByArea)\('([^']+)'\)$")
+TERM_TRACK = re.compile(r"^A\.Type\s*==\s*'Track'$")
 TERM_UNCOUPLED = re.compile(r"^!\s*AB\.isCoupledDiffPair\(\)$")
 
 
@@ -68,14 +69,17 @@ def _unwrap(t):
     return t
 
 
-def parse(cond):
-    """{"classes", "only", "except", "areas", "uncoupled"} from a condition, or None when a term is not understood."""
+def parse(cond, tracks=False):
+    """{"classes", "only", "except", "areas", "uncoupled"} from a condition, or None when a term is not understood.
+    tracks: a rule about tracks is being read, so "A.Type == 'Track'" says nothing more."""
     out = {"classes": [], "only": [], "except": [], "areas": [], "uncoupled": False}
     terms = _split(cond or "", "&&")
     if not terms or terms == [""]:
         return out
     for t in terms:
         t = _unwrap(t)
+        if tracks and TERM_TRACK.match(t):
+            continue
         m = TERM_CLASS.match(t)
         if m:
             out["classes"].append(m.group(1))
@@ -122,6 +126,24 @@ def class_clearances(rules):
                 mm = _mm(k["min"])
                 if mm:
                     out[c["classes"][0]] = max(out.get(c["classes"][0], 0.0), mm)
+    return out
+
+
+def min_widths(rules, nets, net_class):
+    """{net: mm}: the least track width the board's rules allow a net everywhere ("Actuator trunk 2.5 mm"). The last rule
+    that holds a net counts, as in KiCad; a rule for one area only is left out (it lets a track be narrower there)."""
+    out = {}
+    for r in rules:
+        if r.get("layer"):
+            continue
+        least = [_mm(k["min"]) for k in r["constraints"] if k["type"] == "track_width" and k.get("min")]
+        c = parse(r.get("condition"), tracks=True) if least and least[0] else None
+        if not c or c["areas"] or c["uncoupled"]:
+            continue
+        for n in nets:
+            if n and (not c["only"] or _match(n, c["only"])) and not _match(n, c["except"]) and \
+                    (not c["classes"] or all(net_class.get(n, "Default") == k for k in c["classes"])):
+                out[n] = least[0]
     return out
 
 

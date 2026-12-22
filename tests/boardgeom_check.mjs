@@ -13,12 +13,13 @@ const bare = { ...routed, tracks: [], tid: [], vias: [], vid: [] };
 const viewOf = (d) => ({ data: d, fps: d.footprints, pose: () => null });
 const W = 0.25, CL = 0.2;
 
-// 1. each net's first two pads on the top, routed on the bare board
+// 1. each net's first and last pad on the top, routed on the bare board (a USB-C's own two D- pads have D+ between them)
 const pads = {};
 for (const f of bare.footprints) for (const p of f.pads) if (p.net && !p.net.startsWith("unconnected-") && (p.l.includes("F.Cu") || p.l.includes("*.Cu"))) (pads[p.net] = pads[p.net] || []).push(p);
 let n = 0, ms = 0;
 for (const [net, ps] of Object.entries(pads)) {
   if (ps.length < 2) continue;
+  ps.splice(1, ps.length - 2);
   const a = [ps[0].x, ps[0].y], b = [ps[1].x, ps[1].y];
   const obs = new G.Obstacles(viewOf(bare), "F.Cu", net);
   const t0 = performance.now();

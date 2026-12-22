@@ -650,8 +650,9 @@ class GridRoute:
         try:
             self.dru = drurules.load(self.p)
             self.dru_bans = drurules.apply_bans(dump, drurules.area_bans(self.dru), nets, self.net_class)
+            self.least_w = drurules.min_widths(self.dru, nets, self.net_class)       # a tap may be no narrower than this
         except Exception as e:
-            self.dru, self.dru_bans = [], 0
+            self.dru, self.dru_bans, self.least_w = [], 0, {}
             self.log(f"  the board's rules file was not read: {type(e).__name__}: {e}")
         self.necks = fine_pitch_areas(b, routing=self.routing)
         self.neck_w, self.neck_cl = neck_values(b)
@@ -682,6 +683,10 @@ class GridRoute:
             self.log(f"  {cls}: {cl:g} mm from other nets (the board's rules)")      # their gap)
         # the clearance the fine-pitch areas' DRC rule may ask: no more than any class there was routed at
         self.neck_rule_cl = min([self.neck_cl] + [float(v) for v in clear.values() if v])
+        try:                                             # copper to the board's edge: the board's own rule (KiCad's default is 0.5)
+            dump["edge_cl"] = max(0.2, float(self.pro.rule("min_copper_edge_clearance", 0.3) or 0.3))
+        except Exception:
+            dump["edge_cl"] = 0.3
         B = R.Board(dump, profs, clear, self.net_class, necks=[r for _, r in self.necks] + fine, layers=self.routing,
                     class_cl_other=cl_other)
         try:                                             # the board's hole-to-hole and hole clearance minimums (before any
@@ -840,7 +845,7 @@ class GridRoute:
                     cand.append((math.hypot(dj, di), j, i))
         src = [c for c in R.pad_ports(B, p, prof, net) if c[0] == li]
         w_ = B.profiles[pr.neck].w if pr.neck and B.neck_mask[j0, i0] else pr.w     # in a neck area: the width it was checked at
-        tp = self._tap(prof, min(p.get("size") or (9.0, 9.0)))
+        tp = self._tap(prof, min(p.get("size") or (9.0, 9.0)), net)
         if tp != prof and w_ == pr.w:                      # a small pad on a wide class: a stub no wider than the pad
             w_ = B.profiles[tp].w
             lt = B.legal(net, tp)[0]
@@ -941,11 +946,11 @@ class GridRoute:
         while rest:                                         # the wide path first, then what taps off it
             nxt = min(rest, key=lambda g: (wide(g) < 0.85 * full, min(geom.dist(a, q) for a in g[1] for q in pts)))
             rest.remove(nxt)
-            prof = self._tap(job.prof, min(cap, wide(nxt)))
+            prof = self._tap(job.prof, min(cap, wide(nxt)), job.net)
             rec = Rt.connect(job.net, prof, tree, nxt[0], fcu_factor=job.fcu, allow_vias=allow_vias, cell_cost=cell_cost,
                              layers=layers, keep_to=keep_to, escape=escape, within=within)
             if rec is None and getattr(job, "narrow", False):      # the last try: narrower rather than open
-                for _, p2 in reversed([t for t in self.taps.get(job.prof, ()) if t[0] < B.profiles[prof].w - 1e-6]):
+                for _, p2 in reversed([t for t in self._steps(job.prof, job.net) if t[0] < B.profiles[prof].w - 1e-6]):
                     rec = Rt.connect(job.net, p2, tree, nxt[0], fcu_factor=job.fcu, allow_vias=allow_vias, cell_cost=cell_cost,
                                      layers=layers, keep_to=keep_to, escape=escape, within=within)
                     if rec is not None:
@@ -962,10 +967,15 @@ class GridRoute:
             cap = max(cap, wide(nxt))
         return first_fail
 
-    def _tap(self, prof, width):
-        """The class's profile no wider than `width` (its own when nothing narrower is called for)."""
+    def _steps(self, prof, net):
+        """The class's narrower profiles that the board's own rules allow this net."""
+        least = getattr(self, "least_w", {}).get(net, 0.0)
+        return [t for t in self.taps.get(prof) or () if t[0] >= least - 1e-6]
+
+    def _tap(self, prof, width, net=None):
+        """The class's profile no wider than `width` (its own when nothing narrower is called for, or allowed)."""
         full = self.B.profiles[prof].w
-        steps = self.taps.get(prof) or ()
+        steps = self._steps(prof, net)
         if width >= 0.85 * full or not steps:
             return prof
         return max([t for t in steps if t[0] <= width + 0.02] or [steps[0]])[1]
@@ -1682,7 +1692,7 @@ class GridRoute:
             tgt += [(li, int(v)) for v in (jj * 4 + j0) * B.nx + (ii * 4 + i0)]
         if not tgt:
             return False
-        prof = self._tap(self.net_class.get(net, "Default"), min(p.get("size") or (9.0, 9.0)))
+        prof = self._tap(self.net_class.get(net, "Default"), min(p.get("size") or (9.0, 9.0)), net)
         src = R.pad_ports(B, p, prof, net)
         rec = Rt.connect(net, prof, src, tgt)
         if rec is None and not self._make_way(net, prof, src, tgt):

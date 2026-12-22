@@ -214,7 +214,7 @@ class Board:
         self.via_ok = np.ones((self.ny, self.nx), dtype=bool)      # via columns inside neck areas
         for x0, y0, x1, y1 in self.necks:
             self.neck_mask |= self._rect(x0, y0, x1, y1)
-        self._outline(ol, dump["outline"][0]["holes"])
+        self._outline(ol, dump["outline"][0]["holes"], edge_cl=float(dump.get("edge_cl") or 0.3))
         self.T0 = self.V0 = None
 
     def _rect(self, x0, y0, x1, y1):

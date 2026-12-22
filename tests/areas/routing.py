@@ -187,24 +187,24 @@ def routing_plan_says_who_routes_each_net():
 
     # the router: an open hand net is left (and said), named it routes; the preset sets the via cost; the report
     p = fixture_copy("routeplan")
-    routeplan.set_mode(p, "I2C_SDA", "hand")
+    routeplan.set_mode(p, "RESET", "hand")
     routeplan.set_preset(p, "dense")
-    assert json.load(open(os.path.join(p.root, "tracewright.json")))["route"] == {"modes": {"I2C_SDA": "hand"}, "preset": "dense"}
+    assert json.load(open(os.path.join(p.root, "tracewright.json")))["route"] == {"modes": {"RESET": "hand"}, "preset": "dense"}
     g = driver.GridRoute(p, clear=True, log=lambda m: None)
     assert g.via_cost == routeplan.PRESETS["dense"]["via"] and g.bends == (30, 110), (g.via_cost, g.bends)
     r = driver.route(p, clear=True, live=False, log=lambda m: None)
     s_ = r["summary"]
-    assert [n.rsplit("/", 1)[-1] for n in s_["left_for_hand"]] == ["I2C_SDA"] and s_["preset"] == "dense" and not s_["failed"], s_
+    assert [n.rsplit("/", 1)[-1] for n in s_["left_for_hand"]] == ["RESET"] and s_["preset"] == "dense" and not s_["failed"], s_
     b = Board.load(p.pcb)
-    assert not [t for t in b.tracks if t.net.endswith("/I2C_SDA")], "the router routed a hand net"
+    assert not [t for t in b.tracks if t.net.endswith("/RESET")], "the router routed a hand net"
     rep = json.load(open(os.path.join(p.build, "route-report.json")))
-    sda = next(v for k, v in rep["nets"].items() if k.endswith("/I2C_SDA"))
+    sda = next(v for k, v in rep["nets"].items() if k.endswith("/RESET"))
     usb = next(v for k, v in rep["nets"].items() if k.endswith("/USB_D_P"))
     assert sda["status"] == "hand" and sda["mode"] == "hand", sda
     assert usb["status"] == "routed" and usb["mode"] == "guided" and usb["length_mm"] > 0, usb
-    r2 = driver.route(p, nets=["I2C_SDA"], live=False, log=lambda m: None)["summary"]
+    r2 = driver.route(p, nets=["RESET"], live=False, log=lambda m: None)["summary"]
     assert r2["routed"] == 1 and not r2["left_for_hand"], r2
-    assert [t for t in Board.load(p.pcb).tracks if t.net.endswith("/I2C_SDA")], "named, the hand net was not routed"
+    assert [t for t in Board.load(p.pcb).tracks if t.net.endswith("/RESET")], "named, the hand net was not routed"
 
     # the app: the plan per net, a net moved by the user, the preset; the route tool's reply
     pid = ProjectStore().import_copy(FIXTURE, "Routing plan").id
@@ -981,3 +981,22 @@ def copper_taken_off_in_an_area_only():
     assert before - {key(t) for t in Board.load(p.pcb).tracks} == {key(long_)}
     r = client.apply(p, [{"op": "delete", "kinds": ["track"], "region": region}], live="off")      # the area alone: whatever is in it
     assert r["results"][0]["result"] >= 1 and all(t.net != net or key(t) in before for t in Board.load(p.pcb).tracks), r
+
+
+@test()
+def the_boards_own_least_widths_are_read():
+    """Width rules by net name or class in the .kicad_dru: the last that holds a net counts, wildcards match with or without
+    the sheet's path, a rule for one area or a condition not understood is left to DRC."""
+    from tw import dru
+    from tw.route import drurules
+    rules, _ = dru.check("""(version 1)
+(rule "logic" (condition "A.Type == 'Track' && A.NetName == 'V3V3_*'") (constraint track_width (min 0.8mm)))
+(rule "loads" (condition "A.Type == 'Track' && (A.NetName == '*_OUT' || A.NetName == '*_FUSED') && A.NetName != 'VIN_FUSED'") (constraint track_width (min 1.0mm)))
+(rule "motors" (condition "A.NetClass == 'Motor'") (constraint track_width (min 2mm)))
+(rule "escape" (condition "A.Type == 'Track' && A.NetName == 'V3V3_A' && A.enclosedByArea('Q1')") (constraint track_width (min 0.3mm)))
+(rule "odd" (condition "A.Type == 'Track' && A.memberOf('x')") (constraint track_width (min 9mm)))
+(rule "later" (condition "A.NetName == 'FAN_OUT'") (constraint track_width (min 0.6mm)))""")
+    nets = ["V3V3_A", "/Power/V3V3_B", "PUMP_OUT", "FAN_OUT", "VIN_FUSED", "M1", "SDA", ""]
+    got = drurules.min_widths(rules, nets, {"M1": "Motor"})
+    assert got == {"V3V3_A": 0.8, "/Power/V3V3_B": 0.8, "PUMP_OUT": 1.0, "FAN_OUT": 0.6, "M1": 2.0}, got
+    assert drurules.area_bans(rules) == [] and drurules.class_clearances(rules) == {}

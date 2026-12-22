@@ -20,12 +20,12 @@ def board_reader_on_fixture():
     from tw.board import Board
     b = Board.load(os.path.join(FIXTURE, "hardware", "demo", "demo.kicad_pcb"))
     s = b.summary()
-    assert s["footprints"] == 21 and s["copper_layers"] == 2 and s["outline_closed"], s
+    assert s["footprints"] == 22 and s["copper_layers"] == 2 and s["outline_closed"], s
     assert abs(s["size_mm"][0] - 50) < 0.01 and abs(s["size_mm"][1] - 35) < 0.01
     u2 = b.footprints["U2"]
     assert len(u2.pads) == 8 and all(len(p.poly) >= 4 for p in u2.pads)
     j = b.to_json()
-    assert len(j["footprints"]) == 21 and j["tracks"]
+    assert len(j["footprints"]) == 22 and j["tracks"]
 
 
 @test()

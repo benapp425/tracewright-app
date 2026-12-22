@@ -652,7 +652,7 @@ async def bench_steps_faults_and_the_next_revision(t):
         await t.page.js("[...document.querySelectorAll('.bb-end button')].find((b) => b.textContent.includes('Start the next revision')).click(); 1")
         await t.page.wait("document.querySelector('.rv-sug') && document.querySelector('.rv-sug').innerText.includes('expected 3.23 to 3.37 V')", 10)
         await t.page.js("(() => { document.querySelector('.rv-new textarea').value = 'Add a test point on SDA'; [...document.querySelectorAll('.rv-go button')].pop().click(); return 1; })()")
-        await t.page.wait("document.querySelectorAll('.rv-it').length === 2 && document.querySelector('.rv h1').innerText === 'Rev B'", 15)
+        await t.page.wait("document.querySelectorAll('.rv-it').length === 2 && document.querySelector('.revs h1').innerText === 'Rev B'", 15)
         st = t.s.get(base + "/revisions")
         check(st["open"]["from"] == "A" and [i["source"] for i in st["open"]["items"]] == ["bench", "you"], st)
         await t.shot("next-revision")
@@ -1163,7 +1163,7 @@ async def board_editor_routes_a_pair_and_tunes_a_length(t):
         await board_click(t.page, pd["x"], pd["y"])
         await t.page.wait(f"!!({BV}.ed.route && {BV}.ed.route.pair)", 5)
         check(await t.page.js(f"{BV}.ed.route.pair.net") == nets[1], "the pair's other half was not found")
-        tx, ty = pd["x"] + 4, pd["y"]                       # a clear spot east of the connector
+        tx, ty = pd["x"] + 3, pd["y"]                       # a clear spot east of the connector
         sx, sy = await board_point(t.page, tx, ty)
         await t.page.call("Input.dispatchMouseEvent", type="mouseMoved", x=sx, y=sy)
         await t.page.wait(f"!!({BV}.ed.route.halves && !{BV}.ed.route.blocked)", 10)

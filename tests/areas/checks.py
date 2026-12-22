@@ -237,7 +237,7 @@ def simulation_and_regulator_heat_as_evidence():
             rt = app.rt(pid)
             p = rt.p
             p.cfg["constraints"] = {"temp_c": [-20, 70]}
-            p.cfg.setdefault("checks", {})["currents"] = {"+3V3": 0.2}
+            p.cfg["nets"]["+3V3"]["current"] = 0.2
             p.save()
             with open(os.path.join(p.root, "docs", "requirements.md"), "w") as f:
                 f.write("# Requirements\n\n- Battery sense filter: corner between 1 kHz and 2 kHz\n- Survives a hot car\n- USB-C power\n")
@@ -347,7 +347,12 @@ def simulation_of_the_board_as_laid_out():
     out = rise * 2 * fields.AIR["still"] * (F["cell"] * 1e-3) ** 2
     assert abs(out - 0.5) < 0.01 and h["parts"][0]["ref"] == "U1" and h["max_c"] > h["ambient"] + 5, (out, h["parts"][:2])
     rp = sigint.return_paths(ctx, "USB_D_P")
-    assert any("over GND on B.Cu" in l for l in rp["lines"]) and any(g.get("detour") and g["loop"] > 0 for g in rp["gaps"]), rp["lines"]
+    assert any("over GND on B.Cu" in l for l in rp["lines"]) and not rp["gaps"], rp["lines"]
+    from tw.pcb import client                                   # a slot in the ground under it: the return goes round
+    assert client.apply(p, [{"op": "rule_area", "name": "slot", "layers": ["B.Cu"], "polygon": [[115, 102.5], [117, 102.5], [117, 109], [115, 109]],
+                             "no_tracks": False, "no_vias": False, "no_pour": True}, {"op": "fill"}], live="off")["ok"]
+    rp = sigint.return_paths(Context(env.Project(p.root), offline=True), "USB_D_P")
+    assert any(g.get("detour") and g["loop"] > 0 for g in rp["gaps"]), rp["lines"]
     assert sigint.edge(ctx, "I2C_SDA")[0] == 100.0 and sigint.edge(ctx, "USB_D_P")[0] == 4.0
     slow = sigint.reflections(ctx, "I2C_SDA")
     assert slow["result"]["overshoot_pct"] < 2 and slow["svg"].startswith("<svg"), slow["result"]
