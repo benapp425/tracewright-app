@@ -28,7 +28,44 @@ typedef struct { float f; float g; int32_t s; } item_t;
 /* The open list, a heap with four children a node (shallower than two, and the children share a cache line). One per
  * thread: searches may run side by side. */
 typedef struct { item_t *a; long n, cap; } heap_t;
-static __thread heap_t HP = {NULL, 0, 0}, HR = {NULL, 0, 0};
+static __thread heap_t HP = {NULL, 0, 0};
+
+/* The estimate's open list, a radix heap: what comes out never gets smaller, so an entry only has to be sorted as finely as
+ * it is near. Keys are half units of cost: a cell is taken at most a twentieth of a step out of order, which an estimate can
+ * bear. No limit on how dear a path gets. */
+typedef struct { uint32_t k; float g; int32_t s; } rad_t;
+typedef struct { rad_t *a[33]; long n[33], cap[33]; uint32_t last; } radix_t;
+static __thread radix_t RX;
+
+static inline void rx_put(int b, rad_t e) {
+    if (RX.n[b] == RX.cap[b]) {
+        RX.cap[b] = RX.cap[b] ? RX.cap[b] * 2 : 1024;
+        RX.a[b] = (rad_t *)realloc(RX.a[b], sizeof(rad_t) * RX.cap[b]);
+    }
+    RX.a[b][RX.n[b]++] = e;
+}
+static inline int rx_at(uint32_t k) { return k == RX.last ? 0 : 32 - __builtin_clz(k ^ RX.last); }
+static void rx_start(void) { for (int b = 0; b < 33; b++) RX.n[b] = 0; RX.last = 0; }
+static inline void rx_push(float f, float g, int32_t s) {
+    rad_t e = {f < 2.1e9f ? (uint32_t)(f * 2.0f) : 4200000000u, g, s};
+    if (e.k < RX.last) e.k = RX.last;
+    rx_put(rx_at(e.k), e);
+}
+static inline int rx_pop(float *g, int32_t *s) {
+    if (!RX.n[0]) {
+        int b = 1;
+        while (b < 33 && !RX.n[b]) b++;
+        if (b == 33) return 0;
+        const rad_t *a = RX.a[b]; const long n = RX.n[b];
+        uint32_t m = a[0].k;
+        for (long i = 1; i < n; i++) if (a[i].k < m) m = a[i].k;
+        RX.last = m; RX.n[b] = 0;
+        for (long i = 0; i < n; i++) rx_put(rx_at(a[i].k), a[i]);       /* all of them land in nearer buckets */
+    }
+    const rad_t e = RX.a[0][--RX.n[0]];
+    *g = e.g; *s = e.s;
+    return 1;
+}
 
 static inline void hpush_(heap_t *H, float f, float g, int32_t s) {
     if (H->n == H->cap) {
@@ -145,6 +182,7 @@ typedef struct {
     const float *cc, *vc;
     float (*sc)[8], via_cost, *g;
     uint8_t *mark;
+    long cells;                                            /* how many cells it has worked out */
 } rev_t;
 
 #define M_FWD 4        /* mark bits: the search's states of the cell are set up */
@@ -162,11 +200,12 @@ static float estimate(rev_t *R, long want) {
     if (R->mark[want] & M_EST) return R->g[want];
     const int nx = R->nx, ww = R->ww, nl = R->nl;
     const long N = R->N, WN = R->WN;
-    while (HR.n > 0) {
-        const item_t it = hpop_(&HR);
-        const uint32_t v = (uint32_t)it.s;
-        if (R->mark[v] & M_EST) continue;
+    float g; int32_t sv;
+    while (rx_pop(&g, &sv)) {
+        const uint32_t v = (uint32_t)sv;
+        if ((R->mark[v] & M_EST) || g > R->g[v]) continue;
         R->mark[v] |= M_EST;
+        R->cells++;
         const uint32_t l = v / (uint32_t)WN, w = v - l * (uint32_t)WN, wj = w / (uint32_t)ww;
         const int j = (int)wj + R->wj0, i = (int)(w - wj * (uint32_t)ww) + R->wi0;
         const long idx = (long)j * nx + i;
@@ -179,20 +218,20 @@ static float estimate(rev_t *R, long want) {
             if ((d & 1) && !(ltl[DX[d]] && ltl[(long)DY[d] * nx])) continue;
             const long nv = (long)v + DX[d] + (long)DY[d] * ww;
             if (R->mark[nv] & M_EST) continue;
-            const float ng = it.g + R->sc[l][d] + c0 * ((d & 1) ? DG * 0.1f : 1.0f);
+            const float ng = g + R->sc[l][d] + c0 * ((d & 1) ? DG * 0.1f : 1.0f);
             if (!(R->mark[nv] & M_REV) || ng < R->g[nv]) {
                 R->mark[nv] |= M_REV; R->g[nv] = ng;
-                hpush_(&HR, ng + rev_h(R, nj, ni), ng, (int32_t)nv);
+                rx_push(ng + rev_h(R, nj, ni), ng, (int32_t)nv);
             }
         }
         if (R->allow_vias && R->lv[idx]) {
-            const float ng = it.g + R->via_cost + c0 + (R->vc ? R->vc[idx] : 0.0f);
+            const float ng = g + R->via_cost + c0 + (R->vc ? R->vc[idx] : 0.0f);
             for (int ol = 0; ol < nl; ol++) {
                 const long nv = (long)ol * WN + w;
                 if (ol == (int)l || !R->lt[ol * N + idx] || (R->mark[nv] & M_EST)) continue;
                 if (!(R->mark[nv] & M_REV) || ng < R->g[nv]) {
                     R->mark[nv] |= M_REV; R->g[nv] = ng;
-                    hpush_(&HR, ng + rev_h(R, j, i), ng, (int32_t)nv);
+                    rx_push(ng + rev_h(R, j, i), ng, (int32_t)nv);
                 }
             }
         }
@@ -235,7 +274,8 @@ long astar(int nx, int ny, int nl,
         int r = reachable(nx, N, nl, lt, lv, src, nsrc, tmask, ti0, ti1, tj0, tj1, wi0, wi1, wj0, wj1, allow_vias, mark);
         if (r <= 0) { n = r < 0 ? -3 : -1; goto end; }
     }
-    HP.n = HR.n = 0;
+    HP.n = 0;
+    rx_start();
     long off[8], woff[8];
     for (int d = 0; d < 8; d++) { off[d] = DX[d] + (long)DY[d] * nx; woff[d] = DX[d] + (long)DY[d] * ww; }
     float sc[16][8], lh[16];                               /* a layer's steps; the via still needed to reach a target */
@@ -252,7 +292,7 @@ long astar(int nx, int ny, int nl,
         }
     }
     const float turn[8] = {0, bend45, bend90, 0, 0, 0, bend90, bend45};
-    rev_t R = {nx, nl, ww, allow_vias, nx, -1, ny, -1, wi0, wi1, wj0, wj1, N, WN, lt, lv, cc, vc, sc, via_cost, rg, mark};
+    rev_t R = {nx, nl, ww, allow_vias, nx, -1, ny, -1, wi0, wi1, wj0, wj1, N, WN, lt, lv, cc, vc, sc, via_cost, rg, mark, 0};
 /* until the estimate has got to a cell: the bare distance to the targets' box, and the via it needs on a layer without one */
 #define GUESS(lw, j, i, l) ((mark[lw] & M_EST) ? rg[lw] : box_h(j, i, ti0, ti1, tj0, tj1) + lh[l])
 #define TOUCH(lw) do { if (!(mark[lw] & M_FWD)) { mark[lw] |= M_FWD; for (int _k = 0; _k < 9; _k++) g[lw][_k] = 1e30f; } } while (0)
@@ -274,7 +314,7 @@ long astar(int nx, int ny, int nl,
                 if (!tmask[at] || !lt[at]) continue;
                 const long v = (long)l * WN + (long)(j - wj0) * ww + (i - wi0);
                 mark[v] |= M_REV; rg[v] = 0;
-                hpush_(&HR, rev_h(&R, j, i), 0, (int32_t)v);
+                rx_push(rev_h(&R, j, i), 0, (int32_t)v);
             }
     for (long k = 0; k < nsrc; k++) {
         int l = (int)(src[k] / N); long idx = src[k] % N;
@@ -306,6 +346,9 @@ long astar(int nx, int ny, int nl,
         const long idx = (long)j * nx + i;
         if (tmask[l * N + idx]) { found = s; break; }
         if (++expanded > max_expand) break;
+        /* a path that is there is found in fewer steps than the estimate took; many more, and only a turn sharper than a
+         * right angle leads there */
+        if (expanded > 2 * R.cells + 20000) { expanded = 0; break; }
         const uint8_t *ltl = lt + l * N + idx;
         const float *ccl = cc ? cc + l * N + idx : NULL;
         const float gs = it.g;

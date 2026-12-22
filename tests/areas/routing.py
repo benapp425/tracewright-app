@@ -1066,3 +1066,64 @@ def routed_pairs_run_at_the_class_gap_and_pass_drc():
     assert at > 14 and at > 0.45 * total, (at, total)            # the rest of it is on the far side of the pull-up
     d = kicad.drc(p.pcb, os.path.join(p.build, "drc.json"))
     assert not d["violations"] and not d["unconnected_items"], [v.get("description") for v in d["violations"]][:5]
+
+
+@test(needs=("kicad", "kpy"))
+def the_compiled_raster_is_the_plain_one():
+    """What the C core stamps, claims and reads on the router's grid is, cell for cell, what the plain numpy does: tracks at
+    any angle, vias, polygons, holes, several profiles and layers; and in a window, the same cells as on the whole board."""
+    import random
+    import numpy as np
+    from tw.route import driver, router as R
+    if not R._lib():
+        return
+    p = fixture_copy("raster")
+    g = driver.GridRoute(p, log=lambda m: None).setup()
+    B = g.B
+    B.h2h, B.hole_cl = 0.25, 0.2
+    B.__dict__.pop("_thr", None)
+    Rt, core = g.Rt, R._LIB
+    names = list(B.netcode)[:6]
+    prof = next(iter(B.profiles))
+    x0, y0, x1, y1 = B.x0, B.y0, B.x0 + B.nx * R.RES, B.y0 + B.ny * R.RES
+
+    def work():
+        rnd = random.Random(7)
+        B.TA[...], B.VA[...] = -1, -1
+        pt = lambda: (rnd.uniform(x0 - 1, x1 + 1), rnd.uniform(y0 - 1, y1 + 1))
+        recs = []
+        for k in range(120):
+            net, layer, a, b = rnd.choice(names), rnd.choice(B.layers), pt(), pt()
+            b = (a[0] + (b[0] - a[0]) * 0.2, a[1] + (b[1] - a[1]) * 0.2)
+            kind = k % 4
+            if kind == 0:
+                B.stamp_track(net, layer, a, b, 0.25)
+            elif kind == 1:
+                B.stamp_via(net, a, 0.6, None if k % 8 else [layer], 0.3)
+            elif kind == 2:
+                w, h = rnd.uniform(0.3, 3), rnd.uniform(0.3, 3)
+                B.stamp(net, "Default", [layer], "poly", [(a[0], a[1]), (a[0] + w, a[1] + 0.3), (a[0] + w, a[1] + h), (a[0] + 0.2, a[1] + h)])
+            else:
+                B.stamp("", "Default", [layer], "poly", [a, (a[0] + 1, a[1]), (a[0] + 1, a[1] + 2)], via_only=True, block_all_vias=True, extra=0.05, bare=True)
+            recs.append({"net": net, "profile": prof, "segments": [(layer, a, b, 0.25)], "vias": [(a, 0.6, 0.3)] if k % 3 == 0 else []})
+        Rt.occ_start()
+        for r in recs:
+            Rt._occ(r, 1)
+        for r in recs[::2]:
+            Rt._occ(r, -1)
+        return [B.TA.copy(), B.VA.copy(), Rt.occ_t.copy(), Rt.occ_v.copy()] + list(B.legal(names[0], prof))
+    fast = work()
+    R._LIB = False
+    try:
+        slow = work()
+    finally:
+        R._LIB = core
+    for i, (a, b) in enumerate(zip(fast, slow)):
+        assert (a == b).all(), (i, int((a != b).sum()), a.size)
+    fast = B.legal(names[0], prof)
+    win = (20, 90, 30, 140)
+    lt, lv = B.legal(names[0], prof, win=win)
+    at = np.zeros((B.ny, B.nx), bool)
+    at[win[0]:win[1], win[2]:win[3]] = True
+    assert (lt[:, at.ravel()] == fast[0][:, at.ravel()]).all() and (lv[at.ravel()] == fast[1][at.ravel()]).all()
+    assert not lt[:, ~at.ravel()].any() and not lv[~at.ravel()].any()

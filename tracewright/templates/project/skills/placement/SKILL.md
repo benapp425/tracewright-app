@@ -36,14 +36,18 @@ connectors at the edge, constraints kept, hot parts apart): read it after each s
 6. Crystals right at their pins; sensitive analog away from switch nodes; RF parts per their keep-outs.
 7. Everything else by signal flow; refs readable, polarity marks visible.
 
-The placement solver (`arrange`) does steps 4 to 7 for you once the connectors, holes and stack-up are in place:
-the main chips where their connections pull them (inside their floorplan blocks), each decoupling capacitor, pull-up
-and series part at the pin it serves, nothing overlapping, then the moves, turns and swaps that shorten the
-connections. Give it the rules first -- `place` constraints (near a pin, together, away, at an edge, on a side) for
-what matters to this design: the hot loop's parts together, a crystal near its pins, an antenna module at its edge --
-it keeps them. Then look at what it did (`render`, `board` what=placement) and move by hand (`place`) what you
-would place differently; say why. `arrange` with propose shows its result as ghosts when the user wants to choose.
-Use it instead of working out coordinates part by part: it is better at geometry than reasoning about it.
+The placement solver (`arrange`) does steps 4 to 7 for you in about ten seconds once the connectors, holes and stack-up
+are in place: the main chips where their connections pull them (inside their floorplan blocks), each decoupling
+capacitor, pull-up and series part at the pin it serves, small parts in rows, nothing overlapping, the channels between
+the chips left open for their tracks. It works best the way a layout is shared out: you place what carries intent (the
+power stage, the hot loop, the chips that must face a connector) and lay down the rules, the solver places the many small
+parts round them. Give it the rules first -- `place` constraints (near a pin, together, away, at an edge, on a side) for
+what matters to this design: the protection at its connector, a crystal near its pins, a divider at its feedback pin --
+and it tells you each one it could not keep, with the distance it reached: make room there, or place those by hand. A
+rule names the pin it is about (`U3.7`), not only the part. Then look at what it did (`render`, `board` what=placement)
+and move by hand (`place`) what you would place differently; say why. `arrange` with propose shows its result as ghosts
+when the user wants to choose. Use it instead of working out coordinates part by part: it is better at geometry than
+reasoning about it, and running it again after a change costs seconds.
 
 Once the parts are placed and before routing, `pins` (kind gpio) checks the microcontroller's lines: signals that need
 only a plain GPIO (LEDs, buttons, chip selects, enables, interrupts; on ESP32 and nRF52 also UART, SPI, I2C and PWM)

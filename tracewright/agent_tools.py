@@ -193,11 +193,15 @@ def tool_list(rt, app):
          "rules, the router preset and how each net went last time) | escape (each BGA and fine-pitch part: tracks "
          "between its pads, whether a via fits between its balls, rings per layer, signal layers needed, whether it "
          "needs HDI) | footprints (ref, value, footprint, x, y, rot, side) | footprint (one "
-         "ref: pads with nets and positions) | nets (net -> pads) | net (one net: pads, tracks, vias, length) | "
+         "ref: pads with nets and positions) | pads (what to draw copper to, for many at once: refs and/or nets -> each pad's "
+         "net, centre, size as it lies on the board, layer; region narrows it) | nets (net -> pads) | net (one or more nets: "
+         "pads, tracks, vias, length) | "
          "outline | unrouted (from the last DRC) | zones. Coordinates in mm (KiCad axes, y down). When KiCad has the "
          "board open, positions include its unsaved edits.",
          {"type": "object", "properties": {"what": {"type": "string"}, "ref": {"type": "string"},
                                            "net": {"type": "string"},
+                                           "refs": {"type": "array", "items": {"type": "string"}},
+                                           "nets": {"type": "array", "items": {"type": "string"}},
                                            "region": {"type": "array", "items": {"type": "number"}}},
           "required": ["what"]})
     async def board_q(args):
@@ -289,17 +293,49 @@ def tool_list(rt, app):
         if w == "nets":
             np_ = b.net_pads()
             return _text("\n".join(f"{n}: " + " ".join(f"{q.ref}.{q.num}" for q in ps) for n, ps in sorted(np_.items())))
+        def nets_named():
+            """The nets asked for by full or short name, a trailing * for all that begin so; and the names not found."""
+            asked = [str(n) for n in [args.get("net")] + list(args.get("nets") or []) if n]
+            got, missing = [], []
+            for a in asked:
+                hit = [n for n in b.nets if n in (a, "/" + a) or n.rsplit("/", 1)[-1] == a
+                       or (a.endswith("*") and (n.startswith(a[:-1]) or n.rsplit("/", 1)[-1].startswith(a[:-1])))]
+                got += [n for n in hit if n not in got]
+                if not hit:
+                    missing.append(a)
+            return got, missing
+        if w == "pads":
+            refs = {str(r) for r in [args.get("ref")] + list(args.get("refs") or []) if r}
+            got, missing = nets_named()
+            missing += sorted(refs - set(b.footprints))
+            if not refs and not got and not region:
+                return _text("pads: name refs, nets or a region" + (f"; not on the board: {', '.join(missing)}" if missing else ""), error=True)
+            rows = []
+            for q in b.pads():
+                if (refs or got) and q.ref not in refs and q.net not in got or not inreg(q.x, q.y):
+                    continue
+                pts = [pt for pl in (q.polys or [q.poly]) for pt in pl]
+                wd, ht = (max(x for x, _ in pts) - min(x for x, _ in pts), max(y for _, y in pts) - min(y for _, y in pts)) if pts else (0, 0)
+                lay = "all" if q.drill else "B" if "B.Cu" in q.layers else "F"
+                rows.append((q.net or "-", f"{q.ref}.{q.num} ({q.x:.3f}, {q.y:.3f}) {wd:.2f} x {ht:.2f} {lay}" + (f" drill {q.drill:g}" if q.drill else "")))
+            by = {}
+            for n, t in rows[:400]:
+                by.setdefault(n, []).append(t)
+            return _text("\n".join(f"{n}: " + "; ".join(v) for n, v in sorted(by.items())) +
+                         (f"\n... {len(rows) - 400} more: narrow it with refs, nets or region" if len(rows) > 400 else "") +
+                         (f"\nnot on the board: {', '.join(missing)}" if missing else ""))
         if w == "net":
-            name = args.get("net", "")
-            full = [n for n in b.nets if n == name or n.rsplit("/", 1)[-1] == name]
+            full, missing = nets_named()
             if not full:
-                return _text(f"no net {name}", error=True)
-            n = full[0]
-            pads = [f"{q.ref}.{q.num}({q.x:.2f},{q.y:.2f})" for q in b.pads() if q.net == n]
-            tr = [t for t in b.tracks if t.net == n]
-            vi = [v for v in b.vias if v.net == n]
-            return _text(f"{n}: {len(pads)} pads {' '.join(pads)}\n{len(tr)} tracks, {sum(t.length() for t in tr):.1f} mm, "
-                         f"widths {sorted({round(t.w, 3) for t in tr})}, layers {sorted({t.layer for t in tr})}; {len(vi)} vias")
+                return _text(f"no net {', '.join(missing)}", error=True)
+            out = []
+            for n in full[:40]:
+                pads = [f"{q.ref}.{q.num}({q.x:.2f},{q.y:.2f})" for q in b.pads() if q.net == n]
+                tr = [t for t in b.tracks if t.net == n]
+                vi = [v for v in b.vias if v.net == n]
+                out.append(f"{n}: {len(pads)} pads {' '.join(pads)}\n{len(tr)} tracks, {sum(t.length() for t in tr):.1f} mm, "
+                           f"widths {sorted({round(t.w, 3) for t in tr})}, layers {sorted({t.layer for t in tr})}; {len(vi)} vias")
+            return _text("\n".join(out) + (f"\nno net {', '.join(missing)}" if missing else ""))
         if w == "outline":
             return _text(_json({"bbox": b.bbox(), "size": b.size(), "loops": [[(round(x, 2), round(y, 2)) for x, y in l][:64]
                                                                             for l in b.outline], "open_pieces": len(b.outline_open)}))

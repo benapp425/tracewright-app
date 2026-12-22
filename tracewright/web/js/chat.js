@@ -70,7 +70,7 @@ export function stepText(name, inp) {
   const arr = (x) => Array.isArray(x) ? x : [];
   switch (n) {
     case "status": return ["Checked the project status"];
-    case "board": return [`Read the board: ${inp.what || "summary"}${inp.ref ? " " + inp.ref : ""}${inp.net ? " " + inp.net : ""}`];
+    case "board": { const w = [inp.ref, inp.net, ...arr(inp.refs), ...arr(inp.nets)].filter(Boolean); return [`Read the board: ${inp.what || "summary"}${w.length ? " " + w.slice(0, 5).join(", ") : ""}${w.length > 5 ? ` +${w.length - 5}` : ""}`]; }
     case "show": { const w = [...arr(inp.refs), ...arr(inp.nets)]; return [w.length ? `Pointed at ${w.slice(0, 6).join(", ")}${w.length > 6 ? ` +${w.length - 6}` : ""}` : "Pointed at a spot on the board", inp.note]; }
     case "annotate": return ["Pinned notes on the board"];
     case "place": { const m = arr(inp.moves); return [cut ? "Moved parts" : `Moved ${plural(m.length, "part")}`, m.map((x) => x.ref).slice(0, 10).join(", ")]; }

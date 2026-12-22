@@ -54,8 +54,20 @@ def _lib():
             L.gr_search.restype = ctypes.c_long
             L.gr_search.argtypes = ([ctypes.c_int] * 3 + [PF, PF, PF, P32, ctypes.c_long, P8] + [ctypes.c_int] * 4
                                     + [ctypes.c_float] * 2 + [P32, ctypes.c_long])
+        D, V, I = ctypes.c_double, ctypes.c_void_p, ctypes.c_int
+        L.gr_stamp.restype = L.gr_claim.restype = L.gr_legal.restype = None
+        L.gr_stamp.argtypes = [V, V] + [I] * 4 + [D] * 3 + [I, V, ctypes.c_long] + [I] * 4 + [V, V, ctypes.c_uint32, ctypes.c_int32, ctypes.c_int32]
+        L.gr_claim.argtypes = [V, V] + [I] * 3 + [D] * 3 + [I, V] + [I] * 4 + [D] * 3 + [ctypes.c_uint32, I]
+        L.gr_legal.argtypes = [V] * 7 + [I] * 3 + [ctypes.c_int32] + [I] * 4 + [V, V]
         _LIB = L
     return _LIB
+
+
+KIND = {"seg": 0, "circle": 1, "poly": 2}
+
+
+def _addr(a):
+    return None if a is None else a.ctypes.data
 
 
 PF_VIA = 3.0        # a negotiation's via on a cell another net holds: this many cells' price (it takes every layer)
@@ -285,6 +297,15 @@ class Board:
         margin that is not a clearance to another net: no via touching an SMD pad)."""
         code = self.code(net) if net else -2
         j0, j1, i0, i1 = self.stamp_window(cls, kind, geom, extra)
+        L = _lib()
+        if L:
+            tthr, vthr = self._thresholds(cls, extra, bare, poly=kind == "poly")
+            g = np.asarray(geom, dtype=np.float64).reshape(-1)
+            bits = sum(1 << li for li, l in enumerate(self.layers) if l in layers)
+            L.gr_stamp(_addr(self.TA), _addr(self.VA), len(self.profiles), len(self.layers), self.ny, self.nx, self.x0, self.y0, RES,
+                       KIND[kind], _addr(g), len(g) // 2, j0, j1, i0, i1, None if via_only else _addr(tthr), _addr(vthr), bits,
+                       code, -2 if block_all_vias else code)
+            return
         if kind == "seg":
             ax, ay, bx, by, h = geom
         elif kind == "circle":
@@ -424,7 +445,15 @@ class Board:
         h2h = getattr(self, "h2h", 0.0)
         if h2h and layers is None:
             dr = drill if drill else d * 0.45
-            for pname, pr in self.profiles.items():
+            L = _lib()
+            thr = np.array([h2h + pr.via_drill / 2 - 1e-6 for pr in self.profiles.values()])
+            if L:
+                r = dr / 2 + float(thr.max())
+                j0, j1, i0, i1 = self._window(pos[0] - r, pos[1] - r, pos[0] + r, pos[1] + r)
+                g = np.array([pos[0], pos[1], dr / 2], dtype=np.float64)
+                L.gr_stamp(_addr(self.TA), _addr(self.VA), len(self.profiles), len(self.layers), self.ny, self.nx, self.x0, self.y0,
+                           RES, 1, _addr(g), 1, j0, j1, i0, i1, None, _addr(thr), (1 << len(self.layers)) - 1, -2, -2)
+            for pname, pr in self.profiles.items() if not L else ():
                 r = dr / 2 + h2h + pr.via_drill / 2
                 j0, j1, i0, i1 = self._window(pos[0] - r, pos[1] - r, pos[0] + r, pos[1] + r)
                 sl = (slice(j0, j1), slice(i0, i1))
@@ -465,12 +494,23 @@ class Board:
         self.VA[:, :, j0:j1, i0:i1] = self.V0A[:, :, j0:j1, i0:i1]
 
     # ---------------------------------------------------------------- legality for one net
-    def legal(self, net, prof, static=False):
+    def legal(self, net, prof, static=False, win=None):
         """(lt [layers, N] uint8 track-legal cells per layer, lv [N] uint8 via-legal cells: every layer) for `net`;
-        neck areas use the neck profile. static: ignore routed nets (fixed copper only)."""
+        neck areas use the neck profile. static: ignore routed nets (fixed copper only). win: only the cells of this window
+        (j0, j1, i0, i1) are worked out, the rest stay 0 -- all a search in the window reads."""
         c = self.code(net)
         TA, VA = (self.T0A, self.V0A) if static else (self.TA, self.VA)
         pr = self.profiles[prof]
+        nl = len(self.layers)
+        nv = getattr(self, "no_vias", {}).get(net)
+        j0, j1, i0, i1 = win or (0, self.ny, 0, self.nx)
+        L = _lib()
+        if L:
+            lt, lv = np.zeros((nl, self.N), dtype=np.uint8), np.zeros(self.N, dtype=np.uint8)
+            k, kn = self.pidx[prof], self.pidx[pr.neck] if pr.neck else None
+            L.gr_legal(_addr(TA[k]), _addr(VA[k]), _addr(TA[kn]) if kn is not None else None, _addr(VA[kn]) if kn is not None else None,
+                       _addr(self.neck_mask), _addr(self.via_ok), _addr(nv), nl, self.ny, self.nx, c, j0, j1, i0, i1, _addr(lt), _addr(lv))
+            return lt, lv
 
         def ok(A, p):
             a = A[self.pidx[p]]
@@ -479,21 +519,21 @@ class Board:
         if pr.neck:
             t = np.where(self.neck_mask[None], ok(TA, pr.neck), t)
             v = np.where(self.neck_mask[None], ok(VA, pr.neck), v)
-        lt = t.reshape(len(self.layers), -1).astype(np.uint8)
+        lt = t.reshape(nl, -1).astype(np.uint8)
         lv = (self.via_ok & v.all(axis=0)).ravel()
-        nv = getattr(self, "no_vias", {}).get(net)
         if nv is not None:
             lv = lv & ~nv
         return lt, lv.astype(np.uint8)
 
-    def ok_at(self, net, prof, li, idx):
+    def ok_at(self, net, prof, li, idx, static=False):
         """Which of the cells idx on layer li a track of `net` at `prof` may run through (as legal(), for a few cells)."""
         c = self.code(net)
         pr = self.profiles[prof]
-        a = self.TA[self.pidx[prof], li].ravel()[idx]
+        TA = self.T0A if static else self.TA
+        a = TA[self.pidx[prof], li].ravel()[idx]
         ok = (a == -1) | (a == c)
         if pr.neck:
-            n = self.TA[self.pidx[pr.neck], li].ravel()[idx]
+            n = TA[self.pidx[pr.neck], li].ravel()[idx]
             ok = np.where(self.neck_mask.ravel()[idx], (n == -1) | (n == c), ok)
         return ok
 
@@ -512,7 +552,7 @@ class Board:
 
 class Router:
     def __init__(self, board, bend45=40, bend90=140, via=500, bcu_cross=1.12, max_expand=6_000_000,
-                 hweight=1.0, margin_mm=14.0, directions=None):
+                 hweight=1.05, margin_mm=14.0, directions=None):
         self.B = board
         self.hweight, self.margin = hweight, int(margin_mm / RES)
         self.bend45, self.bend90, self.via_cost = bend45, bend90, via
@@ -559,6 +599,15 @@ class Router:
                 out.append((f, self.bcu_cross if l == "B.Cu" else 1.0, self.fcu_cross if l == "F.Cu" else 1.0))
         return out
 
+    def window(self, sources, targets, margin=None):
+        """The cells a search between these looks at: their box and `margin` mm round it (first and last row, first and last
+        column, all taking part)."""
+        B = self.B
+        idx = np.array([t[1] for t in sources] + [t[1] for t in targets], dtype=np.int64)
+        j, i = idx // B.nx, idx % B.nx
+        m = self.margin if margin is None else int(margin / RES)
+        return (max(1, int(j.min()) - m), min(B.ny - 2, int(j.max()) + m), max(1, int(i.min()) - m), min(B.nx - 2, int(i.max()) + m))
+
     def astar(self, net, prof, sources, targets, fcu_factor=1.0, allow_vias=True, _legal=None, cell_cost=None,
               margin=None, via_cost_at=None):
         """C search core: [(layer, idx), ...] source -> target, or None. via_cost_at: [N] extra cost of a via there."""
@@ -574,10 +623,7 @@ class Router:
         tmask = np.zeros(nl * N, dtype=np.uint8)
         tmask[np.array([l * N + idx for l, idx in targets], dtype=np.int64)] = 1
         tj = [t[1] // nx for t in targets]; ti = [t[1] % nx for t in targets]
-        sj = [idx // nx for _, idx in sources]; si = [idx % nx for _, idx in sources]
-        m = self.margin if margin is None else int(margin / RES)
-        wj0 = max(1, min(min(sj), min(tj)) - m); wj1 = min(B.ny - 2, max(max(sj), max(tj)) + m)
-        wi0 = max(1, min(min(si), min(ti)) - m); wi1 = min(nx - 2, max(max(si), max(ti)) + m)
+        wj0, wj1, wi0, wi1 = self.window(sources, targets, margin)
         src = np.array([l * N + idx for l, idx in sources], dtype=np.int32)
         cap = 400000
         out = np.zeros(cap, dtype=np.int32)
@@ -804,43 +850,54 @@ class Router:
         may use (a breakout's escape: its ball field and its side's way out). With self.pf set (a negotiation,
         driver.GridRoute._pathfinder) other nets' tracks are a price, not a wall: the search runs on the fixed copper,
         a cell another net's copper holds costs pf["pres"] more, and pf["hist"] keeps what was contested before."""
-        held = vca = None
-        if self._light():                                # other nets' copper from the claim counts
-            lt_s, lv_s = self.B.legal(net, prof, static=True)
-            ht, hv = self.occ_held(net)
-            pc = self.pf["hist"] + np.where(ht, np.float32(self.pf["pres"]), np.float32(0))
-            cell_cost = pc if cell_cost is None else cell_cost + pc
-            vca = np.where(hv, np.float32(self.pf["pres"] * PF_VIA), np.float32(0))
-            held = (lt_s & ~ht.reshape(lt_s.shape)).astype(np.uint8)
-            lt, lv = lt_s, lv_s
-        else:
-            lt, lv = self.B.legal(net, prof)
-        if self.pf is not None and not self._light():
-            lt_s, lv_s = self.B.legal(net, prof, static=True)
-            pc = self.pf["hist"] + np.where((lt_s > lt).ravel(), np.float32(self.pf["pres"]), np.float32(0))
-            cell_cost = pc if cell_cost is None else cell_cost + pc
-            vca = np.where(lv_s > lv, np.float32(self.pf["pres"] * PF_VIA), np.float32(0))   # a via there: every layer
-            held, lt, lv = lt, lt_s, lv_s
+        if not sources or not targets or self._halt(net):
+            return None
+        B = self.B
+        nl, code = len(B.layers), B.code(net)
+        j0, j1, i0, i1 = self.window(sources, targets, margin)
+        win = (j0, j1 + 1, i0, i1 + 1)
+        sl = (slice(j0, j1 + 1), slice(i0, i1 + 1))
+        cut = lambda a: a.reshape(nl, B.ny, B.nx)[(slice(None),) + sl]        # every board-sized array, only in the window
+        held = vca = cost = None
+        light = self._light()
+        lt, lv = B.legal(net, prof, static=self.pf is not None, win=win)
+        if self.pf is not None:
+            if light:                                    # other nets' copper from the claim counts
+                ht, hv = self.occ_held(net, sl)
+            else:
+                lt_d, lv_d = B.legal(net, prof, win=win)
+                ht, hv = cut(lt) > cut(lt_d), lv.reshape(B.ny, B.nx)[sl] > lv_d.reshape(B.ny, B.nx)[sl]
+            pres = np.float32(self.pf["pres"])
+            cost = cut(self.pf["hist"]) + ht * pres
+            vca = np.zeros(B.N, dtype=np.float32)        # a via there: every layer
+            vca.reshape(B.ny, B.nx)[sl] = hv * np.float32(pres * PF_VIA)
+            held = np.zeros((nl, B.N), dtype=np.uint8)
+            cut(held)[...] = cut(lt) & ~ht
         if layers is not None:
-            keep = [li for li, l in enumerate(self.B.layers) if l in layers]
-            if keep and len(keep) < len(self.B.layers):
-                full = lt
-                lt = lt.copy()
-                for li in range(len(self.B.layers)):
+            keep = [li for li, l in enumerate(B.layers) if l in layers]
+            if keep and len(keep) < nl:
+                for li in range(nl):
                     if li not in keep:
+                        was = [(idx, lt[li][idx]) for l2, idx in escape or () if l2 == li]
                         lt[li] = 0
-                for li, idx in escape or ():
-                    lt[li][idx] = full[li][idx]
+                        for idx, v in was:
+                            lt[li][idx] = v
         if within is not None:
-            lt = lt & within
-        if cell_cost is None and self.use_hist and self.pf is None:
-            cell_cost = self.hist
+            cut(lt)[...] &= cut(np.asarray(within))
+        extra = []
+        if cell_cost is not None:
+            extra.append(cut(np.asarray(cell_cost)))
+        elif self.use_hist and self.pf is None:
+            extra.append(cut(self.hist))
         if self.avoid is not None and self.avoid_k:      # through another net's small pour only when it is worth it
-            code = self.B.code(net)
-            bc = self._avoid_of.get((code, self.avoid_k))
-            if bc is None:
-                bc = self._avoid_of[(code, self.avoid_k)] = np.where((self.avoid >= 0) & (self.avoid != code), np.float32(self.avoid_k), np.float32(0))
-            cell_cost = bc if cell_cost is None else cell_cost + bc
+            a = cut(self.avoid)
+            extra.append(((a >= 0) & (a != code)) * np.float32(self.avoid_k))
+        for e in extra:
+            cost = e if cost is None else cost + e
+        cell_cost = None
+        if cost is not None:
+            cell_cost = np.zeros(nl * B.N, dtype=np.float32)
+            cut(cell_cost)[...] = cost
         path = self.astar(net, prof, sources, targets, fcu_factor, allow_vias, _legal=(lt, lv), cell_cost=cell_cost,
                           margin=margin, via_cost_at=vca)
         if path is None and self.last_status == -2 and not getattr(self, "hurry", False):   # search budget ran out:
@@ -855,11 +912,11 @@ class Router:
         if path is None:
             return None
         if held is not None:                             # pulled tight over free cells and its own, not across others
-            lt = held.copy()
+            lt = held
             for l, idx in path:
                 lt[l][idx] = 1
         if keep_to is not None:                          # pulled tight only within the band (and over its own cells)
-            lt = lt & keep_to.astype(np.uint8)
+            cut(lt)[...] &= cut(keep_to).astype(np.uint8)
             for l, idx in path:
                 lt[l][idx] = 1
         return self.commit(net, prof, path, lt)
@@ -930,40 +987,46 @@ class Router:
         cls = B.net_class.get(rec["net"], "Default")
         cl = B.clearance(cls, self.occ_pname)
         h2h = getattr(B, "h2h", 0.0)
+        L, nl = _lib(), len(B.layers)
+        every = (1 << nl) - 1
         for lname, a, b, w in rec["segments"]:
             if lname not in B.layers:
                 continue
             li = B.layers.index(lname)
             j0, j1, i0, i1 = B.stamp_window(cls, "seg", (a[0], a[1], b[0], b[1], w / 2))
+            if L:
+                g = np.array([a[0], a[1], b[0], b[1], w / 2], dtype=np.float64)
+                L.gr_claim(_addr(self.occ_t), _addr(self.occ_v), nl, B.ny, B.nx, B.x0, B.y0, RES, 0, _addr(g), j0, j1, i0, i1,
+                           cl + pr.hw, cl + pr.vr, 0.0, 1 << li, sign)
+                continue
             d = np.maximum(_seg_dist(B.GX[j0:j1, i0:i1], B.GY[j0:j1, i0:i1], a[0], a[1], b[0], b[1]) - w / 2, 0)
-            mt = (d < cl + pr.hw).astype(np.uint16)
-            mv = (d < cl + pr.vr).astype(np.uint16)
-            if sign > 0:
-                self.occ_t[li, j0:j1, i0:i1] += mt
-                self.occ_v[j0:j1, i0:i1] += mv
-            else:
-                self.occ_t[li, j0:j1, i0:i1] -= mt
-                self.occ_v[j0:j1, i0:i1] -= mv
+            self._claim((slice(li, li + 1), slice(j0, j1), slice(i0, i1)), d < cl + pr.hw, d < cl + pr.vr, sign)
         for pos, dv, dr in rec["vias"]:
             j0, j1, i0, i1 = B.stamp_window(cls, "circle", (pos[0], pos[1], dv / 2 + h2h))
+            hole = (dr or dv * 0.45) / 2 + h2h + pr.via_drill / 2
+            if L:
+                g = np.array([pos[0], pos[1], dv / 2], dtype=np.float64)
+                L.gr_claim(_addr(self.occ_t), _addr(self.occ_v), nl, B.ny, B.nx, B.x0, B.y0, RES, 1, _addr(g), j0, j1, i0, i1,
+                           cl + pr.hw, cl + pr.vr, hole, every, sign)
+                continue
             r = np.hypot(B.GX[j0:j1, i0:i1] - pos[0], B.GY[j0:j1, i0:i1] - pos[1])
             d = np.maximum(r - dv / 2, 0)
-            mt = (d < cl + pr.hw).astype(np.uint16)
-            mv = ((d < cl + pr.vr) | (r < (dr or dv * 0.45) / 2 + h2h + pr.via_drill / 2)).astype(np.uint16)
-            if sign > 0:
-                self.occ_t[:, j0:j1, i0:i1] += mt[None]
-                self.occ_v[j0:j1, i0:i1] += mv
-            else:
-                self.occ_t[:, j0:j1, i0:i1] -= mt[None]
-                self.occ_v[j0:j1, i0:i1] -= mv
+            self._claim((slice(None), slice(j0, j1), slice(i0, i1)), d < cl + pr.hw, (d < cl + pr.vr) | (r < hole), sign)
 
-    def occ_held(self, net):
-        """(tracks [layers * N] bool, vias [N] bool): the cells other nets' copper claims (this net's own taken out)."""
+    def _claim(self, at, mt, mv, sign):
+        k = np.uint16(sign % 65536)                      # taking one away is adding 65535
+        self.occ_t[at] += mt[None] * k
+        self.occ_v[at[1:]] += mv * k
+
+    def occ_held(self, net, sl=None):
+        """(tracks [layers, y, x], vias [y, x], bool): the cells other nets' copper claims (this net's own taken out); sl:
+        only this window (rows, columns)."""
         mine = [r for r in self.routes if r["net"] == net and id(r) in self._on_occ]
+        sl = sl or (slice(None), slice(None))
         for r in mine:
             self._occ(r, -1)
         try:
-            return (self.occ_t > 0).reshape(-1), (self.occ_v > 0).reshape(-1)
+            return self.occ_t[(slice(None),) + sl] > 0, self.occ_v[sl] > 0
         finally:
             for r in mine:
                 self._occ(r, 1)
@@ -1042,8 +1105,12 @@ class Router:
         a penalty for cells taken by routed nets, and return the nets owning those cells. layers: only these
         routing layers (a route kept to one layer asks who is in its way there)."""
         B = self.B
-        lt_s, lv_s = B.legal(net, prof, static=True)
-        lt_d, lv_d = B.legal(net, prof)
+        if not sources or not targets:
+            return None
+        j0, j1, i0, i1 = self.window(sources, targets, margin)
+        win = (j0, j1 + 1, i0, i1 + 1)
+        lt_s, lv_s = B.legal(net, prof, static=True, win=win)
+        lt_d, lv_d = B.legal(net, prof, win=win)
         if layers is not None:
             keep = [li for li, l in enumerate(B.layers) if l in layers]
             lt_s, lt_d = lt_s.copy(), lt_d.copy()
@@ -1051,9 +1118,11 @@ class Router:
                 if li not in keep:
                     lt_s[li] = 0
                     lt_d[li] = 1                         # nothing there counts as in the way
-        cc = np.where(lt_d == 0, penalty, 0.0).astype(np.float32).ravel()
+        cc = np.zeros(len(B.layers) * B.N, dtype=np.float32)
+        cut = lambda a: a.reshape(len(B.layers), B.ny, B.nx)[:, j0:j1 + 1, i0:i1 + 1]
+        cut(cc)[...] = (cut(lt_d) == 0) * np.float32(penalty)
         hw, mx = self.hweight, self.max_expand          # a rough answer is enough here: weighted, bigger budget
-        self.hweight, self.max_expand = max(2.0, hw), 4 * mx
+        self.hweight, self.max_expand = max(1.2, hw), 4 * mx
         try:
             path = self.astar(net, prof, sources, targets, fcu_factor, allow_vias, _legal=(lt_s, lv_s), cell_cost=cc,
                               margin=margin)

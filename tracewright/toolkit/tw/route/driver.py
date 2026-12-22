@@ -23,17 +23,18 @@ from . import router as R
 VIA_COST = 1000.0          # a via costs as much as 10 mm of track: change layer to reach a pin or cross a bus
 CHEAP_VIA = 500.0
 PF_PRES = 4.0              # negotiation: a cell another net holds, at first (a free cell costs 10 a step)
-PF_GROW = 1.5              # ... and each round dearer by this
-PF_HIST = 3.0              # a cell contested in a round, dearer from then on
-PF_MAX = 400.0             # the price of a held cell stops rising here (far above it the rounds stop settling)
+PF_GROW = 1.2              # ... and each round dearer by this
+PF_HIST = 100.0            # a cell contested in a round, dearer from then on: whoever has another way takes it
+PF_MAX = 1e5               # the price of a held cell stops rising here
+PF_STALL = 24              # this many rounds without a better one: what is left is settled one net at a time
 V2_FCU_CROSS = 1.10        # F.Cu along y (B.Cu along x already); off by default: longer routes on SMD boards
 PAIR_K = 25.0              # v2: cost a cell for a pair's second half away from its partner's side
 REFINE_MIN_S = 20.0        # v2: the second look's time budget is the routing time, at least this
 HIST_AMOUNT = 40.0         # PathFinder history added to contested cells at each rip-up
 SKETCH_K = 30.0            # cost a cell away from the user's sketch of where a track should run (route ... along)
 SKETCH_W = 0.8             # mm either side of the sketch that is free
-PLAN_GROW = 3              # a planned net's corridor: its plan's tiles and this many tiles round them, on every layer
-PLAN_WIDE = 8              # ... and when it finds no way there, this many
+PLAN_GROW = 8              # a planned net's corridor: its plan's tiles and this many tiles round them, on every layer
+PLAN_WIDE = 20             # ... and when it finds no way there, this many
 BUS_MIN = 3                # a bus: at least this many two-ended nets between the same two parts
 BUS_MIN_MM = 4.0           # ... whose ends are this far apart at least
 HURRY_EXPAND = 1_500_000   # once the time budget is spent, a search gives up after this many states
@@ -51,7 +52,7 @@ CLEAR_SHARE = 0.35         # ... the nets still open then get this share of it a
 CLEAR_TRIES = 8            # tries a net, each over a wider area
 CLEAR_TRY_S = 12.0         # ... and a try's time (counted as work)
 SOFT_SHARE = 0.4           # ... and past this share, no more rip-up (the rest routed where it fits)
-WORK_RATE = 5e6            # search cells a second on a 2021 laptop: the time budgets above, counted as work done instead, so
+WORK_RATE = 2.5e7            # search cells a second on a 2021 laptop: the time budgets above, counted as work done instead, so
                            # a board routes the same way each time and on any computer (the time limit still ends it)
 
 
@@ -1127,7 +1128,7 @@ class GridRoute:
         # every planned net drawn in its corridor, nets sharing copper at a rising price until none do (the same
         # negotiation as the plan's, on the fine raster, but each search inside a corridor a few tiles wide)
         bus_nets = [n for n in getattr(self, "bus_nets", ()) if n in P.paths]
-        rounds = int(((getattr(self.p, "cfg", None) or {}).get("route") or {}).get("rounds") or 60)
+        rounds = int(((getattr(self.p, "cfg", None) or {}).get("route") or {}).get("rounds") or 120)
         done = self._pathfinder(planned, by_net, failed, done, total, rounds=rounds,
                                 within_of=lambda n: P.corridor(n, PLAN_GROW, True) if n in P.paths else None,
                                 # nets routed along their escapes take part too: kept, unless another needs their room
@@ -1308,7 +1309,7 @@ class GridRoute:
             queue = [net] + who + [q for q in queue if q not in who and q != net]
         return done
 
-    def _pathfinder(self, queue, by_net, failed, done, total, rounds=60, within_of=None, include_routed=True, cost_of=None,
+    def _pathfinder(self, queue, by_net, failed, done, total, rounds=120, within_of=None, include_routed=True, cost_of=None,
                     replan=None, keep=(), wide_of=None):
         """Negotiated congestion (PathFinder, McMurchie and Ebeling), for boards too full for rip-up one net at a time.
         Every net is routed on the fixed copper alone: a cell another net's track holds is not a wall but costs more,
@@ -1360,8 +1361,8 @@ class GridRoute:
                 self.log(f"  round {rnd + 1}: {len(conf)} nets share copper, {n_cells} cells ({time.time() - t_round:.0f} s)")
                 t_round = time.time()
                 if best is None or n_cells < best[0]:
-                    best = (n_cells, list(Rt.routes), dict(failed))
-                if not conf or self._over_budget():
+                    best = (n_cells, list(Rt.routes), dict(failed), rnd)
+                if not conf or self._over_budget() or rnd - best[3] >= PF_STALL:
                     break
                 for cells in conf.values():
                     Rt.pf["hist"][np.fromiter((l * B.N + i for l, i in cells), dtype=np.int64)] += PF_HIST
@@ -1452,11 +1453,7 @@ class GridRoute:
         for net, recs in by.items():
             prof = recs[0]["profile"]
             if light:                                    # a negotiation's counts: the cells other nets claim
-                ht, _ = Rt.occ_held(net)
-                st, _ = B.legal(net, prof, static=True)
-                lt = (st & ~ht.reshape(st.shape)).astype(np.uint8)
-            else:
-                lt, _ = B.legal(net, prof)
+                held = Rt.occ_held(net)[0].reshape(len(B.layers), -1)
             cells = Rt.cells_of([s for r in recs for s in r["segments"]])
             for r in recs:
                 for pos, d, _ in r["vias"]:
@@ -1469,7 +1466,17 @@ class GridRoute:
                             if dj * dj + di * di <= k * k and 0 <= j0 + dj < B.ny and 0 <= i0 + di < B.nx:
                                 idx = (j0 + dj) * B.nx + i0 + di
                                 cells += [(l, idx) for l in range(len(B.layers))]
-            bad = [(l, i) for l, i in cells if not lt[l][i]]
+            if not cells:
+                continue
+            at = np.array(cells, dtype=np.int64)
+            free = np.zeros(len(at), dtype=bool)
+            for l in range(len(B.layers)):
+                on = at[:, 0] == l
+                if on.any():
+                    free[on] = B.ok_at(net, prof, l, at[on, 1], static=light)
+            if light:
+                free &= ~held[at[:, 0], at[:, 1]]
+            bad = [cells[k] for k in np.nonzero(~free)[0]]
             if bad:
                 out[net] = bad
         return out

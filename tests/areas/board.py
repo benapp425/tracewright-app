@@ -540,3 +540,27 @@ def board_reader_pad_angles_offsets_margins_and_loose_outlines():
     hotrod = F([Pd(0.3 * i, 0.0, 0.25, 0.7) for i in range(7)] + [Pd(0.3 * i, 2.4, 0.25, 0.7) for i in range(7)]
                + [Pd(0.35, 1.2, 0.3, 1.4), Pd(1.05, 1.0, 0.3, 1.0), Pd(1.6, 1.3, 0.3, 1.2), Pd(0.6, 0.9, 0.25, 0.5)])
     assert escape.grid(hotrod) is None
+
+
+@test(needs=("kicad",))
+def pads_of_many_parts_and_nets_in_one_question():
+    """The board tool's pads view: every pad of several parts and nets in one answer, with its net, place, size as it lies
+    on the board and layer; a trailing * takes every net that begins so; what is not on the board is named."""
+    from tracewright.projects import ProjectStore
+    from tracewright.server import App
+    from tracewright import agent_tools
+    pid = ProjectStore().import_copy(FIXTURE, "Pads demo").id
+
+    async def go():
+        app = App()
+        T = {t.name: t.handler for t in agent_tools.tool_list(app.rt(pid), app)}
+        ask = lambda **k: T["board"](k)
+        out = (await ask(what="pads", refs=["R1", "NOPE1"], nets=["USB_D_*"]))
+        t = out["content"][0]["text"]
+        assert "R1.1 (" in t and "R1.2 (" in t and "USB_D_P:" in t and "USB_D_N:" in t and "not on the board: NOPE1" in t, t
+        assert re.search(r"R1\.1 \(\d+\.\d{3}, \d+\.\d{3}\) \d\.\d\d x \d\.\d\d F", t), t
+        out = await ask(what="pads")
+        assert out.get("is_error"), out
+        t = (await ask(what="net", nets=["USB_D_P", "USB_D_N", "XX"]))["content"][0]["text"]
+        assert t.count(" tracks, ") == 2 and "no net XX" in t, t
+    asyncio.run(go())
