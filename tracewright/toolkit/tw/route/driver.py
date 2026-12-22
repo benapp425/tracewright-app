@@ -1401,6 +1401,7 @@ class GridRoute:
                 failed.update(best[2])
             Rt.rebuild(full=True)
         conf = self._conflicts(mine)
+        self.settled = not conf                         # every net that found a way has it to itself
         self.contested = self._contested(conf)
         if self.contested:
             self.log("  contested: " + "; ".join(f"{c['nets']} nets at ({c['at'][0]:.1f}, {c['at'][1]:.1f}) on {c['layer']}"
@@ -2748,7 +2749,9 @@ def route(project=None, nets=None, engine="grid", clear=False, apply=True, on_pr
     summary, segs, vias = g.run()
     fallback = ((getattr(project, "cfg", None) or {}).get("route") or {}).get("fallback", True)
     left = g.deadline - time.time()
-    if summary.get("failed") and fallback and not sketch and nets is None and not summary.get("halted") \
+    # settled but for a net or two that have no way at all: the other way has none for them either
+    walled = getattr(g, "settled", False) and len(summary["failed"]) <= max(2, 0.03 * summary["nets"])
+    if summary.get("failed") and fallback and not sketch and nets is None and not summary.get("halted") and not walled \
             and left >= max(60.0, 0.25 * g.limit_s):
         # nets left open: the same board routed the other way (with the plan, or without it) from the same start, and
         # the better kept -- one way stalls where the other does not
